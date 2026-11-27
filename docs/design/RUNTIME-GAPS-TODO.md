@@ -78,7 +78,7 @@ Node Group 组级 `on_error`、gRPC `AckActivation`、G1 clean-SHA 重签 `c39a2
 
 7. **RELEASE-GATES §6 的 D1–D8** 全部为「OPEN — 未批准」，需要对应负责人裁定。
 
-8. **KEK 轮换（`xflow supply reseal`）与 server/runner 凭据热加载都没有在真实环境
+8. **KEK 轮换（`xflow ops supply reseal`）与 server/runner 凭据热加载都没有在真实环境
    演练过**，runbook 的 owner 与期限属于 D6。
 
 ## 已关闭
@@ -254,7 +254,7 @@ Node Group 组级 `on_error`、gRPC `AckActivation`、G1 clean-SHA 重签 `c39a2
   的 clean-SHA 证据缺口属发布流程，见本文件「需要真实环境」区，不随本条关闭。
 
 - **没有 Redis 与 sqlstore 的执行状态比对工具**（原 P2-12）—— `667f806`
-  （2026-10-08）：`xflow execution diff`（`cmd/xflow/execution_diff.go`），只读窄
+  （2026-10-08）：`xflow ops state diff`（`cmd/xflow/ops_state.go`），只读窄
   接口，`--redis-addr/--mysql-dsn/--namespace/--execution-id/--json`，namespace
   隔离经 miniredis 验证。剩余：SQL 侧仅编译期覆盖（本机无 MySQL，运行面未验证）。
 

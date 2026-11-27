@@ -103,8 +103,8 @@ G1 要求（spec）：Redis 采用可恢复部署并完成备份/恢复演练。
 dead-letter 告警触发后，按 [dead-letter-runbook](dead-letter-runbook.md) 处置：
 
 1. 确认底层投递故障已恢复（queue/runner 健康），否则 replay 后会再次 dead-letter。
-2. `xflow dead-letter list` 检查积压。
-3. `xflow dead-letter replay --reason ... --operator ...` 重放（特权写，有审计）。
+2. `xflow ops dead-letter list <execID>` 检查积压。
+3. `xflow ops dead-letter replay <execID> <entryID> --reason ... --idempotency-key "$(uuidgen)" -y` 重放（特权写，有审计）。
 4. terminal/expired 执行的 replay 是 no-op（`rejected_*` outcome），不是错误。
 5. 重复 dead-letter 的条目升级到 queue/runner 诊断。
 

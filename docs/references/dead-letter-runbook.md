@@ -16,7 +16,7 @@ operator review. This runbook covers detection, inspection, and safe replay.
   duplicate delivery never double-advances the DAG. Business side effects must
   be idempotent (host idempotency key).
 - **Atomicity**: replay moves an entry dead→ready in one Redis Lua transition,
-  writing an immutable receipt keyed by `--request-id` so a lost response can be
+  writing an immutable receipt keyed by `--idempotency-key` so a lost response can be
   recovered by retrying with the same request-id.
 - **Activation-safe**: replay rejects an entry whose node is already terminal
   (`rejected_node_terminal`) or whose activation no longer matches the node's
@@ -26,7 +26,7 @@ operator review. This runbook covers detection, inspection, and safe replay.
   (the commit writes the source terminal and the advance outbox atomically), so
   a terminal source is the required precondition for replaying an advance;
   idempotency is the advance marker, not the node status.
-- **Idempotent under request-id**: a retry with the same `--request-id` after a
+- **Idempotent under request-id**: a retry with the same `--idempotency-key` after a
   lost response returns `already_replayed` with the original `audit_id`, not an
   unprovable `not_found`. Concurrent replays of the same entry collapse to
   exactly one `replayed`; the rest return `already_replayed`.
@@ -46,13 +46,13 @@ operator review. This runbook covers detection, inspection, and safe replay.
 | Outcome | Meaning |
 |---|---|
 | `replayed` | Entry moved dead→ready; will be redelivered on the next dispatcher scan. |
-| `already_replayed` | A prior replay (same `--request-id` or same entry) already produced a receipt; the original `audit_id` is returned. Recover from a lost response by retrying with the same `--request-id`. |
-| `not_found` | No dead entry and no prior receipt for this `--request-id`. Stable no-op. |
+| `already_replayed` | A prior replay (same `--idempotency-key` or same entry) already produced a receipt; the original `audit_id` is returned. Recover from a lost response by retrying with the same `--idempotency-key`. |
+| `not_found` | No dead entry and no prior receipt for this `--idempotency-key`. Stable no-op. |
 | `rejected_terminal` | Execution is already terminal (success/failed/canceled/timeout). |
 | `rejected_inactive` | Execution status key is gone (expired/missing). |
 | `rejected_node_terminal` | The entry's node is already terminal; replaying would advance a node that has moved on. Does NOT apply to `advance` intents — an advance entry's source is always terminal (required precondition, idempotent via the advance marker). |
 | `rejected_activation_mismatch` | The entry's activation no longer matches the node's current activation (stale cyclic re-entry). |
-| `rejected_metadata_missing` | The entry's per-entry dead-letter metadata (node name or activation) is absent (legacy entry written before the meta hash existed), or the node-level guard state is missing or unrecognisable — the activation-staleness guard cannot be safely evaluated, so the entry is not moved. Fail-closed; a recoverable receipt is written so a retry with the same `--request-id` returns the same outcome. |
+| `rejected_metadata_missing` | The entry's per-entry dead-letter metadata (node name or activation) is absent (legacy entry written before the meta hash existed), or the node-level guard state is missing or unrecognisable — the activation-staleness guard cannot be safely evaluated, so the entry is not moved. Fail-closed; a recoverable receipt is written so a retry with the same `--idempotency-key` returns the same outcome. |
 | `unauthorized` | The principal lacks `deadletter.replay` scope (G1 authorizer). Never reaches Redis. |
 | `invalid_request` | Missing required fields or over-length reason (manager layer). Never reaches Redis. |
 
@@ -90,30 +90,24 @@ the break-glass path is the exception (see below).
 ### Default API path
 
 The default path calls the protected management HTTP API
-(`/v1/management/dead-letters/*`). Both `--server` and `--token` are required;
-`XFLOW_API_ADDR` and `XFLOW_API_TOKEN` are the corresponding environment
-variables.
+(`/v1/management/dead-letters/*`). Configure the endpoint with `--api` (or
+`XFLOW_API` / `XFLOW_API_ADDR`) and the bearer token with `--token-file`, the
+`XFLOW_TOKEN`/`XFLOW_API_TOKEN` environment variable, or
+`xflow auth login --with-token`.
 
 ```bash
-# List dead-lettered entries for an execution (read-only, JSON lines, paginated)
-xflow dead-letter list \
-  --server $XFLOW_API_ADDR \
-  --token $TOKEN \
-  --execution <execID> \
-  --limit 50
+# List dead-lettered entries for an execution (read-only, paginated)
+xflow ops dead-letter list <execID> --limit 50
 # A non-empty next_cursor means more pages exist:
-# xflow dead-letter list --server ... --token ... --cursor <next_cursor>
+# xflow ops dead-letter list <execID> --cursor <next_cursor>
 
 # Replay one entry back to the ready set (privileged write).
-# --request-id makes the replay recoverable: retry with the same value after a
-# lost response returns already_replayed + the original audit_id.
-xflow dead-letter replay \
-  --server $XFLOW_API_ADDR \
-  --token $TOKEN \
-  --execution <execID> \
-  --entry <entryID> \
+# --idempotency-key makes the replay recoverable: retry with the same value
+# after a lost response returns already_replayed + the original audit_id.
+# -y is required in non-TTY/agent mode.
+xflow ops dead-letter replay <execID> <entryID> \
   --reason "queue outage resolved, redeliver" \
-  --request-id "$(uuidgen)"
+  --idempotency-key "$(uuidgen)" -y
 ```
 
 ### Break-glass path (emergency Redis-direct maintenance)
@@ -127,20 +121,17 @@ projection are the record.
 
 ```bash
 # List (break-glass)
-xflow dead-letter list \
+xflow ops dead-letter list <execID> \
   --break-glass \
   --redis-addr $REDIS_ADDR \
-  --execution <execID> \
   --limit 50
 
 # Replay (break-glass)
-xflow dead-letter replay \
+xflow ops dead-letter replay <execID> <entryID> \
   --break-glass \
   --redis-addr $REDIS_ADDR \
-  --execution <execID> \
-  --entry <entryID> \
   --reason "queue outage resolved, redeliver" \
-  --request-id "$(uuidgen)"
+  --idempotency-key "$(uuidgen)" -y
 ```
 
 Operator identity is `cli:<user>` (from the authenticated principal), not
@@ -158,7 +149,7 @@ entry within its scan interval (default 1s). No restart is required.
    before replaying, or the entry will dead-letter again.
 2. Prefer replay over re-submit; replay preserves the original immutable task
    body and activation fencing.
-3. Always pass `--request-id` so a lost response is recoverable; document the
+3. Always pass `--idempotency-key` so a lost response is recoverable; document the
    request-id in the incident ticket.
 4. For terminal/expired executions or stale activations, replay is a no-op — do
    not treat the `rejected_*` outcome as an error; it means the entry no longer

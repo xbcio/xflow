@@ -352,10 +352,10 @@ exporter setup must stay outside `engine/`.
 
 Four reconciliation paths already exist: the in-process
 `control.AuditReconcileWorker` (leader-gated, reconciles admission/outcome
-phases), the one-shot `xflow audit reconcile` command (the same worker run
+phases), the one-shot `xflow ops audit reconcile` command (the same worker run
 single-shot from the operator CLI; `--dry-run` classifies without writing),
-the one-shot `xflow dead-letter reconcile` command, and the strictly read-only
-`xflow execution diff` (`cmd/xflow/execution_diff.go`), which compares the
+the one-shot `xflow ops dead-letter reconcile` command, and the strictly read-only
+`xflow ops state diff` (`cmd/xflow/ops_state.go`), which compares the
 Redis-authoritative execution state of one execution against its SQL projection
 and reports drift without writing either side. The dead-letter scan
 goes through the optional `engine.ReplayReceiptReader` capability, whose

@@ -37,12 +37,12 @@ share no metric, no storage and no tooling:
 | What is parked | A Kafka record the aggregator read but had no buffer room for | A durable scheduling outbox entry that exceeded its delivery attempt limit |
 | Where it is parked | A Kafka topic (`aggregate.dead_letter_topic`) | Redis per-execution dead-letter storage |
 | Metrics | `xflow_trigger_messages_discarded_total`, `xflow_trigger_consumption_blocked`, `xflow_trigger_messages_dead_lettered_total` | `xflow_outbox_dead_letters*` |
-| Operator tooling | **None.** Nothing in this repository reads the overflow topic | `xflow dead-letter list` / `replay` (`cmd/xflow/dead_letter.go`) |
+| Operator tooling | **None.** Nothing in this repository reads the overflow topic | `xflow ops dead-letter list` / `replay` (`cmd/xflow/ops_dead_letter.go`) |
 | Replay | **No implemented replay path** — see §"Semantics verification" | Atomic dead→ready replay with a receipt and `--request-id` |
 
-Do not reach for `xflow dead-letter replay` for a record that overflowed into a
+Do not reach for `xflow ops dead-letter replay` for a record that overflowed into a
 Kafka topic: that command operates on Redis outbox entries
-(`cmd/xflow/dead_letter.go:56-71`) and cannot see the overflow topic at all.
+(`cmd/xflow/ops_dead_letter.go`) and cannot see the overflow topic at all.
 
 ## Semantics
 
@@ -356,7 +356,7 @@ lead.
 
 | Semantics | Status | Evidence |
 |---|---|---|
-| **Replay** | **NOT ESTABLISHED** | No replay path for the overflow axis exists. The dead-letter topic is written and never read by anything in this repository; `xflow dead-letter replay` is the unrelated outbox axis (`cmd/xflow/dead_letter.go:56-71`). `kafka.go:196-199` states it: the records are durable but nothing replays them on its own. A re-drive must be built by the operator, and because the parked record may also have been executed (see duplicate delivery) a re-drive is not automatically safe |
+| **Replay** | **NOT ESTABLISHED** | No replay path for the overflow axis exists. The dead-letter topic is written and never read by anything in this repository; `xflow ops dead-letter replay` is the unrelated outbox axis (`cmd/xflow/ops_dead_letter.go`). `kafka.go:196-199` states it: the records are durable but nothing replays them on its own. A re-drive must be built by the operator, and because the parked record may also have been executed (see duplicate delivery) a re-drive is not automatically safe |
 | **Duplicate delivery** | **NOT ESTABLISHED (no dedup; at-least-once both ways)** | Nothing tracks parked offsets, and no dedup exists on either side. A parked record whose offset has not yet been swept past is redelivered after a restart *and* remains in the topic, so the same source offset can appear in the dead-letter topic twice across generations and can additionally be emitted downstream by the later generation. Retrying a publish after a client-side timeout duplicates it in the topic as well. The contract is the package-wide one: at-least-once, idempotency pushed to the consumer (`kafka.go:247`) |
 | **Rollback** | **PARTIALLY ESTABLISHED** | Switching back to `discard` is a config change only: `aggregate.dead_letter_topic` is ignored under another policy (`aggregate.go:1322-1324`) and no dead-letter writer is opened (`kafka.go:385-391`). Records already parked stay in the topic; nothing un-parks or deletes them, and the switch does not lose them. **Not established:** a record held unpublished at the moment of the switch is never parked, and after a restart on `discard` it is re-read and — if the buffer is at its cap — dropped. There is also no guard against a mixed rollout, where runners on the same group hold different policies and therefore apply different policies to different partitions; and a binary predating `dead_letter` is not present in this tree and cannot be audited here (the current code rejects unknown values rather than falling back, `aggregate.go:1332-1335`) |
 | **Offset** | ESTABLISHED | The publish is synchronous on the partition's own coordinator and nothing may commit while it is unpublished: `handleOverflow` sets `pendingOverflow` and returns only after success (`aggregate.go:847-864`); `publishOverflowDeadLetter` is the single call site (`aggregate.go:733-752`); the receive arm is disabled while `pendingOverflow != nil`, so no higher offset is even read (`aggregate.go:944-951`); the parked record never enters buffer or batches, so the retained bound survives (`aggregate.go:505-511`, `aggregate.go:831-840`). After a successful publish the offset is swept past by an ordinary higher commit, which is the audited hand-off the policy intends |

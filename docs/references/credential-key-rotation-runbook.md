@@ -19,7 +19,7 @@ buried in its section.
 | Axis | What it protects | Who / what rotates it | Safe today? |
 |---|---|---|---|
 | **1. Supply transport key** | supply content in flight from control plane to runner (`GET /v1/supplies/{name}` with `Accept: application/x-xflow-encrypted`) | the control plane, unattended, on a schedule (`DefaultSupplyKeyRotationPeriod`, 24h); a runner adopts a rotation on its next heartbeat | **Yes.** Automated, in-flight only, reissuable at will, no stored data depends on it. See §2. |
-| **2. Supply at-rest KEK** (`XFLOW_MASTER_KEY` / `--master-key-file`) | the `content` column of every stored supply row in MySQL | manual, offline-window — `xflow supply reseal` (`cmd/xflow/supply_reseal.go`) | **Yes, offline-window only.** A previous-key configuration surface (`masterkey.LoadPrevious`) and a re-encryption path (`(*sqlstore.Provider).ResealSupplies`, wired to `xflow supply reseal`) now exist. Rotating **without** loading the previous key still destroys access to every stored row (§3.4 is unchanged and still describes that failure). This path has never been rehearsed in a real environment; see §3. |
+| **2. Supply at-rest KEK** (`XFLOW_MASTER_KEY` / `--master-key-file`) | the `content` column of every stored supply row in MySQL | manual, offline-window — `xflow ops supply reseal` (`cmd/xflow/ops_supply.go`) | **Yes, offline-window only.** A previous-key configuration surface (`masterkey.LoadPrevious`) and a re-encryption path (`(*sqlstore.Provider).ResealSupplies`, wired to `xflow ops supply reseal`) now exist. Rotating **without** loading the previous key still destroys access to every stored row (§3.4 is unchanged and still describes that failure). This path has never been rehearsed in a real environment; see §3. |
 | **3. Runner credentials** (static bearer token, enrollment-issued identity, mTLS material) | a runner's authentication to the control plane | manual, per runner (or per fleet) | **Partly.** A static token and a client certificate can each be replaced. Both the **server side** (the policy file and the TLS material, via `SIGHUP`) and the **runner side** (bearer token and mTLS client certificate/server CA, via `SIGHUP` for the standalone process or an explicit `Reload` call for an embedded one) hot-reload with no restart, on every runner client that talks to the control plane (Runner Protocol over HTTP or gRPC, artifact fetch, entry seed, supply fetch); a gRPC connection already open keeps its handshake's material until grpc-go replaces it (see §4.3). An enrollment-issued token **cannot** be rotated in place — renewal extends its expiry and never changes the token. See §4. |
 
 > **Operators: if you came here to rotate a key, find your axis first.** Axis 1
@@ -186,7 +186,7 @@ slot (`service/crypto/supplyenc/supplyenc.go:155-165`).
 >   `supplyenc.NewAtRestWithPrevious`, `service/crypto/supplyenc/atrest.go`), and
 > - a re-encryption path (`(*sqlstore.Provider).ResealSupplies`,
 >   `store/sqlstore/supply_reseal.go`) exposed as an operator command
->   (`xflow supply reseal`, `cmd/xflow/supply_reseal.go`).
+>   (`xflow ops supply reseal`, `cmd/xflow/ops_supply.go`).
 >
 > Rotating **without** loading the previous key is exactly the failure this
 > runbook warned about before these existed, and §3.4 below still describes
@@ -259,7 +259,7 @@ the server does not tell you why.
    sealed under the old `kid`; the only way to read them again is to restart
    with the old key loaded as the previous key
    (`XFLOW_MASTER_KEY_PREVIOUS` / `--master-key-previous-file`) and then run
-   `xflow supply reseal`. If the old key value itself is gone, the content is
+   `xflow ops supply reseal`. If the old key value itself is gone, the content is
    gone — and remember that supply rows are the input to the supply gate, so
    the workflows they feed do not run either.
 
@@ -311,7 +311,7 @@ both are always startup errors, in every mode, never a silent fallback.
 On success the server logs a startup line naming both facts out loud:
 
 ```
-WARNING supply at-rest KEK rotation window open: sealing under kid=<new kid>, also accepting the previous key; run `xflow supply reseal` then remove XFLOW_MASTER_KEY_PREVIOUS / --master-key-previous-file
+WARNING supply at-rest KEK rotation window open: sealing under kid=<new kid>, also accepting the previous key; run `xflow ops supply reseal` then remove XFLOW_MASTER_KEY_PREVIOUS / --master-key-previous-file
 ```
 
 Every server instance pointed at this MySQL database must be restarted with
@@ -325,7 +325,7 @@ the cutover.
 Dry run first, to see the classification without writing anything:
 
 ```
-xflow supply reseal --dry-run --mysql-dsn "$XFLOW_MYSQL_DSN"
+xflow ops supply reseal --dry-run --mysql-dsn "$XFLOW_MYSQL_DSN"
 ```
 
 Then run it for real, unscoped (no `--namespace`) — a rotation is only
@@ -333,8 +333,11 @@ finished by an unscoped pass, because a scoped pass leaves every row outside
 that namespace still sealed under the previous key:
 
 ```
-xflow supply reseal --mysql-dsn "$XFLOW_MYSQL_DSN"
+xflow ops supply reseal --mysql-dsn "$XFLOW_MYSQL_DSN" -y
 ```
+
+`-y` is required in non-TTY/automation mode; an interactive terminal prompts
+for confirmation instead.
 
 The command prints a JSON report (`sqlstore.ResealReport`) with `scanned`,
 `resealed`, `already_current`, `failed`, `dry_run`, and — when `failed > 0` —
@@ -353,7 +356,7 @@ resealing (`verification.needs_reseal > 0`), or whenever any row cannot be
 opened under the current key (`verification.unreadable > 0`) — specifically so
 a script cannot mistake a partial pass for a completed rotation. The same
 read-only classification is available at any time as
-`xflow supply keys status --mysql-dsn "$XFLOW_MYSQL_DSN"` (add the
+`xflow ops supply keys status --mysql-dsn "$XFLOW_MYSQL_DSN"` (add the
 previous-key flags during the window); it writes nothing and prints no key
 material.
 
@@ -361,7 +364,7 @@ material.
 any row failed or is still outstanding, it is still sealed under the previous
 key (or, for a genuinely corrupted row, under neither) — the previous key must
 stay configured, and the reseal command re-run, until this reports a clean
-verification. `xflow supply reseal` is idempotent and resumable: rows already
+verification. `xflow ops supply reseal` is idempotent and resumable: rows already
 sealed under the current key are counted as `already_current` and left
 untouched, so re-running only touches what is still outstanding.
 
@@ -386,7 +389,7 @@ unreadable again.
 
 **(e) Verify.**
 
-- `xflow supply keys status --mysql-dsn "$XFLOW_MYSQL_DSN"` (with **no**
+- `xflow ops supply keys status --mysql-dsn "$XFLOW_MYSQL_DSN"` (with **no**
   previous-key flags) exits 0 and reports `needs_reseal: 0`, `unreadable: 0`,
   `verified: true`, and every row under `current_key_id`. This is the
   post-retirement check that matters: without the previous key, any row still
@@ -763,7 +766,7 @@ being checked is theatre; confirm the posture first (`--mode=production` makes
 | Axis | If rotated correctly | If mishandled | If the material is destroyed | Reversible? |
 |---|---|---|---|---|
 | 1. Transport key | In-flight content re-encrypts; runners converge on their next heartbeat; nothing at rest is affected | A replica that encrypts with a superseded key declines supply fetches and hosts no triggers while heartbeating healthily (`service/control/supply_key_rotation.go:76-83`); back-to-back rotations can evict a keyring slot (bounded by the 1-minute floor) | Redis key lost → runners re-register; self-healing by design (`service/control/supply_encryption.go:64-68`) | Yes, by rotating again |
-| 2. At-rest KEK | Every stored row stays readable through the window (§3.5) and ends up sealed under the new key once `xflow supply reseal` reports `failed=0` | Skipping the previous-key step: every stored supply row becomes undecryptable → 500 on every supply fetch → every activation declined on every runner → no trigger hosted fleet-wide (§3.4) | If the previous key value is lost before reseal finishes: same outcome as mishandled, with no way back for the rows still sealed under it | **Only if the previous key was loaded during the window.** Without it, restoring the old KEK is the only recovery, and rows already resealed under the new key are then the unreadable ones |
+| 2. At-rest KEK | Every stored row stays readable through the window (§3.5) and ends up sealed under the new key once `xflow ops supply reseal` reports `failed=0` | Skipping the previous-key step: every stored supply row becomes undecryptable → 500 on every supply fetch → every activation declined on every runner → no trigger hosted fleet-wide (§3.4) | If the previous key value is lost before reseal finishes: same outcome as mishandled, with no way back for the rows still sealed under it | **Only if the previous key was loaded during the window.** Without it, restoring the old KEK is the only recovery, and rows already resealed under the new key are then the unreadable ones |
 | 3a. Static runner token | Both sides: `SIGHUP` reload (server policy; standalone runner) or `Reload` call (embedded runner), no restart on either side; every runner client sends the new token on its next request | Affected runners fail auth (`unknown auth token`) and retry; blast radius is exactly the runners you did not update and reload/restart yet. A **rejected reload** on either side (malformed YAML/0644 `token_file`/missing file on the server; an unreadable path on the runner) is not a blast radius at all — the process logs the error and keeps the previous credentials in force, so nothing is affected until the file is fixed and reloaded | Token lost = rotate again (new policy entry, new `SIGHUP`, new per-runner reload/restart) | Yes |
 | 3b. Enrollment-issued identity | Revoke + re-enroll per runner | Expired/revoked/unknown are indistinguishable to the caller by design; a whole fleet can fail auth at once if a TTL is introduced without planning (`docs/design/RUNNER-IDENTITY-LIFECYCLE-TODO.md:129-132`) | Revoked identity needs a new registration code | Yes, but not in place |
 | 3c. mTLS material | Both sides: bundle-based CA rollover via `SIGHUP`/`Reload`, no restart on either transport; every runner client uses the new material on its next connection, and an open gRPC connection keeps its handshake's material until grpc-go replaces it | Runner cannot reach the control plane; on the supply path that means it never hosts a trigger (`sdk/xflow/runner.go:1028-1033`). A **rejected reload** on either side (bad cert/key/CA file) is not a blast radius — the process keeps serving its previous certificate/CA pool and logs the error | Re-issue from the CA; if the CA private key is lost, the whole mTLS fleet must be re-issued | Yes, both sides with `SIGHUP`/`Reload`, on either transport |
