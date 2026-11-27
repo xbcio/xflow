@@ -161,31 +161,55 @@ XFlow uses an n8n-inspired DSL. Key concepts:
 
 - **Nodes** — Individual workflow steps
 - **Connections** — Explicit data flow between nodes (instead of `depends_on`)
-- **Context** — Global variables, config, and secrets
+- **Context** — Global variables (`$vars`), configuration (`$config`), and
+  resolved supplies (`$supplies`)
 
 ```yaml
+name: order-enrichment
+
+params:
+  order_id:
+    type: string
+    required: true
+
 nodes:
-  - name: validate
+  - name: start
+    type: xflow.start
+  - name: fetch_order
     type: xflow.http
-  - name: process
-    type: xflow.http
+    parameters:
+      method: GET
+      url: "https://api.example.com/orders/{{ $input.order_id }}"
+  - name: finish
+    type: xflow.end
+    parameters:
+      output:
+        order_id: "{{ $input.id }}"
+        status: "{{ $input.status }}"
 
 connections:
-  validate:
+  start:
     main:
-      - node: process
+      - node: fetch_order
+  fetch_order:
+    main:
+      - node: finish
 ```
 
 ### Expression Syntax
 
 ```yaml
-$input.order_id                # Input parameters
-$('node_name').json.field      # Another node's output
-$ctx.api_base_url              # Global variables
-$config.env                    # Configuration
-$secret.api_key                # Secrets
-$now()                         # Built-in functions
+$input.order_id                # Upstream node data
+$nodes['fetch_order'].id       # Another node's output
+$vars.region                   # Workflow-level variables (context.vars)
+$config.api_base_url           # Workflow configuration (context.config)
+$supplies.api_token            # Resolved supply values
+now()                          # expr built-in functions
 ```
+
+Templates use `{{ ... }}` for string interpolation and `${{ ... }}` when the
+whole value is an expression. Parameters classified as expressions (for
+example `xflow.if.condition`) take the bare expression without a wrapper.
 
 ### Node Types
 
@@ -201,7 +225,7 @@ $now()                         # Built-in functions
 | Wait | `xflow.wait` | External signals and timers |
 | Approval | `xflow.approval` | Human approval gates |
 | Merge | `xflow.merge` | Combine multiple branches |
-| Notification | `xflow.notification` | Send notifications |
+| Notification | `xflow.notification` | **Unimplemented** — use `xflow.http` |
 | Supply (static) | `xflow.supply.static` | Inject static supply values |
 | Supply (external) | `xflow.supply.external` | Fetch supply values from external source |
 | Transform | `xflow.transform.*` | Data transforms: `aggregate`, `filter`, `limit`, `pick`, `remove_duplicates`, `rename`, `set`, `sort` |
