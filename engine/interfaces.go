@@ -808,6 +808,28 @@ type DurableSignalDeliverer interface {
 	DeliverSignalWithOutbox(ctx context.Context, id types.ExecutionID, signalName string, data map[string]any, intent ResumeIntent) (resumeNode string, payload *types.SignalPayload, committed bool, err error)
 }
 
+// IdempotentSignalDeliverer is the optional capability behind a signal carrying
+// an Idempotency-Key. It is deliberately separate from DurableSignalDeliverer
+// and from the submission ClaimIdempotency path: a signal is not a submission,
+// and the submission claim's "status already exists means duplicate" rule would
+// turn every signal to a live execution into a duplicate of the first one.
+//
+// The implementation MUST atomically, in one state transition:
+//   - key the claim by (execution, idempotency key), never by execution alone;
+//   - return the cached SignalDelivery with Duplicate=true when the key was
+//     already used for the same fingerprint;
+//   - return ErrSignalIdempotencyConflict when the key was used for a different
+//     (signalName, payload) fingerprint;
+//   - otherwise perform the same delivery DeliverSignalWithOutbox performs and
+//     cache the resulting outcome before answering.
+//
+// Duplicate is the field that tells a replay from a first delivery; Outcome is
+// the cached first answer, so a retry never re-classifies a stored signal
+// against a later execution status.
+type IdempotentSignalDeliverer interface {
+	DeliverSignalWithOutboxIdempotent(ctx context.Context, id types.ExecutionID, signalName string, data map[string]any, intent ResumeIntent, idempotencyKey string) (SignalDelivery, error)
+}
+
 // ResumeIntent carries the graph metadata the backend needs to construct the
 // resume task when atomically consuming a signal. The engine resolves it after
 // peeking the resume target.

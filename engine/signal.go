@@ -2,11 +2,85 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/xbcio/xflow/engine/graph"
 	"github.com/xbcio/xflow/types"
 )
+
+// ErrSignalIdempotencyConflict is returned when a signal's Idempotency-Key was
+// already used for a different (signal name, payload) pair on the same
+// execution. The original signal was delivered; the refused request changed
+// nothing.
+var ErrSignalIdempotencyConflict = errors.New("signal idempotency key was already used for a different signal")
+
+// SignalOption configures one signal delivery without changing the historical
+// DeliverSignal/DeliverSignalResult signatures.
+type SignalOption func(*signalOptions)
+
+type signalOptions struct {
+	idempotencyKey string
+}
+
+// SignalWithIdempotency sets the key that makes a signal safe to retry. An
+// exact retry returns the cached delivery outcome with Duplicate=true; the same
+// key with a different name or payload returns ErrSignalIdempotencyConflict.
+func SignalWithIdempotency(key string) SignalOption {
+	return func(o *signalOptions) { o.idempotencyKey = key }
+}
+
+// SignalIdempotencyKeyContextKey carries a signal idempotency key through
+// callers that can only pass a context (the HTTP handler talks to the engine
+// through the fixed control.EngineFacade signature).
+type signalIdempotencyKeyContextKey struct{}
+
+// WithSignalIdempotencyKey attaches an Idempotency-Key to the context.
+func WithSignalIdempotencyKey(ctx context.Context, key string) context.Context {
+	if key == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, signalIdempotencyKeyContextKey{}, key)
+}
+
+// SignalIdempotencyKeyFromContext returns the key attached by
+// WithSignalIdempotencyKey, or "".
+func SignalIdempotencyKeyFromContext(ctx context.Context) string {
+	key, _ := ctx.Value(signalIdempotencyKeyContextKey{}).(string)
+	return key
+}
+
+// SignalIdempotencyFingerprint is the stable fingerprint an idempotent signal
+// backend stores beside the key. It covers the signal name and payload (the
+// only request parts a signal has) and never the execution id: the key is
+// already scoped to one execution by the caller.
+func SignalIdempotencyFingerprint(name string, data map[string]any) string {
+	payload, err := json.Marshal(struct {
+		Name string         `json:"name"`
+		Data map[string]any `json:"data"`
+	}{Name: name, Data: data})
+	if err != nil {
+		// json.Marshal of map[string]any can only fail on unsupported values;
+		// fall back to the name so two different names still differ.
+		payload = []byte(name)
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
+func signalOptionsFor(ctx context.Context, opts []SignalOption) signalOptions {
+	var o signalOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if o.idempotencyKey == "" {
+		o.idempotencyKey = SignalIdempotencyKeyFromContext(ctx)
+	}
+	return o
+}
 
 // SignalOutcome classifies what Engine.DeliverSignalResult did with a signal.
 type SignalOutcome string
@@ -33,6 +107,10 @@ type SignalDelivery struct {
 	// Outcome is what happened to the signal. It is never empty when the call
 	// returned a nil error.
 	Outcome SignalOutcome
+	// Duplicate is true when the request carried an Idempotency-Key that had
+	// already delivered this exact signal: nothing was delivered again, and
+	// Outcome is the cached answer from the original delivery.
+	Duplicate bool
 }
 
 // DeliverSignal routes an external signal to the appropriate suspended node
@@ -40,6 +118,14 @@ type SignalDelivery struct {
 // use DeliverSignalResult to learn whether the signal woke anything.
 func (e *Engine) DeliverSignal(ctx context.Context, id types.ExecutionID, name string, data map[string]any) error {
 	_, err := e.deliverSignal(ctx, id, name, data, false)
+	return err
+}
+
+// DeliverSignalWithOptions is DeliverSignal with signal options, including an
+// Idempotency-Key. The historical DeliverSignal signature is preserved, so
+// existing callers are unaffected.
+func (e *Engine) DeliverSignalWithOptions(ctx context.Context, id types.ExecutionID, name string, data map[string]any, opts ...SignalOption) error {
+	_, err := e.deliverSignal(ctx, id, name, data, false, opts...)
 	return err
 }
 
@@ -62,10 +148,17 @@ func (e *Engine) DeliverSignalResult(ctx context.Context, id types.ExecutionID, 
 	return e.deliverSignal(ctx, id, name, data, true)
 }
 
+// DeliverSignalResultWithOptions is DeliverSignalResult with signal options,
+// including an Idempotency-Key.
+func (e *Engine) DeliverSignalResultWithOptions(ctx context.Context, id types.ExecutionID, name string, data map[string]any, opts ...SignalOption) (SignalDelivery, error) {
+	return e.deliverSignal(ctx, id, name, data, true, opts...)
+}
+
 // deliverSignal is the shared body of DeliverSignal and DeliverSignalResult.
 // classify controls whether a stored signal is split into buffered and
 // inactive, which needs a status read the plain DeliverSignal has no use for.
-func (e *Engine) deliverSignal(ctx context.Context, id types.ExecutionID, name string, data map[string]any, classify bool) (delivery SignalDelivery, err error) {
+func (e *Engine) deliverSignal(ctx context.Context, id types.ExecutionID, name string, data map[string]any, classify bool, opts ...SignalOption) (delivery SignalDelivery, err error) {
+	options := signalOptionsFor(ctx, opts)
 	// The signal NAME is an attribute; the payload never is. A signal carries
 	// caller business data (and, on some paths, credentials or tokens in it),
 	// and spans are exported to a backend with a far broader audience than one
@@ -76,6 +169,7 @@ func (e *Engine) deliverSignal(ctx context.Context, id types.ExecutionID, name s
 		"signal_name", name,
 		"durable", false,
 		"resumed", false,
+		"keyed", options.idempotencyKey != "",
 	)
 	defer span.End()
 	defer func() {
@@ -87,20 +181,22 @@ func (e *Engine) deliverSignal(ctx context.Context, id types.ExecutionID, name s
 	var outcome SignalOutcome
 	if durable, ok := e.state.(DurableSignalDeliverer); ok {
 		span.Set("durable", true)
-		outcome, err = e.deliverSignalDurable(ctx, id, name, data, durable)
+		delivery, err = e.deliverSignalDurable(ctx, id, name, data, durable, options.idempotencyKey, classify)
+	} else if options.idempotencyKey != "" {
+		// A key the backend cannot honour must not be answered as if it could.
+		return SignalDelivery{}, ErrIdempotencyUnsupported
 	} else {
 		outcome, err = e.deliverSignalLegacy(ctx, id, name, data)
+		if err == nil && classify && outcome == SignalOutcomeBuffered {
+			outcome = e.classifyStoredSignal(ctx, id, name)
+		}
+		delivery = SignalDelivery{Outcome: outcome}
 	}
 	// Set before the error check: a resume that was persisted but whose flush
 	// failed still resumed, and the span has always said so.
-	span.Set("resumed", outcome == SignalOutcomeResumed)
-	if err != nil {
-		return SignalDelivery{}, err
-	}
-	if classify && outcome == SignalOutcomeBuffered {
-		outcome = e.classifyStoredSignal(ctx, id, name)
-	}
-	return SignalDelivery{Outcome: outcome}, nil
+	span.Set("resumed", delivery.Outcome == SignalOutcomeResumed)
+	span.Set("duplicate", delivery.Duplicate)
+	return delivery, err
 }
 
 // classifyStoredSignal decides whether a signal the backend stored without
@@ -139,17 +235,17 @@ func (e *Engine) classifyStoredSignal(ctx context.Context, id types.ExecutionID,
 // delivery that stored the signal, or has not reached its quorum, returns
 // SignalOutcomeBuffered; DeliverSignalResult then separates that from a signal
 // stored for an execution that is over.
-func (e *Engine) deliverSignalDurable(ctx context.Context, id types.ExecutionID, name string, data map[string]any, durable DurableSignalDeliverer) (SignalOutcome, error) {
+func (e *Engine) deliverSignalDurable(ctx context.Context, id types.ExecutionID, name string, data map[string]any, durable DurableSignalDeliverer, idempotencyKey string, classify bool) (SignalDelivery, error) {
 	resumeNode, err := durable.PeekResumeTarget(ctx, id, name)
 	if err != nil {
-		return "", err
+		return SignalDelivery{}, err
 	}
 
 	var intent ResumeIntent
 	if resumeNode != "" {
 		g, active, err := e.loadActiveGraph(ctx, id)
 		if err != nil {
-			return "", fmt.Errorf("load graph for signal %q on %q: %w", name, id, err)
+			return SignalDelivery{}, fmt.Errorf("load graph for signal %q on %q: %w", name, id, err)
 		}
 		if !active {
 			// The execution completed, was canceled, or was cleaned up while
@@ -158,15 +254,15 @@ func (e *Engine) deliverSignalDurable(ctx context.Context, id types.ExecutionID,
 			// target is a benign no-op — the signal simply has nowhere to resume.
 			// Returning ErrExecutionInactive here would surface as an HTTP 500 on
 			// the control plane's signal endpoint for an already-finished workflow.
-			return SignalOutcomeInactive, nil
+			return SignalDelivery{Outcome: SignalOutcomeInactive}, nil
 		}
 		nodeIdx, ok := g.NodeIndex(resumeNode)
 		if !ok {
-			return "", fmt.Errorf("signal %q targeted unknown node %q", name, resumeNode)
+			return SignalDelivery{}, fmt.Errorf("signal %q targeted unknown node %q", name, resumeNode)
 		}
 		unitIdx := g.UnitIndexForNode(nodeIdx)
 		if unitIdx < 0 {
-			return "", fmt.Errorf("cannot resume at %q: supply node has no schedulable unit", resumeNode)
+			return SignalDelivery{}, fmt.Errorf("cannot resume at %q: supply node has no schedulable unit", resumeNode)
 		}
 		// ActivationID is intentionally left zero: the durable backend reads the
 		// live activation_id from node meta inside the atomic Lua transaction,
@@ -175,9 +271,30 @@ func (e *Engine) deliverSignalDurable(ctx context.Context, id types.ExecutionID,
 		intent = ResumeIntent{NodeName: resumeNode, NodeIdx: nodeIdx, UnitIdx: unitIdx}
 	}
 
+	if idempotencyKey != "" {
+		idem, ok := e.state.(IdempotentSignalDeliverer)
+		if !ok {
+			return SignalDelivery{}, ErrIdempotencyUnsupported
+		}
+		delivery, err := idem.DeliverSignalWithOutboxIdempotent(ctx, id, name, data, intent, idempotencyKey)
+		if err != nil {
+			return SignalDelivery{}, err
+		}
+		// A replay delivered nothing, so lifecycle hooks must not fire again.
+		if !delivery.Duplicate && e.hooks != nil {
+			safeHook(ctx, e.logger, func(hookCtx context.Context) {
+				e.hooks.OnSignalDelivered(hookCtx, id, name, data)
+			})
+		}
+		if delivery.Outcome == SignalOutcomeResumed && !delivery.Duplicate {
+			return delivery, e.FlushOutbox(ctx, id)
+		}
+		return delivery, nil
+	}
+
 	node, _, committed, err := durable.DeliverSignalWithOutbox(ctx, id, name, data, intent)
 	if err != nil {
-		return "", err
+		return SignalDelivery{}, err
 	}
 
 	if e.hooks != nil {
@@ -188,11 +305,15 @@ func (e *Engine) deliverSignalDurable(ctx context.Context, id types.ExecutionID,
 
 	if !committed || node == "" {
 		// Signal stored or multi-signal quorum not yet reached; no resume to deliver.
-		return SignalOutcomeBuffered, nil
+		outcome := SignalOutcomeBuffered
+		if classify {
+			outcome = e.classifyStoredSignal(ctx, id, name)
+		}
+		return SignalDelivery{Outcome: outcome}, nil
 	}
 	// Resume task is durably persisted in the outbox; flush delivers it now.
 	// The intent survives a failed flush, so the resume is scheduled either way.
-	return SignalOutcomeResumed, e.FlushOutbox(ctx, id)
+	return SignalDelivery{Outcome: SignalOutcomeResumed}, e.FlushOutbox(ctx, id)
 }
 
 // deliverSignalLegacy is the non-atomic two-step path used by backends that do
