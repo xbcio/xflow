@@ -166,6 +166,16 @@ func TestSchemasMatchHandlerTypes(t *testing.T) {
 			value:  apiserver.ExampleExecuteWorkflowResponseWithParamIssues(execID),
 		},
 		{
+			name:   "validate workflow request",
+			schema: "ValidateWorkflowRequest",
+			value:  apiserver.ExampleValidateWorkflowRequest(),
+		},
+		{
+			name:   "validate workflow response",
+			schema: "ValidateWorkflowResponse",
+			value:  apiserver.ExampleValidateWorkflowResponse(),
+		},
+		{
 			name:   "param invalid error envelope",
 			schema: "ParamInvalidErrorEnvelope",
 			value:  apiserver.ExampleParamInvalidErrorEnvelope(),
@@ -1062,6 +1072,50 @@ func TestContractPathsAreAllRegistered(t *testing.T) {
 			t.Errorf("contract path %q is not a registered user-facing path; "+
 				"a contract path with no implementation is the /workflow-definitions "+
 				"defect class (spec §10)", path)
+		}
+	}
+}
+
+// TestValidateWorkflowContract pins POST /v1/workflows/validate: the operation
+// is published, its request schema declares the wrapper + strict default, the
+// 200 body carries the aggregate response, and the 512 KiB cap has its own 413.
+func TestValidateWorkflowContract(t *testing.T) {
+	spec := loadSpec(t)
+	path := spec.Paths.Value("/v1/workflows/validate")
+	if path == nil || path.Post == nil {
+		t.Fatal("POST /v1/workflows/validate is missing from the contract")
+	}
+	op := path.Post
+	if op.OperationID != "validateWorkflow" {
+		t.Fatalf("operationId = %q, want validateWorkflow", op.OperationID)
+	}
+	if op.RequestBody == nil || op.RequestBody.Value == nil || !op.RequestBody.Value.Required {
+		t.Fatal("validate request body must be required")
+	}
+	media := op.RequestBody.Value.GetMediaType("application/json")
+	if media == nil || media.Schema == nil || media.Schema.Value == nil {
+		t.Fatal("validate application/json request schema is missing")
+	}
+	req := media.Schema.Value
+	strict := req.Properties["strict"]
+	if strict == nil || strict.Value == nil {
+		t.Fatal("validate request schema is missing strict")
+	}
+	if def, ok := strict.Value.Default.(bool); !ok || !def {
+		t.Fatalf("strict default = %#v, want true", strict.Value.Default)
+	}
+	for _, code := range []string{"200", "400", "413", "429"} {
+		if op.Responses.Value(code) == nil {
+			t.Errorf("validate response %s is missing", code)
+		}
+	}
+	response := spec.Components.Schemas["ValidateWorkflowResponse"]
+	if response == nil || response.Value == nil {
+		t.Fatal("ValidateWorkflowResponse schema is missing")
+	}
+	for _, field := range []string{"valid", "compile_errors", "param_issues", "warnings", "summary"} {
+		if response.Value.Properties[field] == nil {
+			t.Errorf("ValidateWorkflowResponse is missing %q", field)
 		}
 	}
 }

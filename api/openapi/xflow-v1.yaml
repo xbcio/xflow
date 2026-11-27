@@ -77,6 +77,85 @@ security:
   - bearerAuth: []
 
 paths:
+  /v1/workflows/validate:
+    post:
+      operationId: validateWorkflow
+      summary: Validate a workflow definition
+      description: |
+        Compiles the submitted definition and reports every diagnostic it can
+        collect without persisting anything: no registry write, no execution and
+        no audit mutation. Required scope is `workflow.read`; the route is
+        rate-limited on the workflow-write admission class because a full
+        compile is expensive.
+
+        The body is either `{"workflow": <WorkflowDef>, "strict": true}` or a
+        bare `WorkflowDef`, in JSON or YAML. `strict` defaults to true and adds
+        closed-object checks (`unknown_field`) and safe type checks; the AST
+        expression checks (unknown function, unknown `$` root, bare-identifier
+        hints) run regardless. A successful response is still 200 when `valid`
+        is false: the diagnostics are the payload, so a client reads `valid`
+        rather than the HTTP status.
+      tags: [Workflows]
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ValidateWorkflowRequest"
+          application/yaml:
+            schema:
+              $ref: "#/components/schemas/ValidateWorkflowRequest"
+      responses:
+        "200":
+          description: Validation completed; inspect `valid` and the diagnostic arrays.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ValidateWorkflowResponse"
+        "400":
+          description: |
+            The request body was not a readable JSON/YAML workflow
+            (`bad_request`), or carried no workflow (`workflow_invalid`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          description: The body exceeded the 512 KiB validation cap.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: The workflow-write admission quota is exhausted.
+          headers:
+            Retry-After:
+              description: Seconds until a token is available.
+              schema:
+                type: integer
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
   /v1/workflows:
     post:
       operationId: registerWorkflow
@@ -5147,6 +5226,98 @@ components:
           description: Server-authoritative W3C trace id (32 hex).
           pattern: '^[0-9a-f]{32}$'
 
+    ValidateWorkflowRequest:
+      type: object
+      description: |
+        Body of `POST /v1/workflows/validate`. The canonical form wraps the
+        definition under `workflow`; a bare `WorkflowDef` is also accepted when
+        `workflow` is absent. `strict` defaults to true.
+      additionalProperties: true
+      properties:
+        workflow:
+          $ref: "#/components/schemas/WorkflowDef"
+        strict:
+          type: boolean
+          default: true
+          description: |
+            When true, closed-object schemas report unknown fields and safe
+            type checks run. When false those two are skipped; syntax, AST
+            expression, template, credential and output-schema checks still
+            run.
+
+    ValidateWorkflowResponse:
+      type: object
+      description: |
+        The aggregated validation result. `valid` is true only when there is no
+        compile diagnostic and no error-severity ParamIssue; warnings do not
+        invalidate a definition.
+      additionalProperties: false
+      required: [valid, compile_errors, param_issues, warnings, summary]
+      properties:
+        valid:
+          type: boolean
+        compile_errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkflowValidationDiagnostic"
+        param_issues:
+          type: array
+          items:
+            $ref: "#/components/schemas/ParamIssue"
+        warnings:
+          type: array
+          items:
+            type: string
+        summary:
+          $ref: "#/components/schemas/WorkflowValidationSummary"
+
+    WorkflowValidationDiagnostic:
+      type: object
+      description: One compile-level finding. Never carries a parameter value (§3.5).
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: |
+            workflow_compile_failed, workflow_invalid, template_form,
+            credential_ref, or output_schema_ref.
+          example: workflow_compile_failed
+        node:
+          type: string
+          description: Node name, when the finding is node-scoped. Inside a body, "parent/child".
+        path:
+          type: string
+          description: JSON Pointer relative to the node, when known.
+        message:
+          type: string
+        hint:
+          type: string
+          description: Optional suggestion; never a parameter value.
+
+    WorkflowValidationSummary:
+      type: object
+      description: Shape facts derived from the expanded definition.
+      additionalProperties: false
+      required: [node_count, entry_nodes, terminal_nodes, allow_cycles, required_credentials]
+      properties:
+        node_count:
+          type: integer
+        entry_nodes:
+          type: array
+          items:
+            type: string
+        terminal_nodes:
+          type: array
+          items:
+            type: string
+        allow_cycles:
+          type: boolean
+        required_credentials:
+          type: array
+          items:
+            type: string
+
     RegisterWorkflowResponse:
       type: object
       description: Echoes the persisted workflow id and non-fatal compile warnings.
@@ -5177,6 +5348,7 @@ components:
         server process are skipped (counted in
         xflow_param_validation_skipped_total), never reported. The message
         names the parameter and the rule, never the value (§3.5).
+      additionalProperties: false
       required: [node, path, code, message, severity]
       properties:
         node:
@@ -5189,7 +5361,7 @@ components:
           example: /parameters/duration
         code:
           type: string
-          description: required | enum | one_of | constraint.<name> (min, max, min_length, max_length, pattern, min_items, max_items, unique_items) | format.<name> (duration, cron, expression, sha256-digest, json).
+          description: required | enum | one_of | unknown_field | type | unknown_function | unknown_root | unknown_name | constraint.<name> (min, max, min_length, max_length, pattern, min_items, max_items, unique_items) | format.<name> (duration, cron, expression, sha256-digest, json).
           example: required
         message:
           type: string
@@ -5199,6 +5371,9 @@ components:
           type: string
           enum: [error, warning]
           description: Only error rejects, and only in enforce mode.
+        hint:
+          type: string
+          description: Optional "did you mean" suggestion; never carries a parameter value.
 
     ParamInvalidErrorEnvelope:
       type: object
@@ -7298,9 +7473,14 @@ components:
         retry:
           $ref: "#/components/schemas/RetrySettings"
         timeout:
-          type: integer
-          format: int64
-          description: Go duration (nanoseconds) for one node attempt.
+          oneOf:
+            - type: integer
+              format: int64
+            - type: string
+          description: |
+            One node attempt's budget. On input either integer nanoseconds or
+            a Go duration string such as "5m"; emitted as integer nanoseconds.
+            Zero inherits the engine default; a negative value means no limit.
         activation_replicas:
           type: integer
           format: uint32
@@ -7375,9 +7555,13 @@ components:
             compatibility. Any retry configuration is rejected by the graph
             compiler. Configure retry on individual member nodes instead.
         timeout:
-          type: integer
-          format: int64
-          description: Go duration (nanoseconds) for the group's business deadline.
+          oneOf:
+            - type: integer
+              format: int64
+            - type: string
+          description: |
+            The group's business deadline. On input either integer nanoseconds
+            or a Go duration string; emitted as integer nanoseconds.
         mode:
           type: string
           enum: ["", transient]
@@ -7678,21 +7862,30 @@ components:
                     unbounded. Ignored outside queue mode, and rejected at
                     compile time in `reject` mode.
                 queue_timeout:
-                  type: integer
-                  minimum: 0
+                  oneOf:
+                    - type: integer
+                      format: int64
+                      minimum: 0
+                    - type: string
                   description: |
-                    How long a queued execution may wait for a slot, in
-                    nanoseconds; 0 means unbounded. Applies only in `queue`
-                    mode, and is rejected at compile time in `reject` mode.
+                    How long a queued execution may wait for a slot; 0 means
+                    unbounded. On input it is either integer nanoseconds or a
+                    Go duration string such as "30s"; it is always emitted as
+                    integer nanoseconds. Applies only in `queue` mode, and is
+                    rejected at compile time in `reject` mode.
         timezone:
           type: string
         timeout:
-          type: integer
-          format: int64
+          oneOf:
+            - type: integer
+              format: int64
+            - type: string
           description: |
-            Go duration (nanoseconds) for the whole execution: an execution
-            budget counted from submission, including time spent queued behind
-            `concurrency` and time spent suspended. When it elapses the
+            Whole-execution budget. On input it is either integer nanoseconds
+            or a Go duration string such as "30m"; it is always emitted as
+            integer nanoseconds. An execution budget counted from submission,
+            including time spent queued behind `concurrency` and time spent
+            suspended. When it elapses the
             execution ends with the `timeout` status; this does not go through
             `on_error` (except for the clock-drift case described below). Omit
             or use 0 for no budget. A negative value, or a
@@ -7744,9 +7937,23 @@ components:
         transient:
           type: boolean
         transient_ttl:
-          type: integer
+          oneOf:
+            - type: integer
+              format: int64
+            - type: string
+          description: |
+            Transient execution retention TTL. On input either integer
+            nanoseconds or a Go duration string; emitted as integer
+            nanoseconds.
         transient_completion_ttl:
-          type: integer
+          oneOf:
+            - type: integer
+              format: int64
+            - type: string
+          description: |
+            Transient execution retention TTL after a terminal state. On input
+            either integer nanoseconds or a Go duration string; emitted as
+            integer nanoseconds.
         faf:
           type: boolean
           description: >-
@@ -8301,6 +8508,11 @@ components:
             server types and for runners registered without a pool.
           items:
             type: string
+        additional_properties:
+          type: boolean
+          description: |
+            The descriptor's top-level parameter map is open: unknown top-level
+            names are accepted. Absent means closed.
 
     NodeFormExample:
       type: object
@@ -8429,8 +8641,8 @@ components:
           description: Display name, falling back to the parameter name.
         type:
           type: string
-          enum: [string, number, boolean, array, object]
-          description: Value type (Go ParamBool is spelled boolean).
+          enum: [string, number, boolean, array, object, any]
+          description: Value type (Go ParamBool is spelled boolean; `any` accepts every JSON value).
         widget:
           type: string
           description: Editor widget name; open set, unknown names degrade by type.
@@ -8492,6 +8704,12 @@ components:
           description: Known sub-fields of an object; absent means a free map.
           items:
             $ref: "#/components/schemas/NodeFormField"
+        additional_properties:
+          type: boolean
+          description: |
+            This object field is open: keys outside `fields` are accepted.
+            Absent means closed when `fields` is non-empty; an object with no
+            fields is a free map by definition.
 
     NodeFormRule:
       type: object
