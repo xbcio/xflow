@@ -23,6 +23,12 @@ func sampleDescriptor() Descriptor {
 		Inputs:       []PortSpec{{Name: "main"}},
 		Outputs:      []PortSpec{{Name: "main"}, {Name: "error"}},
 		Capabilities: []string{"cap"},
+		OutputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"status_code": map[string]any{"type": "integer"},
+			},
+		},
 	}
 }
 
@@ -51,6 +57,8 @@ func TestDescriptorCloneIsolatesCallerWrites(t *testing.T) {
 	opts["list"].([]any)[0].(map[string]any)["a"] = 2.0
 	opts["added"] = true
 	c.Params[1].Default.([]string)[0] = "mutated"
+	c.OutputSchema["properties"].(map[string]any)["mutated"] = true
+	c.OutputSchema["added"] = true
 
 	if !reflect.DeepEqual(src, sampleDescriptor()) {
 		t.Fatalf("writes through Clone() reached the source: %#v", src)
@@ -91,7 +99,7 @@ func TestDescriptorClonePreservesNilSlices(t *testing.T) {
 // extending the matching clone (and routing any any-typed field through
 // cloneParamValue).
 var cloneFieldCounts = map[reflect.Type]int{
-	reflect.TypeOf(Descriptor{}):        17,
+	reflect.TypeOf(Descriptor{}):        19,
 	reflect.TypeOf(DescriptorExample{}): 3,
 	reflect.TypeOf(ParamSpec{}):         19,
 	reflect.TypeOf(PortSpec{}):          2,

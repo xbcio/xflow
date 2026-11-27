@@ -34,6 +34,9 @@ func (d Descriptor) Clone() Descriptor {
 		}
 		return e
 	})
+	if d.OutputSchema != nil {
+		out.OutputSchema = cloneParamValue(d.OutputSchema).(map[string]any)
+	}
 	return out
 }
 

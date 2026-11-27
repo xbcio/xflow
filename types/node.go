@@ -254,8 +254,8 @@ type Descriptor struct {
 	Kind        NodeKind
 	DisplayName string
 	// Category is the editor's node category (spec §5): "trigger", "control",
-	// "action", "code", "transform", "human", or "unknown". Empty means the
-	// editor maps the type by prefix.
+	// "action", "code", "transform", "human", "supply", or "unknown". Empty
+	// means the editor maps the type by prefix.
 	Category string
 	// CardSummary lists the params a node card shows as its configuration
 	// summary, in display order, at most three rows. An entry is a top-level
@@ -300,6 +300,22 @@ type Descriptor struct {
 	// catches typos; only a node whose handler genuinely accepts arbitrary
 	// parameters (xflow.script) sets it.
 	AdditionalProperties bool
+	// OutputSchema is the JSON Schema of the object a handler writes to its
+	// main output port. It lets the compiler check a static
+	// $nodes['x'].field reference against the fields the node actually
+	// produces (engine/graph.validateOutputSchemaRefs). Only the subset with
+	// a "properties" map is enforced. Nil means the node's output shape is
+	// not described, so downstream field references are not checked.
+	//
+	// It is deliberately a map rather than a typed struct: a node author
+	// writes JSON Schema directly, and the projection to editor/LLM surfaces
+	// (NodeFormSchema, ?format=jsonschema) must not lose keys.
+	OutputSchema map[string]any `json:"output_schema,omitempty"`
+	// Deprecated, when non-empty, marks the whole node type deprecated and
+	// explains the replacement. An editor shows it as a warning and the
+	// node-types projections carry it; the compiler does not reject a
+	// deprecated type so existing definitions keep compiling.
+	Deprecated string `json:"deprecated,omitempty"`
 }
 
 // DescriptorExample is one minimal, valid parameter set for a node type. The
