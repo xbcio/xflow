@@ -75,3 +75,86 @@ func TestOutputSchemaRefs_Allowed(t *testing.T) {
 		})
 	}
 }
+
+// TestOutputSchemaRefs_DescriptorFallback pins the fallback an apiserver or SDK
+// caller installs: a node whose definition declares no output_schema is
+// checked against its type descriptor's OutputSchema.
+func TestOutputSchemaRefs_DescriptorFallback(t *testing.T) {
+	lookup := func(nodeType string, _ int) map[string]any {
+		if nodeType == "test.http" {
+			return map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"status_code": map[string]any{"type": "integer"},
+				},
+			}
+		}
+		return nil
+	}
+	def := func(ref string) *types.WorkflowDef {
+		return &types.WorkflowDef{
+			Name: "fallback",
+			Nodes: []types.NodeDef{
+				{Name: "fetch", Type: "test.http"},
+				{Name: "use", Type: "test.noop", Parameters: map[string]any{"v": ref}},
+			},
+			Connections: types.Connections{
+				"fetch": {"main": {Targets: []types.Connection{{Node: "use", Input: "main"}}}},
+			},
+		}
+	}
+	options := CompileOptions{DescriptorOutputSchema: lookup}
+
+	if _, err := CompileWithOptions(def("${{ $nodes['fetch'].status_code }}"), options); err != nil {
+		t.Fatalf("declared field rejected: %v", err)
+	}
+	_, err := CompileWithOptions(def("${{ $nodes['fetch'].statusCode }}"), options)
+	if err == nil || !strings.Contains(err.Error(), "statusCode") {
+		t.Fatalf("expected statusCode typo error, got %v", err)
+	}
+
+	// Without the lookup the same definition is accepted: the fallback is
+	// opt-in, so a caller with no registry keeps the old behavior.
+	if _, err := Compile(def("${{ $nodes['fetch'].statusCode }}")); err != nil {
+		t.Fatalf("no lookup should skip the check: %v", err)
+	}
+
+	// An explicit definition-level schema wins over the descriptor.
+	defWithSchema := def("${{ $nodes['fetch'].ok }}")
+	defWithSchema.Nodes[0].OutputSchema = map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"ok": map[string]any{"type": "boolean"}},
+	}
+	if _, err := CompileWithOptions(defWithSchema, options); err != nil {
+		t.Fatalf("explicit schema should win: %v", err)
+	}
+}
+
+func TestValidateWorkflowDefinitionWithDescriptorOutputSchemas(t *testing.T) {
+	def := &types.WorkflowDef{
+		Name: "validate-fallback",
+		Nodes: []types.NodeDef{
+			{Name: "fetch", Type: "test.http"},
+			{Name: "use", Type: "test.noop", Parameters: map[string]any{"v": "${{ $nodes['fetch'].statusCode }}"}},
+		},
+		Connections: types.Connections{
+			"fetch": {"main": {Targets: []types.Connection{{Node: "use", Input: "main"}}}},
+		},
+	}
+	lookup := func(nodeType string, _ int) map[string]any {
+		if nodeType == "test.http" {
+			return map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"status_code": map[string]any{"type": "integer"}},
+			}
+		}
+		return nil
+	}
+	diags := ValidateWorkflowDefinitionWithOptions(def, DefinitionValidationOptions{DescriptorOutputSchema: lookup})
+	if len(diags) != 1 || diags[0].Code != DefinitionDiagnosticOutputSchema {
+		t.Fatalf("diagnostics = %#v, want one output_schema_ref", diags)
+	}
+	if !strings.Contains(diags[0].Message, "statusCode") {
+		t.Fatalf("message %q should name the typo", diags[0].Message)
+	}
+}

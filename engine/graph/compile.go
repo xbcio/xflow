@@ -395,7 +395,7 @@ func compile(ctx context.Context, def *types.WorkflowDef, resolver SubWorkflowRe
 	if err := buildNodesRefs(g, false, nil); err != nil {
 		return nil, err
 	}
-	if err := validateOutputSchemaRefs(def); err != nil {
+	if err := validateOutputSchemaRefs(def, options.DescriptorOutputSchema); err != nil {
 		return nil, err
 	}
 	// validateBodyOuterRefs adjudicates the cross-domain $nodes references

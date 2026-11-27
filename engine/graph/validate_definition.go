@@ -38,6 +38,21 @@ const (
 // re-implement node-type policy or graph-topology passes: those are reported by
 // CompileWithResolverOptions itself.
 func ValidateWorkflowDefinition(def *types.WorkflowDef) []DefinitionDiagnostic {
+	return ValidateWorkflowDefinitionWithOptions(def, DefinitionValidationOptions{})
+}
+
+// DefinitionValidationOptions are the optional, non-DSL controls for
+// ValidateWorkflowDefinitionWithOptions.
+type DefinitionValidationOptions struct {
+	// DescriptorOutputSchema resolves a node type's declared output schema
+	// when the node itself declares none. See CompileOptions.DescriptorOutputSchema.
+	DescriptorOutputSchema func(nodeType string, version int) map[string]any
+}
+
+// ValidateWorkflowDefinitionWithOptions is ValidateWorkflowDefinition with the
+// registry-backed output-schema fallback a caller such as the validate
+// endpoint supplies.
+func ValidateWorkflowDefinitionWithOptions(def *types.WorkflowDef, options DefinitionValidationOptions) []DefinitionDiagnostic {
 	if def == nil {
 		return nil
 	}
@@ -48,7 +63,7 @@ func ValidateWorkflowDefinition(def *types.WorkflowDef) []DefinitionDiagnostic {
 	if err := validateCredentialRefs(def, agentSafe); err != nil {
 		out = append(out, DefinitionDiagnostic{Code: DefinitionDiagnosticCredential, Message: err.Error()})
 	}
-	if err := validateOutputSchemaRefs(def); err != nil {
+	if err := validateOutputSchemaRefs(def, options.DescriptorOutputSchema); err != nil {
 		out = append(out, DefinitionDiagnostic{Code: DefinitionDiagnosticOutputSchema, Message: err.Error()})
 	}
 	collectTemplateDiagnostics(def.Nodes, "", &out)

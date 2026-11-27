@@ -45,6 +45,13 @@ type CompileOptions struct {
 	// or through the process-wide preset), and leaves the compile unbounded
 	// otherwise. Existing zero-value callers are therefore unchanged.
 	Limits *CompileLimits
+
+	// DescriptorOutputSchema resolves a node type's declared output schema
+	// (types.Descriptor.OutputSchema) for a node whose definition does not set
+	// output_schema. Nil disables the fallback, so a caller without a registry
+	// (or a test) keeps the pre-existing behavior. engine/graph cannot import
+	// node/, so the caller supplies the lookup.
+	DescriptorOutputSchema func(nodeType string, version int) map[string]any
 }
 
 // CompileWithOptions compiles with explicit non-DSL options.

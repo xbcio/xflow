@@ -22,13 +22,26 @@ var fieldSegmentPattern = regexp.MustCompile(`\.([A-Za-z_$][A-Za-z0-9_$]*)|\[['"
 // must name fields declared under its properties. Checking stops at a level
 // without properties (open object, scalar, or array), so only the subset the
 // spec defines is enforced. Nodes without output_schema are never checked.
+//
+// descriptorOutputSchema, when non-nil, supplies a node type's declared output
+// schema for a node whose own OutputSchema is empty. That is what makes the
+// check useful for builtins without every definition repeating the schema: the
+// caller (apiserver/execution) passes the process's registry lookup, because
+// engine/graph may not import node/.
+//
 // Body sub-graph parameters are skipped, as in deriveNodesRefs: their
 // references resolve inside the body package, not against these nodes.
-func validateOutputSchemaRefs(def *types.WorkflowDef) error {
+func validateOutputSchemaRefs(def *types.WorkflowDef, descriptorOutputSchema func(nodeType string, version int) map[string]any) error {
 	schemas := make(map[string]map[string]any, len(def.Nodes))
 	for _, nd := range def.Nodes {
 		if len(nd.OutputSchema) != 0 {
 			schemas[nd.Name] = nd.OutputSchema
+			continue
+		}
+		if descriptorOutputSchema != nil {
+			if schema := descriptorOutputSchema(nd.Type, nd.Version); len(schema) != 0 {
+				schemas[nd.Name] = schema
+			}
 		}
 	}
 	if len(schemas) == 0 {
