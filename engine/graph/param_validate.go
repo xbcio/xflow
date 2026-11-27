@@ -6,6 +6,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,9 @@ type ParamIssue struct {
 	Code     string `json:"code"`
 	Message  string `json:"message"`
 	Severity string `json:"severity"` // ParamIssueError | ParamIssueWarning
+	// Hint is an optional "did you mean" suggestion. It is never required and
+	// never carries a parameter value.
+	Hint string `json:"hint,omitempty"`
 }
 
 // ParamIssue severities.
@@ -50,6 +54,17 @@ const (
 	ParamIssueCodeRequired = "required"
 	ParamIssueCodeEnum     = "enum"
 	ParamIssueCodeOneOf    = "one_of"
+	// ParamIssueCodeUnknownField reports a key that is not declared by a closed
+	// object schema. It is only produced by ValidateParamsStrict.
+	ParamIssueCodeUnknownField = "unknown_field"
+	// ParamIssueCodeType reports a value whose JSON shape cannot be the
+	// parameter's declared type. It is only produced by ValidateParamsStrict.
+	ParamIssueCodeType = "type"
+	// ParamIssueCodeUnknownFunction / UnknownRoot / UnknownName are the
+	// AST-expression findings of CheckExprAST.
+	ParamIssueCodeUnknownFunction = ExprIssueCodeUnknownFunction
+	ParamIssueCodeUnknownRoot     = ExprIssueCodeUnknownRoot
+	ParamIssueCodeUnknownName     = ExprIssueCodeUnknownName
 
 	ParamIssueCodeMin         = "constraint.min"
 	ParamIssueCodeMax         = "constraint.max"
@@ -137,8 +152,10 @@ var advisoryParamRules = map[string]map[string]map[string]bool{
 //     type is not applied.
 //   - Format: duration (time.ParseDuration), cron (robfig/cron's standard
 //     parser, the one xflow.trigger.cron uses), expression (compiles as an
-//     expr-lang expression), sha256-digest ("sha256:<64 lowercase hex>"),
-//     json (a string value must be valid JSON). Other formats are advisory.
+//     expr-lang expression, then CheckExprAST checks function names and $
+//     roots while bare identifiers are only hints), sha256-digest
+//     ("sha256:<64 lowercase hex>"), json (a string value must be valid JSON).
+//     Other formats are advisory.
 //   - OneOf over top-level params: exactly (the default) | at_most | at_least
 //     of the group must be set.
 //   - Fields and Item are recursed into for map and array values.
@@ -149,13 +166,57 @@ var advisoryParamRules = map[string]map[string]map[string]bool{
 // partial templates count) is only checked for being set, since its shape is
 // unknown until it is rendered.
 //
-// There are no type checks: a value whose type differs from ParamSpec.Type is
-// not reported (xflow.database's data is declared object but insert_many takes
-// an array, and cast-based handlers accept numbers for strings). Bounds and
+// There are no type or unknown-field checks here: a value whose type differs
+// from ParamSpec.Type is not reported (xflow.database's data is declared object
+// but insert_many takes an array, and cast-based handlers accept numbers for
+// strings). Those checks are opt-in through ValidateParamsStrict. Bounds and
 // formats are applied only to values of the type they are defined for.
 func ValidateParams(desc types.Descriptor, params map[string]any) []ParamIssue {
-	v := paramValidator{advisory: advisoryParamRules[desc.Type]}
-	v.specs(desc.Params, params, "/parameters")
+	return validateParams(desc, params, false, false)
+}
+
+// ValidateParamsInMapBody is ValidateParams for a node inside an xflow.map
+// body, where the map's $item/$index/$items roots are in scope.
+func ValidateParamsInMapBody(desc types.Descriptor, params map[string]any) []ParamIssue {
+	return validateParams(desc, params, false, true)
+}
+
+// ValidateParamsStrict is ValidateParams plus the two checks registration
+// cannot apply to every definition without breaking existing workflows:
+//
+//   - unknown_field: a key not declared by a closed object schema (the
+//     descriptor itself, or a ParamObject with Fields and
+//     AdditionalProperties false). A ParamObject with no Fields is open by
+//     definition.
+//   - type: a value whose JSON shape cannot be the declared object/array type.
+//
+// The AST expression checks (unknown function, unknown $ root, bare-name hint)
+// run in both entry points because they are free of false positives once the
+// expression compiled; ValidateParamsStrict only adds the two closed-shape
+// checks above.
+//
+// unknown_field is an error for a builtin ("xflow." prefix) and a warning for a
+// custom/runner descriptor: the server cannot prove that a type registered only
+// on a runner is closed.
+func ValidateParamsStrict(desc types.Descriptor, params map[string]any) []ParamIssue {
+	return validateParams(desc, params, true, false)
+}
+
+// ValidateParamsStrictInMapBody is ValidateParamsStrict for a node inside an
+// xflow.map body, where the map's $item/$index/$items roots are in scope.
+func ValidateParamsStrictInMapBody(desc types.Descriptor, params map[string]any) []ParamIssue {
+	return validateParams(desc, params, true, true)
+}
+
+func validateParams(desc types.Descriptor, params map[string]any, strict, mapBody bool) []ParamIssue {
+	v := paramValidator{
+		advisory:  advisoryParamRules[desc.Type],
+		strict:    strict,
+		mapBody:   mapBody,
+		descType:  desc.Type,
+		topParams: params,
+	}
+	v.specs(desc.Params, params, "/parameters", desc.AdditionalProperties)
 	v.issues = append(v.issues, oneOfIssues(desc, params)...)
 	return v.issues
 }
@@ -171,29 +232,44 @@ func ValidateOneOf(desc types.Descriptor, params map[string]any) []ParamIssue {
 type paramValidator struct {
 	advisory map[string]map[string]bool
 	issues   []ParamIssue
+	strict   bool
+	// mapBody marks a node inside an xflow.map body, where $item/$index/$items
+	// are bound by the subgraph executor.
+	mapBody  bool
+	descType string
+	// topParams is the node's top-level parameter map, used by handlers that
+	// spread a sibling object's keys into the expression env (xflow.function).
+	topParams map[string]any
 }
 
 func (v *paramValidator) add(path, code, format string, args ...any) {
-	severity := ParamIssueError
+	v.addIssue(path, code, "", ParamIssueError, fmt.Sprintf(format, args...))
+}
+
+func (v *paramValidator) addIssue(path, code, hint, severity, message string) {
 	if v.advisory[path][code] {
 		severity = ParamIssueWarning
 	}
 	v.issues = append(v.issues, ParamIssue{
 		Path:     path,
 		Code:     code,
-		Message:  fmt.Sprintf(format, args...),
+		Message:  message,
 		Severity: severity,
+		Hint:     hint,
 	})
 }
 
 // specs validates one level of params: the top level, or the Fields of one
 // object value. Conditions are evaluated against values, the siblings.
-func (v *paramValidator) specs(specs []types.ParamSpec, values map[string]any, base string) {
+// additional reports whether keys outside specs are accepted at this level.
+func (v *paramValidator) specs(specs []types.ParamSpec, values map[string]any, base string, additional bool) {
+	declared := make(map[string]struct{}, len(specs))
 	for i := range specs {
 		spec := &specs[i]
 		if spec.Name == "" {
 			continue
 		}
+		declared[spec.Name] = struct{}{}
 		path := base + "/" + escapePointerToken(spec.Name)
 		if spec.VisibleWhen != nil && !evalCondition(*spec.VisibleWhen, values) {
 			continue
@@ -211,15 +287,58 @@ func (v *paramValidator) specs(specs []types.ParamSpec, values map[string]any, b
 		}
 		v.value(spec, val, path, values)
 	}
+	if !v.strict || additional {
+		return
+	}
+	names := make([]string, 0, len(values))
+	for name := range values {
+		if _, ok := declared[name]; ok {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		path := base + "/" + escapePointerToken(name)
+		v.unknownField(path, name, specs)
+	}
+}
+
+// unknownField reports a key no closed object schema declares. A builtin
+// descriptor is authoritative for its own parameter list, so the finding is an
+// error; a custom/runner descriptor may be a partial projection, so it is a
+// warning.
+func (v *paramValidator) unknownField(path, name string, specs []types.ParamSpec) {
+	severity := ParamIssueWarning
+	if strings.HasPrefix(v.descType, "xflow.") {
+		severity = ParamIssueError
+	}
+	candidates := make([]string, 0, len(specs))
+	for i := range specs {
+		if specs[i].Name != "" {
+			candidates = append(candidates, specs[i].Name)
+		}
+	}
+	kind := "field"
+	if path == "/parameters/"+escapePointerToken(name) {
+		kind = "parameter"
+	}
+	v.addIssue(path, ParamIssueCodeUnknownField, closestNameHint(name, candidates), severity,
+		fmt.Sprintf("unknown %s %q", kind, name))
 }
 
 // value applies the value-shape rules of spec to one set, template-free value.
 func (v *paramValidator) value(spec *types.ParamSpec, val any, path string, siblings map[string]any) {
 	v.enum(spec, val, path, siblings)
+	if v.strict {
+		v.typeCheck(spec, val, path)
+	}
 	v.constraints(spec.Constraints, val, path)
+	v.expressionMaps(spec, val, path)
 	if len(spec.Fields) > 0 {
 		if m, ok := toStringMap(val); ok {
-			v.specs(spec.Fields, m, path)
+			open := spec.AdditionalProperties
+			v.specs(spec.Fields, m, path, open)
 		}
 	}
 	if spec.Item != nil {
@@ -232,6 +351,120 @@ func (v *paramValidator) value(spec *types.ParamSpec, val any, path string, sibl
 				v.value(spec.Item, item, path+"/"+strconv.Itoa(i), nil)
 			}
 		}
+	}
+}
+
+// typeCheck applies only shape checks that cannot reject a value a handler
+// accepts today: a scalar string is left alone (it may be a literal that a
+// cast-based handler parses), and ParamAny is never checked. Object and array
+// values are the shapes a typo most often changes, so those two are enforced
+// when the spec is closed.
+func (v *paramValidator) typeCheck(spec *types.ParamSpec, val any, path string) {
+	label := paramLabel(path)
+	switch spec.Type {
+	case types.ParamObject:
+		if polymorphicObjectOrArray(v.descType, path) {
+			return
+		}
+		if _, ok := toStringMap(val); ok {
+			return
+		}
+		if _, ok := val.(string); ok {
+			return
+		}
+		v.add(path, ParamIssueCodeType, "%s must be an object", label)
+	case types.ParamArray:
+		if _, ok := toAnySlice(val); ok {
+			return
+		}
+		if _, ok := val.(string); ok {
+			return
+		}
+		v.add(path, ParamIssueCodeType, "%s must be an array", label)
+	}
+}
+
+// polymorphicObjectOrArray names the one builtin param whose handler accepts
+// both shapes: xflow.database.data is an object for insert/update and an array
+// for insert_many.
+func polymorphicObjectOrArray(nodeType, path string) bool {
+	return nodeType == "xflow.database" && path == "/parameters/data"
+}
+
+// expressionMaps runs the AST checker over the map-of-expressions params that
+// do not carry Format "expression" individually: xflow.transform.set's
+// expressions (keys visible to later keys), and xflow.subworkflow's input and
+// output mappings ($child only in output).
+func (v *paramValidator) expressionMaps(spec *types.ParamSpec, val any, path string) {
+	if spec.Type != types.ParamObject {
+		return
+	}
+	m, ok := toStringMap(val)
+	if !ok {
+		return
+	}
+	switch v.descType {
+	case "xflow.transform.set":
+		if path != "/parameters/expressions" {
+			return
+		}
+		keys := make([]string, 0, len(m))
+		for key := range m {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		bound := make([]string, 0, len(keys))
+		for _, key := range keys {
+			expr, ok := m[key].(string)
+			if !ok || containsTemplate(expr) {
+				bound = append(bound, key)
+				continue
+			}
+			v.expressionIssues(path+"/"+escapePointerToken(key), expr, ExprScope{
+				Identifiers:      bound,
+				Roots:            v.mapBodyRoots(),
+				WarnUnknownNames: strings.HasPrefix(v.descType, "xflow."),
+			})
+			bound = append(bound, key)
+		}
+	case "xflow.subworkflow":
+		if path != "/parameters/input" && path != "/parameters/output" {
+			return
+		}
+		scope := ExprScope{
+			Roots:            v.mapBodyRoots(),
+			WarnUnknownNames: strings.HasPrefix(v.descType, "xflow."),
+		}
+		if path == "/parameters/output" {
+			scope.Roots = []string{"$child"}
+		}
+		keys := make([]string, 0, len(m))
+		for key := range m {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			expr, ok := m[key].(string)
+			if !ok || containsTemplate(expr) {
+				continue
+			}
+			v.expressionIssues(path+"/"+escapePointerToken(key), expr, scope)
+		}
+	}
+}
+
+// expressionIssues appends CheckExprAST's findings at path. Syntax failures are
+// reported by constraints (Format "expression"), so this is only called for
+// map params that have no individual format rule.
+func (v *paramValidator) expressionIssues(path, expr string, scope ExprScope) {
+	if err := exprx.CheckExprSyntax(expr); err != nil {
+		v.add(path, paramIssueFormatPrefix+FormatExpression, "%s is not a valid expression: %s",
+			paramLabel(path), sanitizeExprError(err))
+		return
+	}
+	for _, issue := range CheckExprAST(expr, scope) {
+		v.addIssue(path, issue.Code, issue.Hint, issue.Severity,
+			fmt.Sprintf("%s: %s", paramLabel(path), issue.Message))
 	}
 }
 
@@ -297,18 +530,95 @@ func (v *paramValidator) constraints(c *types.Constraints, val any, path string)
 		}
 	}
 	if c.Format != "" {
-		if reason := checkFormat(c.Format, val); reason != "" {
+		if c.Format == FormatExpression {
+			v.expression(stringValue(val), path)
+		} else if reason := checkFormat(c.Format, val); reason != "" {
 			v.add(path, paramIssueFormatPrefix+c.Format, "%s is not a valid %s: %s", label, c.Format, reason)
 		}
 	}
+}
+
+// expression checks one Format "expression" value: syntax/arity first, then the
+// AST name and root rules. The syntax message keeps expr's position and reason,
+// so an author can find the token rather than being told only that it failed.
+func (v *paramValidator) expression(expr, path string) {
+	if expr == "" {
+		return
+	}
+	if err := exprx.CheckExprSyntax(expr); err != nil {
+		v.add(path, paramIssueFormatPrefix+FormatExpression, "%s is not a valid expression: %s",
+			paramLabel(path), sanitizeExprError(err))
+		return
+	}
+	for _, issue := range CheckExprAST(expr, v.exprScope(path)) {
+		v.addIssue(path, issue.Code, issue.Hint, issue.Severity,
+			fmt.Sprintf("%s: %s", paramLabel(path), issue.Message))
+	}
+}
+
+// exprScope computes the node/parameter-specific roots and bare bindings.
+func (v *paramValidator) exprScope(path string) ExprScope {
+	scope := ExprScope{WarnUnknownNames: strings.HasPrefix(v.descType, "xflow.")}
+	if v.mapBody {
+		scope.Roots = append(scope.Roots, "$item", "$index", "$items")
+	}
+	switch v.descType {
+	case "xflow.map":
+		if path == "/parameters/items" || path == "/parameters/expression" {
+			scope.Roots = []string{"$item", "$index", "$items"}
+		}
+	case "xflow.subworkflow":
+		if path == "/parameters/output" {
+			scope.Roots = []string{"$child"}
+		}
+	case "xflow.transform.filter":
+		if path == "/parameters/condition" {
+			scope.Identifiers = []string{"item", "index"}
+		}
+	case "xflow.function":
+		if path == "/parameters/code" {
+			scope.Identifiers = v.paramKeys("params")
+		}
+	}
+	return scope
+}
+
+// mapBodyRoots returns the map iteration roots when the current node is inside
+// an xflow.map body, and nil otherwise.
+func (v *paramValidator) mapBodyRoots() []string {
+	if !v.mapBody {
+		return nil
+	}
+	return []string{"$item", "$index", "$items"}
+}
+
+// paramKeys returns the keys of one sibling object param, for handlers that
+// spread them into the expression env.
+func (v *paramValidator) paramKeys(name string) []string {
+	m, ok := toStringMap(v.topParams[name])
+	if !ok {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func stringValue(val any) string {
+	s, _ := val.(string)
+	return s
 }
 
 var sha256DigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // checkFormat returns why val violates an enforced format, or "" when it
 // conforms, the format is advisory, or val is not a string (json excepted: a
-// structured value is JSON by construction). The reason names the rule, never
-// the value.
+// structured value is JSON by construction). The expression format is handled
+// earlier by expression(), which also runs the AST checker. The reason names
+// the rule, never the value.
 func checkFormat(format string, val any) string {
 	s, isString := val.(string)
 	switch format {
@@ -322,12 +632,6 @@ func checkFormat(format string, val any) string {
 		if isString {
 			if _, err := cronlib.ParseStandard(s); err != nil {
 				return `want five cron fields or a descriptor such as "@every 1m"`
-			}
-		}
-	case FormatExpression:
-		if isString {
-			if err := exprx.CheckExprSyntax(s); err != nil {
-				return "expression does not compile"
 			}
 		}
 	case FormatSHA256Digest:
