@@ -46,7 +46,10 @@ func toolErrorf(code, format string, args ...any) *toolError {
 	return &toolError{Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
-// toolSpecs returns the eight Slice-1 invoke-only tools, in a stable order.
+// toolSpecs returns the invoke tools plus the authoring tools, in a stable
+// order. ReadOnly is the single source of truth for both the MCP annotation and
+// --read-only filtering, so save/rollback (and run/signal/cancel) disappear
+// together in read-only mode.
 func toolSpecs() []toolSpec {
 	return []toolSpec{
 		{
@@ -155,6 +158,68 @@ func toolSpecs() []toolSpec {
 				"execution_id": schemaString("Execution id to cancel."),
 			}, "execution_id"),
 			handler: handleCancelExecution,
+		},
+		{
+			Name:        "xflow_list_node_types",
+			Title:       "List node types",
+			Description: "List the node types available for authoring, optionally for one namespace (which merges runner-reported types). format=jsonschema returns the clean LLM Structured Outputs projection.",
+			ReadOnly:    true,
+			Idempotent:  true,
+			InputSchema: schemaObject(map[string]any{
+				"namespace": schemaString("Optional namespace whose live runner types are merged."),
+				"format":    schemaEnum("Projection to return.", "form", "jsonschema"),
+			}),
+			handler: handleListNodeTypes,
+		},
+		{
+			Name:        "xflow_get_node_schema",
+			Title:       "Get node schemas",
+			Description: "Read the parameter schema of up to 5 node types in one call. Use this before authoring a node so every parameter name and enum value is right.",
+			ReadOnly:    true,
+			Idempotent:  true,
+			InputSchema: schemaObject(map[string]any{
+				"types":   schemaStringArray("Node types to read; at most 5 per call."),
+				"version": schemaInt("Registered version; 0 selects the latest.", 0, 1000),
+				"format":  schemaEnum("Projection to return.", "form", "jsonschema"),
+			}, "types"),
+			handler: handleGetNodeSchema,
+		},
+		{
+			Name:        "xflow_validate_workflow",
+			Title:       "Validate workflow",
+			Description: "Validate a workflow definition through POST /v1/workflows/validate. Nothing is saved. Read valid plus compile_errors, param_issues and warnings, fix them, and call again before saving.",
+			ReadOnly:    true,
+			Idempotent:  true,
+			InputSchema: schemaObject(map[string]any{
+				"workflow": schemaObjectArg("The WorkflowDef object to validate."),
+				"strict":   schemaBool("Closed-object and strict type checks. Defaults to true."),
+			}, "workflow"),
+			handler: handleValidateWorkflow,
+		},
+		{
+			Name:        "xflow_save_workflow",
+			Title:       "Save workflow",
+			Description: "Validate a workflow definition strictly, then create it (no workflow_id) or replace that id. A validation failure saves nothing. This is a write tool and is disabled under --read-only.",
+			Destructive: true,
+			Idempotent:  true,
+			InputSchema: schemaObject(map[string]any{
+				"workflow":    schemaObjectArg("The WorkflowDef object to validate and save."),
+				"workflow_id": schemaString("Replace this workflow id; omit to create a new workflow."),
+				"strict":      schemaBool("Closed-object and strict type checks. Defaults to true."),
+			}, "workflow"),
+			handler: handleSaveWorkflow,
+		},
+		{
+			Name:        "xflow_rollback_workflow",
+			Title:       "Rollback workflow",
+			Description: "Install a previously published workflow version as the current record. This is a definition write and is disabled under --read-only.",
+			Destructive: true,
+			Idempotent:  true,
+			InputSchema: schemaObject(map[string]any{
+				"workflow_id": schemaString("Workflow id to roll back."),
+				"version":     schemaString("Published version to restore."),
+			}, "workflow_id", "version"),
+			handler: handleRollbackWorkflow,
 		},
 	}
 }
@@ -610,6 +675,194 @@ func newUUIDv4() (string, error) {
 // Schema helpers. The subset is deliberately small — type, properties,
 // required, enum, items, bounds and additionalProperties — because it is the
 // subset every mainstream structured-output implementation accepts.
+
+func handleListNodeTypes(ctx context.Context, remote *xflow.Remote, raw json.RawMessage) (any, error) {
+	var args struct {
+		Namespace string `json:"namespace"`
+		Format    string `json:"format"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	format, err := normalizeNodeFormat(args.Format)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		payload []byte
+		rerr    error
+	)
+	if format == "jsonschema" {
+		payload, rerr = remote.ListNodeTypesJSONSchema(ctx, args.Namespace)
+	} else {
+		payload, rerr = remote.ListNodeTypes(ctx, args.Namespace)
+	}
+	if rerr != nil {
+		return nil, rerr
+	}
+	return decodeJSONValue(payload)
+}
+
+func handleGetNodeSchema(ctx context.Context, remote *xflow.Remote, raw json.RawMessage) (any, error) {
+	var args struct {
+		Types   []string `json:"types"`
+		Version int      `json:"version"`
+		Format  string   `json:"format"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if len(args.Types) == 0 {
+		return nil, toolErrorf("invalid_arguments", "types must name at least one node type")
+	}
+	if len(args.Types) > 5 {
+		return nil, toolErrorf("invalid_arguments", "types accepts at most 5 node types per call; got %d", len(args.Types))
+	}
+	format, err := normalizeNodeFormat(args.Format)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]any, 0, len(args.Types))
+	for _, typ := range args.Types {
+		if strings.TrimSpace(typ) == "" {
+			return nil, toolErrorf("invalid_arguments", "types must not contain an empty entry")
+		}
+		var (
+			payload []byte
+			rerr    error
+		)
+		if format == "jsonschema" {
+			payload, rerr = remote.GetNodeTypeJSONSchema(ctx, typ, args.Version)
+		} else {
+			payload, rerr = remote.GetNodeType(ctx, typ, args.Version)
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+		decoded, derr := decodeJSONValue(payload)
+		if derr != nil {
+			return nil, fmt.Errorf("decode %s schema: %w", typ, derr)
+		}
+		out = append(out, map[string]any{"node_type": typ, "schema": decoded})
+	}
+	return map[string]any{"node_types": out, "total": len(out)}, nil
+}
+
+func handleValidateWorkflow(ctx context.Context, remote *xflow.Remote, raw json.RawMessage) (any, error) {
+	var args struct {
+		Workflow map[string]any `json:"workflow"`
+		Strict   *bool          `json:"strict"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	def, err := decodeWorkflowDef(args.Workflow)
+	if err != nil {
+		return nil, err
+	}
+	strict := args.Strict == nil || *args.Strict
+	payload, err := remote.ValidateWorkflowStrict(ctx, def, strict)
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := decodeJSONValue(payload)
+	if err != nil {
+		return nil, fmt.Errorf("decode validation response: %w", err)
+	}
+	return decoded, nil
+}
+
+func handleSaveWorkflow(ctx context.Context, remote *xflow.Remote, raw json.RawMessage) (any, error) {
+	var args struct {
+		Workflow   map[string]any `json:"workflow"`
+		WorkflowID string         `json:"workflow_id"`
+		Strict     *bool          `json:"strict"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	def, err := decodeWorkflowDef(args.Workflow)
+	if err != nil {
+		return nil, err
+	}
+	strict := args.Strict == nil || *args.Strict
+	report, err := remote.ValidateWorkflowStrict(ctx, def, strict)
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := decodeJSONValue(report)
+	if err != nil {
+		return nil, fmt.Errorf("decode validation response: %w", err)
+	}
+	valid, _ := decoded.(map[string]any)["valid"].(bool)
+	if !valid {
+		return nil, &toolError{
+			Code:    "workflow_invalid",
+			Message: "the definition did not validate; nothing was saved",
+			Details: decoded,
+		}
+	}
+
+	if strings.TrimSpace(args.WorkflowID) == "" {
+		id, err := remote.AddWorkflowDef(ctx, def)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"workflow_id": id, "action": "created", "valid": true}, nil
+	}
+	id, err := remote.ReplaceWorkflowDef(ctx, types.WorkflowID(args.WorkflowID), def)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"workflow_id": id, "action": "replaced", "valid": true}, nil
+}
+
+func handleRollbackWorkflow(ctx context.Context, remote *xflow.Remote, raw json.RawMessage) (any, error) {
+	var args struct {
+		WorkflowID string `json:"workflow_id"`
+		Version    string `json:"version"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(args.WorkflowID) == "" {
+		return nil, toolErrorf("invalid_arguments", "workflow_id is required")
+	}
+	if strings.TrimSpace(args.Version) == "" {
+		return nil, toolErrorf("invalid_arguments", "version is required")
+	}
+	result, err := remote.RollbackWorkflow(ctx, types.WorkflowID(args.WorkflowID), args.Version)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func decodeWorkflowDef(workflow map[string]any) (*types.WorkflowDef, error) {
+	if workflow == nil {
+		return nil, toolErrorf("invalid_arguments", "workflow is required")
+	}
+	raw, err := json.Marshal(workflow)
+	if err != nil {
+		return nil, fmt.Errorf("encode workflow: %w", err)
+	}
+	var def types.WorkflowDef
+	if err := json.Unmarshal(raw, &def); err != nil {
+		return nil, toolErrorf("invalid_arguments", "workflow is not a valid definition: %v", err)
+	}
+	return &def, nil
+}
+
+func normalizeNodeFormat(format string) (string, error) {
+	switch format {
+	case "", "form":
+		return "form", nil
+	case "jsonschema":
+		return "jsonschema", nil
+	default:
+		return "", toolErrorf("invalid_arguments", "format must be one of: form, jsonschema")
+	}
+}
 
 func schemaObject(props map[string]any, required ...string) map[string]any {
 	s := map[string]any{

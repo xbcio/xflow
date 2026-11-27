@@ -60,6 +60,8 @@ func TestInitializeAndToolsListOverStdio(t *testing.T) {
 	wantOrder := []string{
 		"xflow_list_workflows", "xflow_get_workflow", "xflow_run_workflow", "xflow_wait_execution",
 		"xflow_list_executions", "xflow_inspect_execution", "xflow_signal_execution", "xflow_cancel_execution",
+		"xflow_list_node_types", "xflow_get_node_schema", "xflow_validate_workflow",
+		"xflow_save_workflow", "xflow_rollback_workflow",
 	}
 	if got := toolNames(responses[2]); !reflect.DeepEqual(got, wantOrder) {
 		t.Fatalf("tools = %v, want %v", got, wantOrder)
@@ -71,6 +73,9 @@ func TestInitializeAndToolsListOverStdio(t *testing.T) {
 		"xflow_wait_execution":    true,
 		"xflow_list_executions":   true,
 		"xflow_inspect_execution": true,
+		"xflow_list_node_types":   true,
+		"xflow_get_node_schema":   true,
+		"xflow_validate_workflow": true,
 	}
 	for _, raw := range tools {
 		tool := raw.(map[string]any)
@@ -170,11 +175,14 @@ func TestReadOnlyModeFiltersAndRefusesMutatingTools(t *testing.T) {
 		toolCall(2, "xflow_run_workflow", map[string]any{"workflow_id": "wf-1", "params": map[string]any{}}),
 		toolCall(3, "xflow_signal_execution", map[string]any{"execution_id": "exec-1", "signal_name": "approve"}),
 		toolCall(4, "xflow_cancel_execution", map[string]any{"execution_id": "exec-1"}),
+		toolCall(5, "xflow_save_workflow", map[string]any{"workflow": map[string]any{"name": "x", "nodes": []any{}}}),
+		toolCall(6, "xflow_rollback_workflow", map[string]any{"workflow_id": "wf-1", "version": "v1"}),
 	)
 	names := toolNames(responses[0])
 	want := []string{
 		"xflow_list_workflows", "xflow_get_workflow", "xflow_wait_execution",
 		"xflow_list_executions", "xflow_inspect_execution",
+		"xflow_list_node_types", "xflow_get_node_schema", "xflow_validate_workflow",
 	}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("read-only tools = %v, want %v", names, want)
