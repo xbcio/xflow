@@ -1868,10 +1868,25 @@ func (r *Remote) GetOverview(ctx context.Context, windows ...string) (json.RawMe
 // ListNodeTypes returns the node-type form schemas. The optional namespace also
 // merges the runner-reported types visible to it.
 func (r *Remote) ListNodeTypes(ctx context.Context, namespaces ...string) (json.RawMessage, error) {
-	path := "/v1/node-types"
+	return r.listNodeTypes(ctx, "", namespaces...)
+}
+
+// ListNodeTypesJSONSchema is ListNodeTypes with ?format=jsonschema: the clean
+// LLM Structured Outputs projection of every node type's parameters.
+func (r *Remote) ListNodeTypesJSONSchema(ctx context.Context, namespaces ...string) (json.RawMessage, error) {
+	return r.listNodeTypes(ctx, "jsonschema", namespaces...)
+}
+
+func (r *Remote) listNodeTypes(ctx context.Context, format string, namespaces ...string) (json.RawMessage, error) {
+	q := url.Values{}
 	if len(namespaces) > 0 && namespaces[0] != "" {
-		q := url.Values{}
 		q.Set("namespace", namespaces[0])
+	}
+	if format != "" {
+		q.Set("format", format)
+	}
+	path := "/v1/node-types"
+	if len(q) > 0 {
 		path += "?" + q.Encode()
 	}
 	env, err := r.send(ctx, remoteRequest{method: http.MethodGet, path: path, retryTransport: true})
@@ -1883,16 +1898,76 @@ func (r *Remote) ListNodeTypes(ctx context.Context, namespaces ...string) (json.
 
 // GetNodeType returns one node type's form schema. version 0 selects the latest.
 func (r *Remote) GetNodeType(ctx context.Context, nodeType string, version int) (json.RawMessage, error) {
+	return r.getNodeType(ctx, nodeType, version, "")
+}
+
+// GetNodeTypeJSONSchema is GetNodeType with ?format=jsonschema.
+func (r *Remote) GetNodeTypeJSONSchema(ctx context.Context, nodeType string, version int) (json.RawMessage, error) {
+	return r.getNodeType(ctx, nodeType, version, "jsonschema")
+}
+
+func (r *Remote) getNodeType(ctx context.Context, nodeType string, version int, format string) (json.RawMessage, error) {
 	if nodeType == "" {
 		return nil, errors.New("xflow: GetNodeType requires a node type")
 	}
-	path := "/v1/node-types/" + url.PathEscape(nodeType)
+	q := url.Values{}
 	if version > 0 {
-		q := url.Values{}
 		q.Set("version", strconv.Itoa(version))
+	}
+	if format != "" {
+		q.Set("format", format)
+	}
+	path := "/v1/node-types/" + url.PathEscape(nodeType)
+	if len(q) > 0 {
 		path += "?" + q.Encode()
 	}
 	env, err := r.send(ctx, remoteRequest{method: http.MethodGet, path: path, retryTransport: true})
+	if err != nil {
+		return nil, err
+	}
+	return append(json.RawMessage(nil), env.envelope.Data...), nil
+}
+
+// GetWorkflowSchema returns the WorkflowDef JSON Schema discovery document.
+func (r *Remote) GetWorkflowSchema(ctx context.Context) (json.RawMessage, error) {
+	return r.getDiscovery(ctx, "/v1/schemas/workflow.json")
+}
+
+// GetExpressionReference returns the expression-language reference.
+func (r *Remote) GetExpressionReference(ctx context.Context) (json.RawMessage, error) {
+	return r.getDiscovery(ctx, "/v1/expressions/reference")
+}
+
+func (r *Remote) getDiscovery(ctx context.Context, path string) (json.RawMessage, error) {
+	env, err := r.send(ctx, remoteRequest{method: http.MethodGet, path: path, retryTransport: true})
+	if err != nil {
+		return nil, err
+	}
+	return append(json.RawMessage(nil), env.envelope.Data...), nil
+}
+
+// ValidateWorkflow runs POST /v1/workflows/validate with strict=true. It
+// returns the raw response payload so a caller can read `valid`, the compile
+// diagnostics and the ParamSpec findings without this package mirroring the
+// server's DTO again.
+func (r *Remote) ValidateWorkflow(ctx context.Context, def *types.WorkflowDef) (json.RawMessage, error) {
+	return r.ValidateWorkflowStrict(ctx, def, true)
+}
+
+// ValidateWorkflowStrict is ValidateWorkflow with an explicit strictness. It
+// performs no registry write and creates no execution.
+func (r *Remote) ValidateWorkflowStrict(ctx context.Context, def *types.WorkflowDef, strict bool) (json.RawMessage, error) {
+	if def == nil {
+		return nil, errors.New("xflow: ValidateWorkflow requires a definition")
+	}
+	env, err := r.send(ctx, remoteRequest{
+		method: http.MethodPost,
+		path:   "/v1/workflows/validate",
+		body: map[string]any{
+			"workflow": def,
+			"strict":   strict,
+		},
+	})
 	if err != nil {
 		return nil, err
 	}

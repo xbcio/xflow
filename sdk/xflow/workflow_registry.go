@@ -9,9 +9,26 @@ import (
 	"github.com/xbcio/xflow/backend"
 	"github.com/xbcio/xflow/backend/workflowhash"
 	"github.com/xbcio/xflow/engine/graph"
+	"github.com/xbcio/xflow/execution"
 	"github.com/xbcio/xflow/node/registry"
 	"github.com/xbcio/xflow/types"
 )
+
+// descriptorOutputSchemaLookup adapts a DescriptorLookup to the compiler's
+// output-schema fallback: a node without an explicit output_schema is checked
+// against its descriptor's declared output shape.
+func descriptorOutputSchemaLookup(lookup execution.DescriptorLookup) func(nodeType string, version int) map[string]any {
+	if lookup == nil {
+		return nil
+	}
+	return func(nodeType string, version int) map[string]any {
+		d, ok := lookup(nodeType, version)
+		if !ok {
+			return nil
+		}
+		return d.OutputSchema
+	}
+}
 
 // HandlerLocator identifies a single (type, version) pair the registry must
 // satisfy.
@@ -89,7 +106,9 @@ func (e *Engine) AddWorkflow(ctx context.Context, wf *WorkflowBuilder) (types.Wo
 	// pinned to a (version, definition hash) here, at registration: a target
 	// that is not registered is refused now rather than stored as a node that
 	// can never resolve.
-	g, err := graph.CompileWithResolver(ctx, def, e.compileSubWorkflowResolver(def.Namespace))
+	g, err := graph.CompileWithResolverOptions(ctx, def, e.compileSubWorkflowResolver(def.Namespace), graph.CompileOptions{
+		DescriptorOutputSchema: descriptorOutputSchemaLookup(execution.RegistryDescriptorLookup),
+	})
 	if err != nil {
 		return "", err
 	}
