@@ -55,9 +55,15 @@ func newExprCache(size int) *exprCacheStore {
 // CompileExpr compiles code into a *vm.Program, reusing a cached program for
 // identical (code, asBool) pairs instead of recompiling on every call.
 func CompileExpr(code string, env map[string]any, asBool bool) (*vm.Program, error) {
+	if err := validateExprSource(code); err != nil {
+		return nil, err
+	}
 	key := exprCacheKey{code: code, asBool: asBool}
 	if cached, ok := exprCache.c.Get(key); ok {
 		return cached, nil
+	}
+	if err := validateExprAST(code); err != nil {
+		return nil, err
 	}
 
 	// exprFunctions must be included on EVERY compile, not just the ones whose
@@ -65,8 +71,9 @@ func CompileExpr(code string, env map[string]any, asBool bool) (*vm.Program, err
 	// program compiled without them would be reused for later evaluations of
 	// the same code and fail with "unknown name". See functions.go for why
 	// they are compile options rather than env entries.
-	opts := make([]expr.Option, 0, len(exprFunctions)+2)
+	opts := make([]expr.Option, 0, len(exprFunctions)+3)
 	opts = append(opts, expr.Env(env))
+	opts = append(opts, expr.MaxNodes(DefaultMaxExprASTNodes))
 	opts = append(opts, exprFunctions...)
 	if asBool {
 		opts = append(opts, expr.AsBool())
@@ -92,8 +99,15 @@ func CompileExpr(code string, env map[string]any, asBool bool) (*vm.Program, err
 // asBool) regardless of env, so caching a program compiled here -- without an
 // env -- would hand the runtime a program its own env never type-checked.
 func CheckExprSyntax(code string) error {
-	opts := make([]expr.Option, 0, len(exprFunctions)+1)
+	if err := validateExprSource(code); err != nil {
+		return err
+	}
+	if err := validateExprAST(code); err != nil {
+		return err
+	}
+	opts := make([]expr.Option, 0, len(exprFunctions)+2)
 	opts = append(opts, expr.AllowUndefinedVariables())
+	opts = append(opts, expr.MaxNodes(DefaultMaxExprASTNodes))
 	opts = append(opts, exprFunctions...)
 	_, err := expr.Compile(code, opts...)
 	return err
@@ -113,8 +127,15 @@ func CheckExprSyntax(code string) error {
 // reason: a cached program would be reused for a real evaluation whose env was
 // never consulted here.
 func CheckExprSyntaxInEnv(code string, env map[string]any) error {
-	opts := make([]expr.Option, 0, len(exprFunctions)+1)
+	if err := validateExprSource(code); err != nil {
+		return err
+	}
+	if err := validateExprAST(code); err != nil {
+		return err
+	}
+	opts := make([]expr.Option, 0, len(exprFunctions)+2)
 	opts = append(opts, expr.Env(env))
+	opts = append(opts, expr.MaxNodes(DefaultMaxExprASTNodes))
 	opts = append(opts, exprFunctions...)
 	_, err := expr.Compile(code, opts...)
 	return err

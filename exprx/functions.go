@@ -52,6 +52,14 @@ var exprFunctions = []expr.Option{
 			// puts credentials on an absolute no-log blacklist.
 			return nil, fmt.Errorf("sprintf: format argument must be a string, got %T", params[0])
 		}
-		return fmt.Sprintf(format, params[1:]...), nil
+		if err := checkSprintfFormat(format, params[1:]); err != nil {
+			return nil, err
+		}
+		out := fmt.Sprintf(format, params[1:]...)
+		if len(out) > DefaultMaxSprintfBytes {
+			return nil, errExprLimit("sprintf result is %d bytes, exceeding the %d-byte ceiling",
+				len(out), DefaultMaxSprintfBytes)
+		}
+		return out, nil
 	}),
 }
