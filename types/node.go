@@ -129,6 +129,9 @@ type Input struct {
 
 	// credential resolver injected by the engine; accessed via Credential().
 	credential func(namespace namespace.Namespace, name string) map[string]any
+	// credentialPolicy resolves the authorization envelope attached to a
+	// credential name (host/node/database restrictions). nil means no policy.
+	credentialPolicy func(namespace namespace.Namespace, name string) *CredentialPolicy
 	// namespace scopes the credential resolver to the execution's namespace.
 	namespace namespace.Namespace
 
@@ -159,6 +162,25 @@ func (n *Input) SetCredentialResolver(fn func(namespace namespace.Namespace, nam
 // SetNamespace scopes the credential resolver to the given namespace.
 func (n *Input) SetNamespace(t namespace.Namespace) {
 	n.namespace = t
+}
+
+// CredentialPolicy returns the authorization envelope for a named credential,
+// or nil when none is configured. Node handlers that forward a credential to a
+// destination (xflow.http, xflow.database, the pull supply fetcher) must consult
+// it before use.
+func (n *Input) CredentialPolicy(name string) *CredentialPolicy {
+	if n.credentialPolicy == nil {
+		return nil
+	}
+	return n.credentialPolicy(n.namespace, name)
+}
+
+// SetCredentialPolicyResolver installs the policy resolver. It is separate from
+// SetCredentialResolver so a runtime can supply values without a policy (the
+// single-tenant default) and so policy lookups stay per-tenant even when the
+// value resolver is a legacy global map.
+func (n *Input) SetCredentialPolicyResolver(fn func(ns namespace.Namespace, name string) *CredentialPolicy) {
+	n.credentialPolicy = fn
 }
 
 // Namespace returns the namespace this execution is scoped to. Node handlers

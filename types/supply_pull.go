@@ -34,6 +34,10 @@ const (
 	// A pull supply REJECTS it: pull content has no store record, so a resource
 	// key would name something that can never exist.
 	SupplyParamResource = "resource"
+	// SupplyParamSecret marks supply content that must never be exposed through
+	// the $supplies expression root. The content still reaches registered
+	// consumers such as wasm modules.
+	SupplyParamSecret = "secret"
 )
 
 // MinSupplyPullInterval is the lowest per-node poll interval the compiler
@@ -131,7 +135,7 @@ func ParseSupplyPullSource(params map[string]any) (SupplyPullSource, error) {
 	var unknown []string
 	for key := range params {
 		switch key {
-		case SupplyPullParamURL, SupplyPullParamAuthentication, SupplyPullParamPollInterval, SupplyParamRequireReady:
+		case SupplyPullParamURL, SupplyPullParamAuthentication, SupplyPullParamPollInterval, SupplyParamRequireReady, SupplyParamSecret:
 		default:
 			unknown = append(unknown, key)
 		}
