@@ -16,6 +16,9 @@ type DescriptorLookup func(nodeType string, version int) (types.Descriptor, bool
 type ParamValidationOptions struct {
 	// Validate checks one node; nil means graph.ValidateParams.
 	Validate func(desc types.Descriptor, params map[string]any) []graph.ParamIssue
+	// ValidateInMapBody checks one node inside an xflow.map body, where
+	// $item/$index/$items are in scope. Nil falls back to Validate.
+	ValidateInMapBody func(desc types.Descriptor, params map[string]any) []graph.ParamIssue
 	// OnUnknownType is called once per node whose type the lookup does not
 	// know. Such a node is skipped, never rejected: the registering process
 	// is not necessarily the one that will run it (a custom type registered
@@ -75,7 +78,8 @@ func EnforceParamIssues(mode types.ParamValidationMode, workflow string, issues 
 //   - A node whose type lookup does not know is skipped.
 //   - Sub-graph bodies are recursed into, detected by the value's shape
 //     (graph.DeclaresSubgraphBody, the criterion skipSubgraphBody uses); a
-//     member is named "parent/child".
+//     member is named "parent/child". Members of an xflow.map body are checked
+//     with ValidateInMapBody, because $item/$index/$items are bound there.
 //
 // It never modifies def.
 func ValidateWorkflowParams(def *types.WorkflowDef, lookup DescriptorLookup) []graph.ParamIssue {
@@ -89,11 +93,17 @@ func ValidateWorkflowParamsWithOptions(def *types.WorkflowDef, lookup Descriptor
 		return nil
 	}
 	validate := opts.Validate
+	validateMap := opts.ValidateInMapBody
 	if validate == nil {
 		validate = graph.ValidateParams
+		if validateMap == nil {
+			validateMap = graph.ValidateParamsInMapBody
+		}
+	} else if validateMap == nil {
+		validateMap = validate
 	}
 	var out []graph.ParamIssue
-	validateNodeList(def.Nodes, "", lookup, validate, opts.OnUnknownType, &out)
+	validateNodeList(def.Nodes, "", lookup, validate, validateMap, false, opts.OnUnknownType, &out)
 	return out
 }
 
@@ -102,6 +112,8 @@ func validateNodeList(
 	prefix string,
 	lookup DescriptorLookup,
 	validate func(types.Descriptor, map[string]any) []graph.ParamIssue,
+	validateMap func(types.Descriptor, map[string]any) []graph.ParamIssue,
+	inMapBody bool,
 	onUnknown func(string, int, string),
 	out *[]graph.ParamIssue,
 ) {
@@ -112,7 +124,11 @@ func validateNodeList(
 		}
 		name := prefix + nd.Name
 		if desc, ok := lookup(nd.Type, nd.Version); ok {
-			for _, is := range validate(desc, nd.Parameters) {
+			check := validate
+			if inMapBody {
+				check = validateMap
+			}
+			for _, is := range check(desc, nd.Parameters) {
 				is.Node = name
 				*out = append(*out, is)
 			}
@@ -121,7 +137,7 @@ func validateNodeList(
 		}
 		if skipSubgraphBody(nd.Parameters) {
 			if members, ok := graph.SubgraphBodyMembers(nd.Parameters); ok {
-				validateNodeList(members, name+"/", lookup, validate, onUnknown, out)
+				validateNodeList(members, name+"/", lookup, validate, validateMap, inMapBody || nd.Type == "xflow.map", onUnknown, out)
 			}
 		}
 	}
