@@ -20,6 +20,7 @@ import (
 
 	"github.com/xbcio/xflow/backend"
 	"github.com/xbcio/xflow/engine"
+	"github.com/xbcio/xflow/engine/graph"
 	"github.com/xbcio/xflow/store"
 	"github.com/xbcio/xflow/types"
 )
@@ -251,10 +252,12 @@ func buildRemoteTLSConfig(caFile, certFile, keyFile string) (*tls.Config, error)
 // human message, and the payload. Data is raw so each method decodes only what
 // it asked for.
 type remoteEnvelope struct {
-	Success bool            `json:"success"`
-	Code    string          `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data"`
+	Success   bool            `json:"success"`
+	Code      string          `json:"code"`
+	Message   string          `json:"message"`
+	Data      json.RawMessage `json:"data"`
+	Retryable *bool           `json:"retryable,omitempty"`
+	Details   json.RawMessage `json:"details,omitempty"`
 }
 
 // remoteResponse is a decoded success: the status (the envelope's code is
@@ -364,7 +367,7 @@ func (r *Remote) do(ctx context.Context, req remoteRequest) (remoteResponse, err
 	if !env.Success {
 		// An envelope with success:false on a 2xx is a contract violation, but
 		// the envelope is the server speaking, so its code and message stand.
-		return remoteResponse{}, &RemoteError{Status: resp.StatusCode, Code: env.Code, Message: env.Message}
+		return remoteResponse{}, remoteErrorFromEnvelope(resp.StatusCode, env, nil)
 	}
 	return remoteResponse{status: resp.StatusCode, envelope: env}, nil
 }
@@ -378,11 +381,33 @@ func remoteErrorFrom(resp *http.Response, raw []byte, decoded bool, env remoteEn
 		RetryAfter: parseRemoteRetryAfter(resp.Header.Get("Retry-After")),
 	}
 	if decoded {
-		err.Code = env.Code
-		err.Message = env.Message
-		return err
+		return remoteErrorFromEnvelope(resp.StatusCode, env, err)
 	}
 	err.Message = fmt.Sprintf("unexpected response: %s", summarizeRemoteBody(raw))
+	return err
+}
+
+// remoteErrorFromEnvelope copies every machine-readable field the server sent.
+// ParamIssues travels under data.param_issues on a ParamInvalidErrorEnvelope;
+// Details and Retryable are envelope-level fields.
+func remoteErrorFromEnvelope(status int, env remoteEnvelope, err *RemoteError) *RemoteError {
+	if err == nil {
+		err = &RemoteError{Status: status}
+	}
+	err.Code = env.Code
+	err.Message = env.Message
+	err.ServerRetryable = env.Retryable
+	if len(env.Details) > 0 {
+		err.Details = append(json.RawMessage(nil), env.Details...)
+	}
+	if len(env.Data) > 0 {
+		var payload struct {
+			ParamIssues []graph.ParamIssue `json:"param_issues"`
+		}
+		if json.Unmarshal(env.Data, &payload) == nil && len(payload.ParamIssues) > 0 {
+			err.ParamIssues = payload.ParamIssues
+		}
+	}
 	return err
 }
 
@@ -448,18 +473,57 @@ type remoteSignalRequest struct {
 // Signal names and their meaning are the workflow's (see Engine.Signal); the
 // server records the authenticated caller as the signal's verified actor.
 func (r *Remote) Signal(ctx context.Context, id types.ExecutionID, name string, data map[string]any) error {
+	_, err := r.SignalWithIdempotencyKey(ctx, id, name, data, "")
+	return err
+}
+
+// RemoteSignalResult is what a signal route reports: the accepted/outcome
+// fields plus Duplicate, true when an Idempotency-Key had already delivered the
+// same signal.
+type RemoteSignalResult struct {
+	Accepted  bool   `json:"accepted"`
+	Outcome   string `json:"outcome"`
+	Resumed   bool   `json:"resumed"`
+	Buffered  bool   `json:"buffered"`
+	Duplicate bool   `json:"duplicate,omitempty"`
+}
+
+// SignalWithIdempotency delivers a signal under an Idempotency-Key. An exact
+// retry returns the cached outcome with Duplicate=true; reusing the key for a
+// different name or payload is 409 idempotency_key_conflict.
+func (r *Remote) SignalWithIdempotency(ctx context.Context, id types.ExecutionID, name string, data map[string]any, key string) (RemoteSignalResult, error) {
+	return r.SignalWithIdempotencyKey(ctx, id, name, data, key)
+}
+
+// SignalWithIdempotencyKey is the explicit-key spelling of
+// SignalWithIdempotency.
+func (r *Remote) SignalWithIdempotencyKey(ctx context.Context, id types.ExecutionID, name string, data map[string]any, key string) (RemoteSignalResult, error) {
 	if id == "" {
-		return errors.New("xflow: Signal requires an execution id")
+		return RemoteSignalResult{}, errors.New("xflow: Signal requires an execution id")
 	}
 	if name == "" {
-		return errors.New("xflow: Signal requires a signal name")
+		return RemoteSignalResult{}, errors.New("xflow: Signal requires a signal name")
 	}
-	_, err := r.send(ctx, remoteRequest{
-		method: http.MethodPost,
-		path:   "/v1/executions/" + url.PathEscape(string(id)) + "/signals",
-		body:   remoteSignalRequest{Name: name, Data: data},
+	headers := map[string]string{}
+	if key != "" {
+		headers["Idempotency-Key"] = key
+	}
+	env, err := r.send(ctx, remoteRequest{
+		method:  http.MethodPost,
+		path:    "/v1/executions/" + url.PathEscape(string(id)) + "/signals",
+		body:    remoteSignalRequest{Name: name, Data: data},
+		headers: headers,
+		// Only a keyed signal is safe to repeat.
+		retryTransport: key != "",
 	})
-	return err
+	if err != nil {
+		return RemoteSignalResult{}, err
+	}
+	var out RemoteSignalResult
+	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+		return RemoteSignalResult{}, fmt.Errorf("xflow: decode signal response: %w", err)
+	}
+	return out, nil
 }
 
 // RevokeSignal revokes a pre-delivered signal that has not yet been consumed.
@@ -665,6 +729,15 @@ type RemoteError struct {
 	Code       string
 	Message    string
 	RetryAfter time.Duration
+	// ParamIssues carries data.param_issues from a ParamInvalidErrorEnvelope
+	// (400 workflow_param_invalid). Empty when the server did not send any.
+	ParamIssues []graph.ParamIssue
+	// Details carries the envelope's structured details, verbatim.
+	Details json.RawMessage
+	// ServerRetryable is the server's own retryable classification when it sent
+	// one. It wins over the client-side status/code table below: the server
+	// knows whether a refusal is permanent for this deployment.
+	ServerRetryable *bool
 }
 
 func (e *RemoteError) Error() string {
@@ -688,11 +761,12 @@ func (e *RemoteError) Error() string {
 // not enough: the server answers 503 for idempotency_unsupported, which is
 // otherwise a transient class.
 var remoteCapabilityCodes = map[string]bool{
-	"idempotency_unsupported":       true, // 503: this server holds no idempotency claims
-	"execution_control_unsupported": true, // 501: pause/resume not implemented
-	"execution_rerun_unsupported":   true, // 501: rerun not implemented
-	"runner_listing_unsupported":    true, // 501: no runner directory
-	"runner_control_unsupported":    true, // 501: no runner control
+	"idempotency_unsupported":          true, // 503: this server holds no idempotency claims
+	"workflow_concurrency_unavailable": true, // 503: this workflow's slot policy is exhausted
+	"execution_control_unsupported":    true, // 501: pause/resume not implemented
+	"execution_rerun_unsupported":      true, // 501: rerun not implemented
+	"runner_listing_unsupported":       true, // 501: no runner directory
+	"runner_control_unsupported":       true, // 501: no runner control
 }
 
 // Retryable reports whether the failure is the server's own state rather than
@@ -707,6 +781,9 @@ var remoteCapabilityCodes = map[string]bool{
 // sent a Retry-After with it because retrying is a decision about WHEN, and the
 // caller is the only side that knows whether it can wait.
 func (e *RemoteError) Retryable() bool {
+	if e.ServerRetryable != nil {
+		return *e.ServerRetryable
+	}
 	if remoteCapabilityCodes[e.Code] {
 		return false
 	}
@@ -738,7 +815,7 @@ func (e *RemoteError) Is(target error) bool {
 		return target == engine.ErrIdempotencyInProgress
 	case "idempotency_unsupported":
 		return target == engine.ErrIdempotencyUnsupported
-	case "workflow_concurrency_limit":
+	case "workflow_concurrency_limit", "workflow_concurrency_unavailable":
 		return target == engine.ErrConcurrencyLimit
 	case "workflow_concurrency_queue_full":
 		return target == engine.ErrConcurrencyQueueFull
@@ -791,6 +868,16 @@ func (r *Remote) AddWorkflow(ctx context.Context, wf *WorkflowBuilder) (types.Wo
 	if err != nil {
 		return "", err
 	}
+	return r.AddWorkflowDef(ctx, def)
+}
+
+// AddWorkflowDef registers a raw definition. It is AddWorkflow for callers that
+// already hold a *types.WorkflowDef (a decoded YAML file, a stored definition)
+// and do not have a builder.
+func (r *Remote) AddWorkflowDef(ctx context.Context, def *types.WorkflowDef) (types.WorkflowID, error) {
+	if def == nil {
+		return "", errors.New("xflow: AddWorkflowDef requires a definition")
+	}
 	env, err := r.send(ctx, remoteRequest{method: http.MethodPost, path: "/v1/workflows", body: def})
 	if err != nil {
 		return "", err
@@ -817,6 +904,18 @@ func (r *Remote) ReplaceWorkflow(ctx context.Context, workflowID types.WorkflowI
 	def, err := wf.Definition()
 	if err != nil {
 		return "", err
+	}
+	return r.ReplaceWorkflowDef(ctx, workflowID, def)
+}
+
+// ReplaceWorkflowDef replaces the definition registered under workflowID with a
+// raw *types.WorkflowDef.
+func (r *Remote) ReplaceWorkflowDef(ctx context.Context, workflowID types.WorkflowID, def *types.WorkflowDef) (types.WorkflowID, error) {
+	if workflowID == "" {
+		return "", errors.New("xflow: ReplaceWorkflowDef requires a workflow id")
+	}
+	if def == nil {
+		return "", errors.New("xflow: ReplaceWorkflowDef requires a definition")
 	}
 	env, err := r.send(ctx, remoteRequest{
 		method: http.MethodPut,
@@ -858,12 +957,16 @@ type remoteSubmissionResult struct {
 }
 
 // remoteExecuteRequest is the body of POST /v1/workflows/{id}/execute. An
-// empty entry would run the default start node, but Invoke requires an entry
-// exactly as Engine.Invoke does, so it is always set here.
+// empty entry means "let the engine pick the workflow's default start node"
+// (Submit); a non-empty one pins the entry (Invoke). Params and Version are part
+// of the request so a Remote caller can drive a params-only DAG and pin a
+// historical version.
 type remoteExecuteRequest struct {
-	Entry string         `json:"entry,omitempty"`
-	Input map[string]any `json:"input,omitempty"`
-	Test  bool           `json:"test,omitempty"`
+	Entry   string         `json:"entry,omitempty"`
+	Input   map[string]any `json:"input,omitempty"`
+	Params  map[string]any `json:"params,omitempty"`
+	Test    bool           `json:"test,omitempty"`
+	Version string         `json:"version,omitempty"`
 }
 
 // Invoke submits a run of a registered workflow, addressed by id, starting at
@@ -930,25 +1033,69 @@ func (r *Remote) invoke(ctx context.Context, workflowID types.WorkflowID, entry 
 	if entry.nodeName == "" {
 		return remoteSubmissionResult{}, errors.New("entry node name is required")
 	}
-	cfg := &invokeConfig{}
-	for _, opt := range opts {
-		opt(cfg)
+	return r.submit(ctx, workflowID, entry.nodeName, input, nil, opts...)
+}
+
+// Submit starts a registered workflow without naming an entry node: the
+// server's default start node (or the graph's params-driven entry) drives the
+// run. params are sent as the execute request's params object, which is what a
+// params-only DAG consumes.
+func (r *Remote) Submit(ctx context.Context, workflowID types.WorkflowID, params map[string]any, opts ...InvokeOption) (types.ExecutionID, error) {
+	res, err := r.SubmitWithResult(ctx, workflowID, params, opts...)
+	return res.ExecutionID, err
+}
+
+// SubmitWithResult is Submit reporting where the submission landed.
+func (r *Remote) SubmitWithResult(ctx context.Context, workflowID types.WorkflowID, params map[string]any, opts ...InvokeOption) (InvokeResult, error) {
+	if workflowID == "" {
+		return InvokeResult{}, errors.New("xflow: Submit requires a workflow id")
 	}
-	if err := checkRemoteInvokeOptions(cfg); err != nil {
+	res, err := r.submit(ctx, workflowID, "", nil, params, opts...)
+	if err != nil {
+		return InvokeResult{}, err
+	}
+	return InvokeResult{
+		ExecutionID:   res.ExecutionID,
+		Status:        res.Status,
+		QueuePosition: res.QueuePosition,
+		Duplicate:     res.Duplicate,
+	}, nil
+}
+
+// SubmitAndWait is Submit followed by a short ?wait= hold and, when the hold
+// expires without a terminal or suspended execution, the ordinary Wait loop.
+func (r *Remote) SubmitAndWait(ctx context.Context, workflowID types.WorkflowID, params map[string]any, wait time.Duration, opts ...InvokeOption) (types.Result, error) {
+	if workflowID == "" {
+		return types.Result{}, errors.New("xflow: SubmitAndWait requires a workflow id")
+	}
+	return r.submitAndWait(ctx, workflowID, "", nil, params, wait, opts...)
+}
+
+// InvokeAndWait is Invoke followed by a short ?wait= hold and, when the hold
+// expires without a terminal or suspended execution, the ordinary Wait loop.
+// A wait of zero or less skips the short hold and goes straight to Wait; a
+// positive wait above 60s is clamped, matching the server's cap.
+func (r *Remote) InvokeAndWait(ctx context.Context, workflowID types.WorkflowID, entry Entry, input map[string]any, wait time.Duration, opts ...InvokeOption) (types.Result, error) {
+	if workflowID == "" {
+		return types.Result{}, errors.New("xflow: InvokeAndWait requires a workflow id")
+	}
+	if entry.nodeName == "" {
+		return types.Result{}, errors.New("entry node name is required")
+	}
+	return r.submitAndWait(ctx, workflowID, entry.nodeName, input, nil, wait, opts...)
+}
+
+func (r *Remote) submit(ctx context.Context, workflowID types.WorkflowID, entry string, input, params map[string]any, opts ...InvokeOption) (remoteSubmissionResult, error) {
+	cfg, key, err := r.prepareExecute(opts...)
+	if err != nil {
 		return remoteSubmissionResult{}, err
 	}
-	key := cfg.idempotencyKey
-	if key == "" {
-		var err error
-		key, err = remoteIdempotencyKey()
-		if err != nil {
-			return remoteSubmissionResult{}, err
-		}
-	}
 	env, err := r.send(ctx, remoteRequest{
-		method:         http.MethodPost,
-		path:           "/v1/workflows/" + url.PathEscape(string(workflowID)) + "/execute",
-		body:           remoteExecuteRequest{Entry: entry.nodeName, Input: input, Test: cfg.testRun},
+		method: http.MethodPost,
+		path:   "/v1/workflows/" + url.PathEscape(string(workflowID)) + "/execute",
+		body: remoteExecuteRequest{
+			Entry: entry, Input: input, Params: params, Test: cfg.testRun, Version: cfg.workflowVersion,
+		},
 		headers:        map[string]string{"Idempotency-Key": key},
 		retryTransport: true,
 	})
@@ -961,6 +1108,93 @@ func (r *Remote) invoke(ctx context.Context, workflowID types.WorkflowID, entry 
 	}
 	return out, nil
 }
+
+func (r *Remote) submitAndWait(ctx context.Context, workflowID types.WorkflowID, entry string, input, params map[string]any, wait time.Duration, opts ...InvokeOption) (types.Result, error) {
+	cfg, key, err := r.prepareExecute(opts...)
+	if err != nil {
+		return types.Result{}, err
+	}
+	if wait < 0 {
+		return types.Result{}, errors.New("xflow: wait must not be negative")
+	}
+	if wait > shortWaitMax {
+		wait = shortWaitMax
+	}
+	path := "/v1/workflows/" + url.PathEscape(string(workflowID)) + "/execute"
+	if wait > 0 {
+		path += "?wait=" + url.QueryEscape(wait.String())
+	}
+	env, err := r.send(ctx, remoteRequest{
+		method: http.MethodPost,
+		path:   path,
+		body: remoteExecuteRequest{
+			Entry: entry, Input: input, Params: params, Test: cfg.testRun, Version: cfg.workflowVersion,
+		},
+		headers:        map[string]string{"Idempotency-Key": key},
+		retryTransport: true,
+		// A ?wait= execute is a hold; the ordinary request timeout would cut it
+		// short at 30s.
+		noTimeout: wait > 0,
+	})
+	if err != nil {
+		return types.Result{}, err
+	}
+	var submitted struct {
+		ExecutionID types.ExecutionID     `json:"execution_id"`
+		Status      types.ExecutionStatus `json:"status"`
+		TimedOut    bool                  `json:"timed_out"`
+	}
+	if err := json.Unmarshal(env.envelope.Data, &submitted); err != nil {
+		return types.Result{}, fmt.Errorf("xflow: decode execute response: %w", err)
+	}
+	if submitted.ExecutionID == "" {
+		return types.Result{}, errors.New("xflow: execute response carried no execution id")
+	}
+	if env.status == http.StatusAccepted || submitted.TimedOut {
+		return r.Wait(ctx, submitted.ExecutionID)
+	}
+	var detail engine.ExecutionDetail
+	if err := json.Unmarshal(env.envelope.Data, &detail); err == nil {
+		if types.IsTerminalExecutionStatus(detail.Status) || detailHasSuspendedNode(detail) {
+			return resultFromDetail(detail), nil
+		}
+	}
+	// Either the hold expired without reaching the requested state, or this is
+	// an older server that ignored ?wait=. Fall back to the wait route.
+	return r.Wait(ctx, submitted.ExecutionID)
+}
+
+func detailHasSuspendedNode(detail engine.ExecutionDetail) bool {
+	for _, node := range detail.Nodes {
+		if node.Status == types.NodeStatusSuspended || node.Status == types.NodeStatusWaiting {
+			return true
+		}
+	}
+	return false
+}
+
+// prepareExecute applies the shared InvokeOptions and mints the Idempotency-Key.
+func (r *Remote) prepareExecute(opts ...InvokeOption) (*invokeConfig, string, error) {
+	cfg := &invokeConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
+	if err := checkRemoteInvokeOptions(cfg); err != nil {
+		return nil, "", err
+	}
+	key := cfg.idempotencyKey
+	if key == "" {
+		var err error
+		key, err = remoteIdempotencyKey()
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	return cfg, key, nil
+}
+
+// shortWaitMax mirrors the server's ?wait= cap.
+const shortWaitMax = 60 * time.Second
 
 // remoteIdempotencyKey returns a fresh key: 128 bits of crypto/rand as 32 hex
 // characters, the shape the design specifies. Collision is not a concern at
@@ -1089,4 +1323,392 @@ func (r *Remote) Inspect(ctx context.Context, id types.ExecutionID, nodeNames ..
 	}
 	detail.Nodes = kept
 	return detail, nil
+}
+
+// InspectNodes returns an execution detail with the named nodes only, filtered
+// server-side via ?nodes=a,b. When no names are given it behaves like Inspect
+// with no filter.
+func (r *Remote) InspectNodes(ctx context.Context, id types.ExecutionID, nodeNames ...string) (engine.ExecutionDetail, error) {
+	if id == "" {
+		return engine.ExecutionDetail{}, errors.New("xflow: InspectNodes requires an execution id")
+	}
+	path := "/v1/executions/" + url.PathEscape(string(id))
+	if len(nodeNames) > 0 {
+		q := url.Values{}
+		q.Set("nodes", strings.Join(nodeNames, ","))
+		path += "?" + q.Encode()
+	}
+	env, err := r.send(ctx, remoteRequest{method: http.MethodGet, path: path, retryTransport: true})
+	if err != nil {
+		return engine.ExecutionDetail{}, err
+	}
+	var detail engine.ExecutionDetail
+	if err := json.Unmarshal(env.envelope.Data, &detail); err != nil {
+		return engine.ExecutionDetail{}, fmt.Errorf("xflow: decode execution detail: %w", err)
+	}
+	return detail, nil
+}
+
+// InlineExecuteRequest is the body of POST /v1/workflows/execute: compile an
+// anonymous definition and run it immediately.
+type InlineExecuteRequest struct {
+	Entry          string
+	Input          map[string]any
+	Params         map[string]any
+	Test           bool
+	IdempotencyKey string
+}
+
+// ExecuteInline compiles def and starts an execution, without registering the
+// definition first.
+func (r *Remote) ExecuteInline(ctx context.Context, def *types.WorkflowDef, req InlineExecuteRequest) (InvokeResult, error) {
+	if def == nil {
+		return InvokeResult{}, errors.New("xflow: ExecuteInline requires a definition")
+	}
+	key := req.IdempotencyKey
+	if key == "" {
+		var err error
+		key, err = remoteIdempotencyKey()
+		if err != nil {
+			return InvokeResult{}, err
+		}
+	}
+	body := struct {
+		Workflow *types.WorkflowDef `json:"workflow"`
+		Entry    string             `json:"entry,omitempty"`
+		Input    map[string]any     `json:"input,omitempty"`
+		Params   map[string]any     `json:"params,omitempty"`
+		Test     bool               `json:"test,omitempty"`
+	}{Workflow: def, Entry: req.Entry, Input: req.Input, Params: req.Params, Test: req.Test}
+	env, err := r.send(ctx, remoteRequest{
+		method:         http.MethodPost,
+		path:           "/v1/workflows/execute",
+		body:           body,
+		headers:        map[string]string{"Idempotency-Key": key},
+		retryTransport: true,
+	})
+	if err != nil {
+		return InvokeResult{}, err
+	}
+	var out remoteSubmissionResult
+	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+		return InvokeResult{}, fmt.Errorf("xflow: decode execute response: %w", err)
+	}
+	return InvokeResult{
+		ExecutionID:   out.ExecutionID,
+		Status:        out.Status,
+		QueuePosition: out.QueuePosition,
+		Duplicate:     out.Duplicate,
+	}, nil
+}
+
+// RemoteWorkflowQuery narrows ListWorkflows. The zero value pages from the start
+// with the server's default page size.
+type RemoteWorkflowQuery struct {
+	Q        string
+	Page     int
+	PageSize int
+	Include  string
+	Window   string
+}
+
+// RemoteLatestExecution is one workflow row's latest execution summary.
+type RemoteLatestExecution struct {
+	ExecutionID types.ExecutionID     `json:"execution_id"`
+	Status      types.ExecutionStatus `json:"status"`
+	CreatedAt   time.Time             `json:"created_at"`
+	UpdatedAt   time.Time             `json:"updated_at"`
+}
+
+// RemoteWorkflow is one row of GET /v1/workflows.
+type RemoteWorkflow struct {
+	ID               string                 `json:"id"`
+	Name             string                 `json:"name"`
+	Version          string                 `json:"version"`
+	DefinitionHash   string                 `json:"definition_hash"`
+	RegistryRevision uint64                 `json:"registry_revision"`
+	Description      string                 `json:"description,omitempty"`
+	Triggers         []string               `json:"triggers"`
+	CronExpressions  []string               `json:"cron_expressions,omitempty"`
+	LatestExecution  *RemoteLatestExecution `json:"latest_execution,omitempty"`
+	UpdatedAt        *time.Time             `json:"updated_at,omitempty"`
+}
+
+// RemoteWorkflowPage is one page of the workflow collection.
+type RemoteWorkflowPage struct {
+	Workflows []RemoteWorkflow
+	Total     int
+}
+
+// ListWorkflows returns one page of this token's namespace's workflows. The
+// optional query narrows the page; omitting it starts from the first page.
+func (r *Remote) ListWorkflows(ctx context.Context, queries ...RemoteWorkflowQuery) (RemoteWorkflowPage, error) {
+	var query RemoteWorkflowQuery
+	if len(queries) > 0 {
+		query = queries[0]
+	}
+	q := url.Values{}
+	if query.Q != "" {
+		q.Set("q", query.Q)
+	}
+	if query.Page > 0 {
+		q.Set("page", strconv.Itoa(query.Page))
+	}
+	if query.PageSize > 0 {
+		q.Set("page_size", strconv.Itoa(query.PageSize))
+	}
+	if query.Include != "" {
+		q.Set("include", query.Include)
+	}
+	if query.Window != "" {
+		q.Set("window", query.Window)
+	}
+	path := "/v1/workflows"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	env, err := r.send(ctx, remoteRequest{method: http.MethodGet, path: path, retryTransport: true})
+	if err != nil {
+		return RemoteWorkflowPage{}, err
+	}
+	var out struct {
+		List  []RemoteWorkflow `json:"list"`
+		Total int              `json:"total"`
+	}
+	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+		return RemoteWorkflowPage{}, fmt.Errorf("xflow: decode workflow list: %w", err)
+	}
+	return RemoteWorkflowPage{Workflows: out.List, Total: out.Total}, nil
+}
+
+// GetWorkflow reads one workflow. The optional first argument is view (full,
+// summary or def); the optional second is version. When version is non-empty,
+// that version is read (the current one is served by the live record). The
+// payload is returned raw because the three views have different shapes.
+func (r *Remote) GetWorkflow(ctx context.Context, id types.WorkflowID, opts ...string) (json.RawMessage, error) {
+	if id == "" {
+		return nil, errors.New("xflow: GetWorkflow requires a workflow id")
+	}
+	var view, version string
+	if len(opts) > 0 {
+		view = opts[0]
+	}
+	if len(opts) > 1 {
+		version = opts[1]
+	}
+	path := "/v1/workflows/" + url.PathEscape(string(id))
+	if version != "" && version != "current" {
+		path += "/versions/" + url.PathEscape(version)
+	}
+	q := url.Values{}
+	if view != "" {
+		q.Set("view", view)
+	}
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	env, err := r.send(ctx, remoteRequest{method: http.MethodGet, path: path, retryTransport: true})
+	if err != nil {
+		return nil, err
+	}
+	return append(json.RawMessage(nil), env.envelope.Data...), nil
+}
+
+// RemoteWorkflowVersion is one row of a workflow's version history.
+type RemoteWorkflowVersion struct {
+	Version          string `json:"version"`
+	DefinitionHash   string `json:"definition_hash"`
+	RegistryRevision uint64 `json:"registry_revision"`
+	Current          bool   `json:"current"`
+	Archived         bool   `json:"archived"`
+}
+
+// RemoteWorkflowVersionPage is one page of version history.
+type RemoteWorkflowVersionPage struct {
+	Versions []RemoteWorkflowVersion
+	Total    int
+}
+
+// ListWorkflowVersions returns the version history of one workflow.
+func (r *Remote) ListWorkflowVersions(ctx context.Context, id types.WorkflowID) (RemoteWorkflowVersionPage, error) {
+	if id == "" {
+		return RemoteWorkflowVersionPage{}, errors.New("xflow: ListWorkflowVersions requires a workflow id")
+	}
+	env, err := r.send(ctx, remoteRequest{
+		method:         http.MethodGet,
+		path:           "/v1/workflows/" + url.PathEscape(string(id)) + "/versions",
+		retryTransport: true,
+	})
+	if err != nil {
+		return RemoteWorkflowVersionPage{}, err
+	}
+	var out struct {
+		List  []RemoteWorkflowVersion `json:"list"`
+		Total int                     `json:"total"`
+	}
+	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+		return RemoteWorkflowVersionPage{}, fmt.Errorf("xflow: decode workflow versions: %w", err)
+	}
+	return RemoteWorkflowVersionPage{Versions: out.List, Total: out.Total}, nil
+}
+
+// GetWorkflowVersion reads one published version of a workflow.
+func (r *Remote) GetWorkflowVersion(ctx context.Context, id types.WorkflowID, version string) (json.RawMessage, error) {
+	if id == "" {
+		return nil, errors.New("xflow: GetWorkflowVersion requires a workflow id")
+	}
+	if version == "" {
+		return nil, errors.New("xflow: GetWorkflowVersion requires a version")
+	}
+	env, err := r.send(ctx, remoteRequest{
+		method:         http.MethodGet,
+		path:           "/v1/workflows/" + url.PathEscape(string(id)) + "/versions/" + url.PathEscape(version),
+		retryTransport: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return append(json.RawMessage(nil), env.envelope.Data...), nil
+}
+
+// RemoteWorkflowRollback is the result of POST /v1/workflows/{id}/rollback.
+type RemoteWorkflowRollback struct {
+	WorkflowID types.WorkflowID `json:"workflow_id"`
+	Version    string           `json:"version"`
+	Unchanged  bool             `json:"unchanged"`
+}
+
+// RollbackWorkflow installs a retired version as the workflow's current record.
+func (r *Remote) RollbackWorkflow(ctx context.Context, id types.WorkflowID, version string) (RemoteWorkflowRollback, error) {
+	if id == "" {
+		return RemoteWorkflowRollback{}, errors.New("xflow: RollbackWorkflow requires a workflow id")
+	}
+	env, err := r.send(ctx, remoteRequest{
+		method: http.MethodPost,
+		path:   "/v1/workflows/" + url.PathEscape(string(id)) + "/rollback",
+		body: struct {
+			Version string `json:"version,omitempty"`
+		}{Version: version},
+	})
+	if err != nil {
+		return RemoteWorkflowRollback{}, err
+	}
+	var out RemoteWorkflowRollback
+	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+		return RemoteWorkflowRollback{}, fmt.Errorf("xflow: decode rollback response: %w", err)
+	}
+	return out, nil
+}
+
+// RemoteCurrentUser is GET /v1/current-user's verified identity.
+type RemoteCurrentUser struct {
+	Subject          string   `json:"subject"`
+	Namespace        string   `json:"namespace"`
+	Scopes           []string `json:"scopes"`
+	AllowedWorkflows []string `json:"allowed_workflows,omitempty"`
+}
+
+// GetCurrentUser reports who the presented token is, as the server resolved it.
+func (r *Remote) GetCurrentUser(ctx context.Context) (RemoteCurrentUser, error) {
+	env, err := r.send(ctx, remoteRequest{method: http.MethodGet, path: "/v1/current-user", retryTransport: true})
+	if err != nil {
+		return RemoteCurrentUser{}, err
+	}
+	var out RemoteCurrentUser
+	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+		return RemoteCurrentUser{}, fmt.Errorf("xflow: decode current user: %w", err)
+	}
+	return out, nil
+}
+
+// RemoteExecutionStatsQuery is the required window plus optional filters of
+// GET /v1/executions/stats. CreatedAfter and CreatedBefore are required by the
+// server.
+type RemoteExecutionStatsQuery struct {
+	CreatedAfter  time.Time
+	CreatedBefore time.Time
+	WorkflowID    types.WorkflowID
+	Bucket        string
+}
+
+// RemoteExecutionStats is GET /v1/executions/stats' payload.
+type RemoteExecutionStats struct {
+	WindowStart    time.Time                       `json:"window_start"`
+	WindowEnd      time.Time                       `json:"window_end"`
+	Total          int64                           `json:"total"`
+	CountsByStatus map[types.ExecutionStatus]int64 `json:"counts_by_status"`
+}
+
+// GetExecutionStats returns the bounded status aggregate for the token's
+// namespace.
+func (r *Remote) GetExecutionStats(ctx context.Context, query RemoteExecutionStatsQuery) (RemoteExecutionStats, error) {
+	q := url.Values{}
+	q.Set("created_after", query.CreatedAfter.Format(time.RFC3339Nano))
+	q.Set("created_before", query.CreatedBefore.Format(time.RFC3339Nano))
+	if query.WorkflowID != "" {
+		q.Set("workflow_id", string(query.WorkflowID))
+	}
+	if query.Bucket != "" {
+		q.Set("bucket", query.Bucket)
+	}
+	env, err := r.send(ctx, remoteRequest{method: http.MethodGet, path: "/v1/executions/stats?" + q.Encode(), retryTransport: true})
+	if err != nil {
+		return RemoteExecutionStats{}, err
+	}
+	var out RemoteExecutionStats
+	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+		return RemoteExecutionStats{}, fmt.Errorf("xflow: decode execution stats: %w", err)
+	}
+	return out, nil
+}
+
+// GetOverview returns the tenant dashboard payload. The optional window is 24h
+// (default) or 7d. The payload is raw because it is a presentation aggregate
+// with no SDK consumer beyond decoding it.
+func (r *Remote) GetOverview(ctx context.Context, windows ...string) (json.RawMessage, error) {
+	path := "/v1/overview"
+	if len(windows) > 0 && windows[0] != "" {
+		q := url.Values{}
+		q.Set("window", windows[0])
+		path += "?" + q.Encode()
+	}
+	env, err := r.send(ctx, remoteRequest{method: http.MethodGet, path: path, retryTransport: true})
+	if err != nil {
+		return nil, err
+	}
+	return append(json.RawMessage(nil), env.envelope.Data...), nil
+}
+
+// ListNodeTypes returns the node-type form schemas. The optional namespace also
+// merges the runner-reported types visible to it.
+func (r *Remote) ListNodeTypes(ctx context.Context, namespaces ...string) (json.RawMessage, error) {
+	path := "/v1/node-types"
+	if len(namespaces) > 0 && namespaces[0] != "" {
+		q := url.Values{}
+		q.Set("namespace", namespaces[0])
+		path += "?" + q.Encode()
+	}
+	env, err := r.send(ctx, remoteRequest{method: http.MethodGet, path: path, retryTransport: true})
+	if err != nil {
+		return nil, err
+	}
+	return append(json.RawMessage(nil), env.envelope.Data...), nil
+}
+
+// GetNodeType returns one node type's form schema. version 0 selects the latest.
+func (r *Remote) GetNodeType(ctx context.Context, nodeType string, version int) (json.RawMessage, error) {
+	if nodeType == "" {
+		return nil, errors.New("xflow: GetNodeType requires a node type")
+	}
+	path := "/v1/node-types/" + url.PathEscape(nodeType)
+	if version > 0 {
+		q := url.Values{}
+		q.Set("version", strconv.Itoa(version))
+		path += "?" + q.Encode()
+	}
+	env, err := r.send(ctx, remoteRequest{method: http.MethodGet, path: path, retryTransport: true})
+	if err != nil {
+		return nil, err
+	}
+	return append(json.RawMessage(nil), env.envelope.Data...), nil
 }

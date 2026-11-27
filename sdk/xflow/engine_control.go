@@ -104,6 +104,17 @@ func (e *Engine) Signal(ctx context.Context, id types.ExecutionID, name string, 
 	return e.eng.DeliverSignal(ctx, id, name, data)
 }
 
+// SignalWithIdempotency is Signal with an Idempotency-Key. An exact retry
+// returns the cached delivery outcome with Duplicate=true; the same key with a
+// different signal name or payload fails with
+// engine.ErrSignalIdempotencyConflict.
+func (e *Engine) SignalWithIdempotency(ctx context.Context, id types.ExecutionID, name string, data map[string]any, key string) (engine.SignalDelivery, error) {
+	if e.executionMode == ExecutionModeTransient {
+		return engine.SignalDelivery{}, ErrTransientSignalsUnsupported
+	}
+	return e.eng.DeliverSignalResultWithOptions(ctx, id, name, data, engine.SignalWithIdempotency(key))
+}
+
 // RevokeSignal revokes a pre-delivered signal that has not yet been consumed.
 //
 // It cannot revoke a signal that already resumed a node. Use it for UI flows
