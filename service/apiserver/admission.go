@@ -165,6 +165,10 @@ func admissionRouteClass(op string) (string, bool) {
 	case OpWorkflowCreate, OpWorkflowInvoke, "execute_workflow", "execute_workflow_by_id":
 		return routeClassExecute, true
 	case OpWorkflowRegister, OpWorkflowDefinitionUpdate,
+		// Validation compiles a full definition and can be called in a tight
+		// agent loop; it is charged to the definition-write class so it cannot
+		// borrow the execute/execution counters or be a free compile oracle.
+		OpWorkflowValidate,
 		// The legacy bare wrapper's operation labels.
 		"register_workflow", "replace_workflow", "deregister_workflow", "rollback_workflow":
 		// Definition writes compile and persist a graph: they are expensive

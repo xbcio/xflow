@@ -154,6 +154,10 @@ var admissionRoutes = append([]admissionRouteRow{
 		name: "rollback", method: http.MethodPost, pattern: PathWorkflowRollback,
 		class: routeClassWorkflowWrite, sample: "POST /v1/workflows/wf-missing/rollback", bare: true,
 	},
+	{
+		name: "validate", method: http.MethodPost, pattern: PathWorkflowValidate,
+		class: routeClassWorkflowWrite, sample: "POST /v1/workflows/validate", bare: true,
+	},
 
 	// ---- exempt: runner admission and fallbacks ----
 	{

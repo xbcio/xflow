@@ -75,7 +75,7 @@ func TestProjectEveryBuiltinDescriptor(t *testing.T) {
 	if len(descs) < 25 {
 		t.Fatalf("only %d builtin descriptors registered", len(descs))
 	}
-	fieldTypes := map[string]bool{"string": true, "number": true, "boolean": true, "array": true, "object": true}
+	fieldTypes := map[string]bool{"string": true, "number": true, "boolean": true, "array": true, "object": true, "any": true}
 	modes := map[string]bool{"none": true, "pure": true, "template": true, "literal": true}
 	kinds := map[types.NodeKind]bool{types.NodeKindAction: true, types.NodeKindTrigger: true, types.NodeKindSupply: true}
 

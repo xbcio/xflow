@@ -124,7 +124,7 @@
       "name": "body",
       "path": "/parameters/body",
       "label": "Body",
-      "type": "object",
+      "type": "any",
       "help": "Request body, marshalled to JSON. Ignored when mode=raw",
       "group": "request",
       "expression": {
@@ -211,7 +211,50 @@
       "group": "advanced",
       "expression": {
         "mode": "template"
-      }
+      },
+      "fields": [
+        {
+          "name": "timeout",
+          "path": "/parameters/options/timeout",
+          "label": "Timeout",
+          "type": "string",
+          "widget": "duration",
+          "help": "Per-request timeout as a Go duration string",
+          "expression": {
+            "mode": "template"
+          }
+        },
+        {
+          "name": "max_response_bytes",
+          "path": "/parameters/options/max_response_bytes",
+          "label": "Max Response Bytes",
+          "type": "number",
+          "help": "Cap on the buffered response body, in bytes",
+          "expression": {
+            "mode": "template"
+          }
+        },
+        {
+          "name": "disable_redirect",
+          "path": "/parameters/options/disable_redirect",
+          "label": "Disable Redirect",
+          "type": "boolean",
+          "help": "Return the first 3xx response instead of following it",
+          "expression": {
+            "mode": "template"
+          }
+        },
+        {
+          "name": "insecure_skip_verify",
+          "path": "/parameters/options/insecure_skip_verify",
+          "label": "Insecure Skip Verify",
+          "type": "boolean",
+          "help": "Disable TLS certificate verification (never with authentication or under AgentSafe)",
+          "expression": {
+            "mode": "template"
+          }
+        }
+      ]
     }
   ]
 }

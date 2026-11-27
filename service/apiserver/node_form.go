@@ -57,6 +57,9 @@ type nodeFormSchema struct {
 	// RunnerPools is the sorted set of pool names reporting a runner schema;
 	// absent for server schemas and runners registered without a pool.
 	RunnerPools []string `json:"runner_pools,omitempty"`
+	// AdditionalProperties marks a descriptor whose top-level parameter map is
+	// open; absent means closed (an unknown top-level param is an error).
+	AdditionalProperties bool `json:"additional_properties,omitempty"`
 }
 
 // nodeFormSourceRunner is NodeFormSchema.source for runner-reported types.
@@ -130,6 +133,10 @@ type nodeFormItem struct {
 	OptionsWhen  []nodeFormConditionalEnum `json:"options_when,omitempty"`
 	Item         *nodeFormItem             `json:"item,omitempty"`
 	Fields       []nodeFormField           `json:"fields,omitempty"`
+	// AdditionalProperties marks an object field as open. Absent means closed
+	// when Fields is non-empty; a field with no Fields is a free map by
+	// definition.
+	AdditionalProperties bool `json:"additional_properties,omitempty"`
 }
 
 type nodeFormExpression struct {
@@ -214,18 +221,19 @@ func projectNodeForm(rd registry.RegisteredDescriptor, fallbacks nodeFormFallbac
 	}
 	p := nodeFormProjector{kind: kind, typ: rd.Type, version: rd.Version, fallbacks: fallbacks}
 	s := nodeFormSchema{
-		Spec:         nodeFormSpecVersion,
-		NodeType:     rd.Type,
-		NodeVersion:  rd.Version,
-		Kind:         kind,
-		DisplayName:  d.DisplayName,
-		Description:  d.Description,
-		Category:     d.Category,
-		CardSummary:  d.CardSummary,
-		Docs:         d.Docs,
-		Capabilities: d.Capabilities,
-		Credentials:  d.Credentials,
-		Fields:       make([]nodeFormField, 0, len(d.Params)),
+		Spec:                 nodeFormSpecVersion,
+		NodeType:             rd.Type,
+		NodeVersion:          rd.Version,
+		Kind:                 kind,
+		DisplayName:          d.DisplayName,
+		Description:          d.Description,
+		Category:             d.Category,
+		CardSummary:          d.CardSummary,
+		Docs:                 d.Docs,
+		Capabilities:         d.Capabilities,
+		Credentials:          d.Credentials,
+		Fields:               make([]nodeFormField, 0, len(d.Params)),
+		AdditionalProperties: d.AdditionalProperties,
 	}
 	if len(d.Inputs) > 0 || len(d.Outputs) > 0 || d.DynamicOutputsFrom != "" {
 		s.Ports = &nodeFormPorts{Inputs: projectPorts(d.Inputs), Outputs: projectPorts(d.Outputs)}
@@ -291,21 +299,22 @@ func (p nodeFormProjector) field(spec *types.ParamSpec, pointer, exprPath, fallb
 // for an element schema the element-relative base ("" at the element root).
 func (p nodeFormProjector) item(spec *types.ParamSpec, elementBase, exprPath, fallbackKey string) nodeFormItem {
 	it := nodeFormItem{
-		Label:        spec.DisplayName,
-		Type:         nodeFormFieldType(spec.Type),
-		Widget:       spec.Widget,
-		Required:     spec.Required,
-		RequiredWhen: projectCondition(spec.RequiredWhen),
-		Default:      spec.Default,
-		Help:         spec.Description,
-		Group:        spec.Group,
-		Order:        spec.Order,
-		Secret:       spec.Secret,
-		Deprecated:   spec.Deprecated,
-		Expression:   &nodeFormExpression{Mode: graph.ExpressionMode(p.kind, p.typ, exprPath)},
-		Rules:        projectRules(spec.Constraints),
-		VisibleWhen:  projectCondition(spec.VisibleWhen),
-		Options:      projectEnum(spec.Enum),
+		Label:                spec.DisplayName,
+		Type:                 nodeFormFieldType(spec.Type),
+		Widget:               spec.Widget,
+		Required:             spec.Required,
+		RequiredWhen:         projectCondition(spec.RequiredWhen),
+		Default:              spec.Default,
+		Help:                 spec.Description,
+		Group:                spec.Group,
+		Order:                spec.Order,
+		Secret:               spec.Secret,
+		Deprecated:           spec.Deprecated,
+		Expression:           &nodeFormExpression{Mode: graph.ExpressionMode(p.kind, p.typ, exprPath)},
+		Rules:                projectRules(spec.Constraints),
+		VisibleWhen:          projectCondition(spec.VisibleWhen),
+		Options:              projectEnum(spec.Enum),
+		AdditionalProperties: spec.AdditionalProperties,
 	}
 	if spec.Default == nil {
 		if v, ok := p.fallbacks[nodeFormFallbackKey{p.typ, p.version, fallbackKey}]; ok {

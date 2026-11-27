@@ -98,6 +98,62 @@ func ExampleCurrentUserUnrestricted() any {
 	}
 }
 
+// ExampleValidateWorkflowRequest builds the canonical POST
+// /v1/workflows/validate body: the wrapper shape with a definition and the
+// explicit strict flag (the value the server defaults to when omitted).
+func ExampleValidateWorkflowRequest() any {
+	strict := true
+	return validateWorkflowRequest{
+		Workflow: &types.WorkflowDef{
+			Namespace: "default",
+			Name:      "health-check",
+			Version:   "v1",
+			Nodes: []types.NodeDef{
+				{ID: "n1", Name: "Start", Type: "xflow.start", Version: 1},
+				{ID: "n2", Name: "Fetch", Type: "xflow.http", Version: 1},
+			},
+			Connections: types.Connections{
+				"Start": {"main": types.PortConnections{Targets: []types.Connection{{Node: "Fetch"}}}},
+			},
+		},
+		Strict: &strict,
+	}
+}
+
+// ExampleValidateWorkflowResponse builds a real validation response carrying
+// both arrays and every summary field, so the contract binds the handler's
+// actual DTO rather than a hand-written stand-in. The diagnostics are
+// deliberately non-zero: an empty response would validate against almost any
+// schema.
+func ExampleValidateWorkflowResponse() any {
+	return validateWorkflowResponse{
+		Valid: false,
+		CompileErrors: []validateDiagnostic{{
+			Code:    graph.DefinitionDiagnosticTemplateForm,
+			Node:    "Fetch",
+			Path:    "/parameters/url",
+			Message: `node "Fetch" (xflow.http): parameter "url" is malformed`,
+			Hint:    "wrap the whole value or use {{ }}",
+		}},
+		ParamIssues: []graph.ParamIssue{{
+			Node:     "Fetch",
+			Path:     "/parameters/options/retry",
+			Code:     graph.ParamIssueCodeUnknownField,
+			Message:  `unknown field "retry"`,
+			Severity: graph.ParamIssueError,
+			Hint:     "did you mean 'retries'?",
+		}},
+		Warnings: []string{`node "Start": output is never read`},
+		Summary: validateWorkflowSummary{
+			NodeCount:           2,
+			EntryNodes:          []string{"Start"},
+			TerminalNodes:       []string{"Fetch"},
+			AllowCycles:         false,
+			RequiredCredentials: []string{"http_auth"},
+		},
+	}
+}
+
 // ExampleRegisterWorkflowResponse builds a registerWorkflowResponse (POST/PUT
 // /v1/workflows, /v1/workflows/{id}).
 func ExampleRegisterWorkflowResponse(id string, warnings []string) any {

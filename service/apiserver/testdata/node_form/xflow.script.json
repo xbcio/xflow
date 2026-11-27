@@ -231,6 +231,19 @@
           "mode": "template"
         }
       }
+    },
+    {
+      "name": "timeout",
+      "path": "/parameters/timeout",
+      "label": "Timeout",
+      "type": "any",
+      "widget": "duration",
+      "help": "Per-execution timeout as a Go duration string (\"30s\") or a number of seconds; clamped by the active script policy",
+      "group": "environment",
+      "expression": {
+        "mode": "template"
+      }
     }
-  ]
+  ],
+  "additional_properties": true
 }

@@ -114,6 +114,10 @@ const (
 	// workflow mutation still requires ScopeWorkflow, which implies the read
 	// half (policy in principalAllowsOperation).
 	OpWorkflowRead = "workflow.read"
+	// OpWorkflowValidate gates POST /v1/workflows/validate. It is a read-only
+	// operation — it compiles a definition but persists nothing — so it requires
+	// the same workflow.read scope as the definition reads.
+	OpWorkflowValidate = "workflow.validate"
 	// OpWorkflowRegister is the mutation that persists a compiled workflow graph
 	// into the server-side registry via POST /v1/workflows, and its deregister
 	// counterpart via DELETE /v1/workflows/{id}. It requires workflow.write,
@@ -331,6 +335,10 @@ const ScopeAuthenticatedOnly = "authenticated"
 func scopeForOperation(op string) string {
 	switch op {
 	case OpWorkflowRead:
+		return ScopeWorkflowRead
+	case OpWorkflowValidate:
+		// Validation is read-only: it persists nothing and creates no
+		// execution, so the read scope is the whole grant.
 		return ScopeWorkflowRead
 	case OpWorkflowInvoke:
 		return ScopeWorkflowInvoke

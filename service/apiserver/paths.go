@@ -17,6 +17,12 @@ const (
 	PathWorkflowByID        = "/v1/workflows/{id}"
 	PathWorkflowExecute     = "/v1/workflows/execute"
 	PathWorkflowExecuteByID = "/v1/workflows/{id}/execute"
+	// PathWorkflowValidate is the read-only design-time check: it compiles the
+	// submitted definition and reports compile errors, ParamSpec findings and
+	// warnings without writing to the registry or creating an execution. It is
+	// a literal segment at the depth where {id} lives, so Go 1.22's mux prefers
+	// it over any hypothetical workflow id "validate".
+	PathWorkflowValidate = "/v1/workflows/validate"
 	// PathWorkflowVersions lists one workflow's version history (the versioning
 	// design §2.2): the current version first, then retired versions
 	// newest-retirement first. Rows are labels — version, definition hash,
@@ -170,6 +176,7 @@ var UserFacingPaths = []string{
 	PathWorkflowByID,
 	PathWorkflowExecute,
 	PathWorkflowExecuteByID,
+	PathWorkflowValidate,
 	PathWorkflowVersions,
 	PathWorkflowVersionByID,
 	PathWorkflowRollback,

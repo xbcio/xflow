@@ -8,6 +8,9 @@ import "testing"
 func TestAdmissionWorkflowWriteClass(t *testing.T) {
 	for _, op := range []string{
 		OpWorkflowRegister, OpWorkflowDefinitionUpdate,
+		// Validation is read-only but deliberately charged here: a compile is
+		// expensive and must not be a free oracle.
+		OpWorkflowValidate,
 		"register_workflow", "replace_workflow", "deregister_workflow", "rollback_workflow",
 	} {
 		class, covered := admissionRouteClass(op)

@@ -206,6 +206,9 @@ func (m *workflowControlModule) RegisterHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+PathNodeTypeByType, wrap("read_node_types", m.handleGetNodeType))
 	mux.HandleFunc("POST "+PathWorkflowExecute, wrap("execute_workflow", m.handleExecuteWorkflow))
 	mux.HandleFunc("POST "+PathWorkflowExecuteByID, wrap("execute_workflow_by_id", m.handleExecuteWorkflowByID))
+	// POST /v1/workflows/validate is read-only but charged to the
+	// workflow-write admission class; see admissionRouteClass.
+	mux.HandleFunc("POST "+PathWorkflowValidate, wrap(OpWorkflowValidate, m.handleValidateWorkflow))
 	// GET /v1/workflows/{id}/versions is the version-history read (versioning
 	// design §2.2). It is mounted in this legacy branch as well as in
 	// registerAuthzRoutes, like the other workflow reads: here the namespace is
@@ -334,6 +337,10 @@ func (m *workflowControlModule) registerAuthzRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+PathCurrentUser, authz(OpCurrentUserRead, false, m.handleCurrentUser, nil))
 	mux.HandleFunc("POST "+PathWorkflowExecute, authz(OpWorkflowCreate, true, m.handleExecuteWorkflow, inlineExecutionIDResolver()))
 	mux.HandleFunc("POST "+PathWorkflowExecuteByID, authz(OpWorkflowInvoke, true, m.handleExecuteWorkflowByID, invokeByIDResolver()))
+	// POST /v1/workflows/validate is read-only (isMutation false) but the
+	// admission layer still charges it to routeClassWorkflowWrite; a compile is
+	// expensive enough that it must not be a free oracle.
+	mux.HandleFunc("POST "+PathWorkflowValidate, authz(OpWorkflowValidate, false, m.handleValidateWorkflow, nil))
 	// GET /v1/workflows/{id}/versions (the version-history read, versioning
 	// design §2.2) reuses OpWorkflowRead — the operation GET /v1/workflows/{id}
 	// carries — so the two scopes cannot drift: a principal that may read one
