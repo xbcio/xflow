@@ -25,6 +25,7 @@
           }
         }
       ],
+      "docs": "Suspends the execution and waits for approver decisions over the configured signal names. The output on every decision port starts from the upstream data and adds the gate's own record: `approved` (boolean), `approver`, `comment`, `forced`, `bypassed` (force approvals), `returned`, `reason` (timeout routing), plus the ledger keys `decisions`, `ignored`, and `ignored_count`.",
       "ports": {
         "inputs": [
           {
@@ -180,7 +181,51 @@
             }
           }
         }
-      ]
+      ],
+      "output_schema": {
+        "properties": {
+          "approved": {
+            "type": "boolean"
+          },
+          "approver": {
+            "type": "string"
+          },
+          "bypassed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "comment": {},
+          "decisions": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "forced": {
+            "type": "boolean"
+          },
+          "ignored": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "ignored_count": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "returned": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -627,6 +672,7 @@
           }
         }
       ],
+      "docs": "Runs one SQL statement against the credential's database. The output on `main` depends on `operation`: select -\u003e `{rows: array\u003cobject\u003e, count}`; insert -\u003e `{last_insert_id, rows_affected}`; insert_many, update, and delete -\u003e `{rows_affected}`. A credential policy may restrict operations, tables, row counts, and query time.",
       "credentials": [
         "db_conn"
       ],
@@ -791,7 +837,32 @@
             "eq": "select"
           }
         }
-      ]
+      ],
+      "output_schema": {
+        "properties": {
+          "count": {
+            "description": "Number of select rows.",
+            "type": "integer"
+          },
+          "last_insert_id": {
+            "description": "insert only.",
+            "type": "integer"
+          },
+          "rows": {
+            "description": "Rows returned by select.",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "rows_affected": {
+            "description": "insert/insert_many/update/delete.",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -819,6 +890,7 @@
           }
         }
       ],
+      "docs": "Marks the workflow's terminal and publishes its final output. With `output` set, the evaluated object is the node output; without it, the upstream data passes through unchanged. An execution's reported final output is taken from its completed xflow.end node (or nodes).",
       "ports": {
         "inputs": [
           {
@@ -838,7 +910,12 @@
             "mode": "template"
           }
         }
-      ]
+      ],
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "The evaluated output object, or the upstream data when output is omitted.",
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -967,6 +1044,7 @@
           }
         }
       ],
+      "docs": "Calls one gRPC method with a `google.protobuf.Struct` request. The response is the server's Struct projected to JSON on `main`: an open object whose keys depend on the service's own schema, so no fixed properties are declared.",
       "ports": {
         "inputs": [
           {
@@ -1096,7 +1174,12 @@
             }
           ]
         }
-      ]
+      ],
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "The gRPC response Struct projected to JSON; keys depend on the called service.",
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -1122,6 +1205,7 @@
           }
         }
       ],
+      "docs": "Performs an HTTP request and returns the response on `main`: `status` (integer), `status_text` (string), `headers` (object), and `body` (parsed JSON when the response is JSON, otherwise a string). With `mode: raw` the body is opaque bytes: `body_b64`, `body_truncated`, `started_at`, `finished_at`, `duration_ms`, and `error` (a transport failure with `status` 0). In JSON mode a 4xx response is a node error carrying the same keys as details.",
       "credentials": [
         "http_auth"
       ],
@@ -1356,7 +1440,49 @@
             }
           ]
         }
-      ]
+      ],
+      "output_schema": {
+        "properties": {
+          "body": {
+            "description": "Parsed JSON body, or the body as a string when it is not JSON (JSON mode)."
+          },
+          "body_b64": {
+            "description": "Base64 response body (raw mode).",
+            "type": "string"
+          },
+          "body_truncated": {
+            "description": "Raw mode: the body exceeded max_response_bytes.",
+            "type": "boolean"
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "error": {
+            "description": "Raw mode transport failure message.",
+            "type": "string"
+          },
+          "finished_at": {
+            "description": "Raw mode: Unix milliseconds.",
+            "type": "integer"
+          },
+          "headers": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "started_at": {
+            "description": "Raw mode: Unix milliseconds.",
+            "type": "integer"
+          },
+          "status": {
+            "description": "HTTP status code; 0 in raw mode when no response arrived.",
+            "type": "integer"
+          },
+          "status_text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -1377,6 +1503,7 @@
           }
         }
       ],
+      "docs": "Evaluates a boolean expression and routes on `true` or `false`. The node does not transform data: each port passes the upstream data through unchanged, so its output shape is the upstream shape.",
       "ports": {
         "inputs": [
           {
@@ -1414,7 +1541,12 @@
             }
           ]
         }
-      ]
+      ],
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "The upstream data, passed through unchanged.",
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -1437,6 +1569,7 @@
           }
         }
       ],
+      "docs": "Runs a body sub-graph (or one expression) once per item. Both forms produce the same shape on `main`: `results` (array, one slot per item; a failed item under continue_on_error is `{_error, _index}`) and `count` (the number of slots).",
       "ports": {
         "inputs": [
           {
@@ -1543,7 +1676,21 @@
             }
           ]
         }
-      ]
+      ],
+      "output_schema": {
+        "properties": {
+          "count": {
+            "description": "Number of result slots.",
+            "type": "integer"
+          },
+          "results": {
+            "description": "One slot per input item, in item order.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -1728,7 +1875,8 @@
             "mode": "template"
           }
         }
-      ]
+      ],
+      "deprecated": "unimplemented; use xflow.http instead"
     },
     {
       "spec": "node-form/v1",
@@ -1752,6 +1900,7 @@
           }
         }
       ],
+      "docs": "Runs a JavaScript or WebAssembly module and publishes whatever object the script returns on `main`. The shape is defined by the script, not by this descriptor, so no fixed properties are declared. A script-side failure routed to the error port carries `{error: string}`.",
       "ports": {
         "inputs": [
           {
@@ -1977,7 +2126,12 @@
           }
         }
       ],
-      "additional_properties": true
+      "additional_properties": true,
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "The object returned by the script; its keys are script-defined.",
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -2026,6 +2180,7 @@
           }
         }
       ],
+      "docs": "Runs another workflow in the same namespace and publishes its conclusion. Without an `output` map the node output is the child execution's public node outputs keyed by node name; with one, each expression is evaluated over `$child` to produce the output object. `input` maps expressions to the child's submission params.",
       "ports": {
         "inputs": [
           {
@@ -2098,7 +2253,12 @@
             "mode": "pure"
           }
         }
-      ]
+      ],
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "The child execution's public outputs keyed by node name, or the evaluated output map.",
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -2131,6 +2291,7 @@
           }
         }
       ],
+      "docs": "Routes to one of the ports named by `outputs`: the first matching rule in rules mode, or the expression's string result in expression mode, falling back to `default_output`. The selected port passes the upstream data through unchanged, so its output shape is the upstream shape.",
       "ports": {
         "inputs": [
           {
@@ -2284,7 +2445,12 @@
             "mode": "template"
           }
         }
-      ]
+      ],
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "The upstream data, passed through unchanged.",
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -2935,6 +3101,7 @@
           }
         }
       ],
+      "docs": "Fires on a cron schedule. Each firing seeds the workflow with `scheduled_time` (RFC3339Nano, the instant the schedule named) and `catchup` (boolean, true when the firing covers an instant that passed while no trigger was hosting the schedule).",
       "ports": {
         "outputs": [
           {
@@ -3059,7 +3226,20 @@
             }
           ]
         }
-      ]
+      ],
+      "output_schema": {
+        "properties": {
+          "catchup": {
+            "description": "True when this firing fills a missed instant.",
+            "type": "boolean"
+          },
+          "scheduled_time": {
+            "description": "RFC3339Nano scheduled instant.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -3085,6 +3265,7 @@
           }
         }
       ],
+      "docs": "Consumes a Kafka topic and fires per message, or per partition batch when `aggregate.enabled` is true. A single-message firing carries `topic`, `partition`, `offset`, `key`, `value`, `headers`, `time`, `count`, and `messages`; a batch firing carries `topic`, `partition`, `start_offset`, `end_offset`, `count`, and `messages` (each a message object). Delivery is at-least-once: consumers must be idempotent on (topic, partition, offset).",
       "ports": {
         "outputs": [
           {
@@ -3642,7 +3823,55 @@
             }
           ]
         }
-      ]
+      ],
+      "output_schema": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "end_offset": {
+            "description": "Batch firing.",
+            "type": "integer"
+          },
+          "headers": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "key": {
+            "description": "Single-message firing.",
+            "type": "string"
+          },
+          "messages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "offset": {
+            "description": "Single-message firing.",
+            "type": "integer"
+          },
+          "partition": {
+            "type": "integer"
+          },
+          "start_offset": {
+            "description": "Batch firing.",
+            "type": "integer"
+          },
+          "time": {
+            "description": "RFC3339 message timestamp.",
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
+          },
+          "value": {
+            "description": "Message payload: a JSON value when value_json is enabled, otherwise a string."
+          }
+        },
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -3667,6 +3896,7 @@
           }
         }
       ],
+      "docs": "Consumes a Redis stream (consumer group) or pub/sub channel. Each delivery seeds the workflow with `mode` (\"stream\" or \"pubsub\"), `stream`, `channel`, `values` (the entry fields as a map), and `payload` (the entry payload as a string).",
       "ports": {
         "outputs": [
           {
@@ -3897,7 +4127,32 @@
             }
           ]
         }
-      ]
+      ],
+      "output_schema": {
+        "properties": {
+          "channel": {
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "stream",
+              "pubsub"
+            ],
+            "type": "string"
+          },
+          "payload": {
+            "type": "string"
+          },
+          "stream": {
+            "type": "string"
+          },
+          "values": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -3918,6 +4173,7 @@
           }
         }
       ],
+      "docs": "Fires once per interval. Each firing seeds the workflow with `scheduled_time` (RFC3339Nano): the tick of the interval's own grid that the firing represents, which is stable under a retried admission.",
       "ports": {
         "outputs": [
           {
@@ -3945,7 +4201,16 @@
             }
           ]
         }
-      ]
+      ],
+      "output_schema": {
+        "properties": {
+          "scheduled_time": {
+            "description": "RFC3339Nano tick that this firing represents.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -3968,6 +4233,7 @@
           }
         }
       ],
+      "docs": "Fires on one inbound HTTP request. Each delivery seeds the workflow with `method`, `path`, and `body` (the raw request body as a string; parse it with an expression or a function node). Request headers travel on the trigger event, not in this data object.",
       "ports": {
         "outputs": [
           {
@@ -4026,7 +4292,22 @@
             "mode": "template"
           }
         }
-      ]
+      ],
+      "output_schema": {
+        "properties": {
+          "body": {
+            "description": "Raw request body.",
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
     },
     {
       "spec": "node-form/v1",
@@ -4051,6 +4332,7 @@
           }
         }
       ],
+      "docs": "Suspends the execution until a signal arrives or a timer fires. On `main` a signal resumption merges the upstream data with `signal_name` (string), `signal_data` (the payload), and, in multi-signal mode, `signals` (the collected signal names). A timer resumption passes the upstream data through. On `timeout` the output is `{reason: \"timeout\"}`.",
       "ports": {
         "inputs": [
           {
@@ -4257,6 +4539,224 @@
               "format": "duration"
             }
           ]
+        }
+      ],
+      "output_schema": {
+        "properties": {
+          "reason": {
+            "description": "Set to \"timeout\" on the timeout port.",
+            "type": "string"
+          },
+          "signal_data": {
+            "description": "The delivered signal's data payload."
+          },
+          "signal_name": {
+            "type": "string"
+          },
+          "signals": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "spec": "node-form/v1",
+      "node_type": "xflow.supply.external",
+      "node_version": 1,
+      "kind": "supply",
+      "display_name": "External Supply",
+      "description": "声明由外部系统写入的供应值，工作流运行前必须就绪。",
+      "category": "supply",
+      "card_summary": [
+        "resource"
+      ],
+      "examples": [
+        {
+          "name": "外部供应",
+          "params": {
+            "resource": "approval-keys"
+          }
+        }
+      ],
+      "fields": [
+        {
+          "name": "resource",
+          "path": "/parameters/resource",
+          "label": "Resource",
+          "type": "string",
+          "help": "SupplyResource name; defaults to the node name",
+          "expression": {
+            "mode": "template"
+          }
+        },
+        {
+          "name": "require_ready",
+          "path": "/parameters/require_ready",
+          "label": "Require Ready",
+          "type": "boolean",
+          "default": true,
+          "help": "When true (default) a runner will not take over the entry activation until this supply has content",
+          "expression": {
+            "mode": "template"
+          }
+        },
+        {
+          "name": "secret",
+          "path": "/parameters/secret",
+          "label": "Secret",
+          "type": "boolean",
+          "help": "When true the content is never exposed through $supplies; it remains available to registered consumers such as wasm modules",
+          "expression": {
+            "mode": "template"
+          }
+        }
+      ]
+    },
+    {
+      "spec": "node-form/v1",
+      "node_type": "xflow.supply.static",
+      "node_version": 1,
+      "kind": "supply",
+      "display_name": "Static Supply",
+      "description": "声明随工作流定义一起保存的静态供应值。",
+      "category": "supply",
+      "card_summary": [
+        "content"
+      ],
+      "examples": [
+        {
+          "name": "静态配置",
+          "params": {
+            "content": "{\"region\":\"cn-north\"}"
+          }
+        }
+      ],
+      "fields": [
+        {
+          "name": "content",
+          "path": "/parameters/content",
+          "label": "Content",
+          "type": "string",
+          "required": true,
+          "help": "Literal supply content",
+          "expression": {
+            "mode": "template"
+          }
+        },
+        {
+          "name": "require_ready",
+          "path": "/parameters/require_ready",
+          "label": "Require Ready",
+          "type": "boolean",
+          "default": true,
+          "expression": {
+            "mode": "template"
+          }
+        },
+        {
+          "name": "secret",
+          "path": "/parameters/secret",
+          "label": "Secret",
+          "type": "boolean",
+          "help": "When true the content is never exposed through $supplies; it remains available to registered consumers such as wasm modules",
+          "expression": {
+            "mode": "template"
+          }
+        }
+      ]
+    },
+    {
+      "spec": "node-form/v1",
+      "node_type": "xflow.supply.http",
+      "node_version": 1,
+      "kind": "supply",
+      "display_name": "HTTP Supply (Runner Pull)",
+      "description": "声明由 runner 定期从 HTTPS 地址拉取的供应值。",
+      "category": "supply",
+      "card_summary": [
+        "url",
+        "authentication",
+        "poll_interval"
+      ],
+      "examples": [
+        {
+          "name": "拉取远程配置",
+          "params": {
+            "url": "https://config.example.com/keys.json"
+          }
+        }
+      ],
+      "fields": [
+        {
+          "name": "url",
+          "path": "/parameters/url",
+          "label": "URL",
+          "type": "string",
+          "required": true,
+          "help": "HTTPS source the runner fetches. Only https is accepted and redirects are not followed",
+          "expression": {
+            "mode": "template"
+          },
+          "rules": [
+            {
+              "type": "format",
+              "format": "url",
+              "advisory": true
+            }
+          ]
+        },
+        {
+          "name": "authentication",
+          "path": "/parameters/authentication",
+          "label": "Authentication",
+          "type": "string",
+          "widget": "credential-select",
+          "help": "Name of a runner-side credential to send with the fetch; the credential never appears in the definition",
+          "expression": {
+            "mode": "template"
+          }
+        },
+        {
+          "name": "require_ready",
+          "path": "/parameters/require_ready",
+          "label": "Require Ready",
+          "type": "boolean",
+          "default": true,
+          "help": "When true (default) a runner will not take over the entry activation until this supply has content",
+          "expression": {
+            "mode": "template"
+          }
+        },
+        {
+          "name": "poll_interval",
+          "path": "/parameters/poll_interval",
+          "label": "Poll Interval",
+          "type": "string",
+          "widget": "duration",
+          "help": "Refresh cadence for this supply (e.g. \"30s\"), at least 10s. Defaults to the runner's global interval and can only make it faster",
+          "expression": {
+            "mode": "template"
+          },
+          "rules": [
+            {
+              "type": "format",
+              "format": "duration"
+            }
+          ]
+        },
+        {
+          "name": "secret",
+          "path": "/parameters/secret",
+          "label": "Secret",
+          "type": "boolean",
+          "help": "When true the content is never exposed through $supplies; it remains available to registered consumers such as wasm modules",
+          "expression": {
+            "mode": "template"
+          }
         }
       ]
     }

@@ -229,6 +229,17 @@ export interface NodeFormSchema {
    * accepted. Absent means closed.
    */
   additional_properties?: boolean;
+  /**
+   * JSON Schema of the object the node's main output port produces (OpenAPI
+   * `output_schema`). The compiler checks static `$nodes['name'].field`
+   * references against it. Absent means the shape is not described.
+   */
+  output_schema?: Record<string, unknown>;
+  /**
+   * Non-empty marks the whole node type deprecated and explains the
+   * replacement. Absent means current.
+   */
+  deprecated?: string | null;
 }
 
 /** NodeFormSchema.source: where a schema came from; absent = server registry. */

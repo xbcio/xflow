@@ -5,7 +5,7 @@ import type { SemanticColor } from "./tokens";
  * descriptor does not declare one, {@link categoryOf} maps the type once, in
  * one place.
  */
-export type NodeCategory = "trigger" | "control" | "action" | "code" | "transform" | "human" | "unknown";
+export type NodeCategory = "trigger" | "control" | "action" | "code" | "transform" | "human" | "supply" | "unknown";
 
 export type CategoryIconKey = "flag" | "branch" | "globe" | "code" | "filter" | "user" | "grid";
 
@@ -25,6 +25,7 @@ export const nodeCategoryMeta: Record<NodeCategory, NodeCategoryMeta> = {
   code: { label: "代码", types: "function / script", color: "accent", icon: "code" },
   transform: { label: "转换", types: "transform.*", color: "cyan", icon: "filter" },
   human: { label: "人工", types: "approval", color: "warning", icon: "user" },
+  supply: { label: "供应", types: "supply.static / supply.external / supply.http", color: "neutral", icon: "grid" },
   // 方格而不是「?」：未知不是错误，只是还没被描述。键与预览已验收的 typeIcon.grid 一致。
   unknown: { label: "未知", types: "runner 自定义类型、未加载描述符", color: "neutral", icon: "grid" },
 };
@@ -58,6 +59,7 @@ const categoryByPrefix: ReadonlyArray<readonly [prefix: string, category: NodeCa
   ["xflow.database", "action"],
   ["xflow.notification", "action"],
   ["xflow.browser", "action"],
+  ["xflow.supply", "supply"],
 ];
 
 /**
