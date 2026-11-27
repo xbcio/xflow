@@ -73,6 +73,18 @@ func (e *Engine) expandLoopSplit(ctx context.Context, lease *TaskLease, g *graph
 	if len(batches) == 0 {
 		return e.completeLoopSplit(ctx, lease, g, []map[string]any{}, nil)
 	}
+	totalItems := 0
+	for _, batch := range batches {
+		totalItems += len(batch)
+	}
+	if limits := g.Limits(); limits != nil {
+		if err := enforceMapItemCeiling(limits, totalItems); err != nil {
+			return err
+		}
+		if err := e.reserveDescendants(ctx, lease.Task.ExecutionID, totalItems, limits.MaxDescendantExecutions); err != nil {
+			return err
+		}
+	}
 
 	expander, ok := e.state.(DurableLeaseExpander)
 	if !ok {
@@ -108,6 +120,18 @@ func (e *Engine) expandLoopSplit(ctx context.Context, lease *TaskLease, g *graph
 		return fmt.Errorf("deliver loop/split batches for %q/%q: %w", lease.Task.ExecutionID, lease.Task.NodeName, err)
 	}
 	return nil
+}
+
+// enforceMapItemCeiling rejects an expansion whose total item count exceeds the
+// compiled graph's ceiling. It is the runtime half of the xflow.map fan-out
+// bound: the compile pass sees only a literal items array, while the handler
+// can produce its list from an expression.
+func enforceMapItemCeiling(limits *graph.CompileLimits, total int) error {
+	if limits == nil || limits.MaxMapItems <= 0 || total <= limits.MaxMapItems {
+		return nil
+	}
+	return types.NewPermanentError("map.items_limit",
+		fmt.Sprintf("xflow.map expanded %d items, exceeding the %d-item ceiling", total, limits.MaxMapItems))
 }
 
 // loopSplitBatches accepts both native Go batches and the []any representation
@@ -443,7 +467,7 @@ func (e *Engine) runBatchBody(ctx context.Context, g *graph.Graph, lease *TaskLe
 		Items:           items,
 		AllItems:        allItems,
 		ContinueOnError: continueOnError,
-		BodyConcurrency: mapBodyConcurrency(meta),
+		BodyConcurrency: mapBodyConcurrency(meta, g),
 		Runtime:         submission.Runtime,
 		OuterNodes:      outerNodes,
 		TraceID:         submission.TraceID,
@@ -545,7 +569,7 @@ func mapContinueOnError(meta graph.NodeMeta) bool {
 // Anything else -- absent, a string, a non-positive number -- yields 1, which is
 // serial. A non-positive cap is not a cap: reading it as "unbounded" would turn
 // one typo into as many concurrent sub-executions as the batch is long.
-func mapBodyConcurrency(meta graph.NodeMeta) int {
+func mapBodyConcurrency(meta graph.NodeMeta, graphs ...*graph.Graph) int {
 	if meta.Parameters == nil {
 		return 1
 	}
@@ -562,6 +586,15 @@ func mapBodyConcurrency(meta graph.NodeMeta) int {
 	}
 	if value < 1 {
 		return 1
+	}
+	// Server-enforced ceiling: body_concurrency is a fan-out multiplier, so a
+	// DSL value above the ceiling is clamped rather than honoured. The compile
+	// pass rejects it for a definition compiled under limits; this branch also
+	// covers graphs decoded from an older snapshot.
+	if len(graphs) > 0 {
+		if limits := graphs[0].Limits(); limits != nil && limits.MaxMapBodyConcurrency > 0 && value > limits.MaxMapBodyConcurrency {
+			return limits.MaxMapBodyConcurrency
+		}
 	}
 	return value
 }

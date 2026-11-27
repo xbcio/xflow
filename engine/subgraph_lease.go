@@ -203,7 +203,7 @@ func (e *Engine) BuildSubgraphLease(ctx context.Context, t *Task) (*TaskLease, *
 		ChildExecID:     childExecID,
 		Items:           items,
 		ContinueOnError: mapContinueOnError(meta),
-		BodyConcurrency: mapBodyConcurrency(meta),
+		BodyConcurrency: mapBodyConcurrency(meta, g),
 		// Anchored on the parent lease's issue time carried by the task, never
 		// on lease.IssuedAt above: that is now, and a recovery rebuild must not
 		// hand the batch a fresh budget. This is what stops a body outliving

@@ -78,6 +78,19 @@ func submitInitialTasks(id types.ExecutionID, g *graph.Graph) []initialTask {
 // graph containing sub-workflow nodes fails closed even earlier, when the
 // engine cannot resolve or park one (admitSubWorkflows).
 func (e *Engine) startExecution(ctx context.Context, snap *ExecutionSnapshot, tasks []initialTask) (types.ExecutionID, error) {
+	// The per-namespace active-execution ceiling is charged before anything is
+	// persisted, so a refused submission leaves no execution behind.
+	if err := e.withExecutionLimits(ctx, snap); err != nil {
+		return "", err
+	}
+	id, err := e.startExecutionInner(ctx, snap, tasks)
+	if err != nil {
+		e.releaseExecutionNamespace(snap.ID)
+	}
+	return id, err
+}
+
+func (e *Engine) startExecutionInner(ctx context.Context, snap *ExecutionSnapshot, tasks []initialTask) (types.ExecutionID, error) {
 	if err := e.admitSubWorkflows(snap.Graph); err != nil {
 		return "", err
 	}

@@ -486,6 +486,11 @@ func (e *Engine) startSubWorkflowChild(ctx context.Context, task *Task, g *graph
 	} else if recorded {
 		return child, nil
 	}
+	if limits := g.Limits(); limits != nil {
+		if err := e.reserveDescendants(ctx, task.ExecutionID, 1, limits.MaxDescendantExecutions); err != nil {
+			return subWorkflowChild{}, err
+		}
+	}
 
 	entries, err := e.subWorkflowChildTasks(binding, subWorkflowEntry(meta), target.Graph, child.ID)
 	if err != nil {

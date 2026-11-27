@@ -205,6 +205,24 @@ func WithMaxSubWorkflowDepth(depth int) Option {
 	}
 }
 
+// WithMaxActiveExecutionsPerNamespace caps the number of active executions one
+// namespace may have on this engine instance. Zero (the default) disables the
+// ceiling.
+//
+// The count is process-local, like the API admission layer's local rate mode:
+// it bounds one replica's share of a tenant's work. A slot is taken before the
+// execution is persisted (a refused submission leaves nothing behind) and
+// released when the execution's records are evicted, which every terminal path
+// performs. A non-positive value disables the ceiling; it is never interpreted
+// as "refuse everything".
+func WithMaxActiveExecutionsPerNamespace(n int) Option {
+	return func(e *Engine) {
+		if n > 0 {
+			e.maxActivePerNamespace = n
+		}
+	}
+}
+
 // DefaultLeaseTTL is the lease deadline applied when an Engine is constructed
 // without an explicit override. It is intentionally short enough that crashed
 // runners are reclaimed within a minute while leaving slow handlers (e.g.
@@ -257,6 +275,16 @@ type Engine struct {
 	artifactUses             *types.ArtifactUseCollector
 	namespace                namespace.Namespace
 
+	// descendants bounds cumulative spawns per root execution tree; nil is
+	// only possible for a zero-value Engine, which the constructors avoid.
+	descendants *descendantTracker
+	// maxActivePerNamespace is the optional per-tenant active execution
+	// ceiling. Zero disables it.
+	maxActivePerNamespace int
+	activeMu              sync.Mutex
+	activeByNS            map[string]int
+	activeExecNS          map[types.ExecutionID]string
+
 	mu sync.RWMutex
 	// graphs bounds the decoded-graph cache. Every replica that executes a
 	// single node of an execution populates it, but only the replica that
@@ -295,6 +323,7 @@ func New(state StateStore, queue TaskQueue, opts ...Option) *Engine {
 		idempotencyTTL:           DefaultIdempotencyTTL,
 		idempotencyLease:         DefaultIdempotencyClaimLease,
 		maxSubWorkflowDepth:      graph.DefaultMaxSubWorkflowDepth,
+		descendants:              newDescendantTracker(),
 	}
 	for _, opt := range opts {
 		opt(e)
@@ -352,6 +381,8 @@ func (e *Engine) EvictExecution(id types.ExecutionID) {
 	delete(e.traceCarriers, id)
 	delete(e.executionDeadlines, id)
 	e.mu.Unlock()
+	e.releaseDescendantTracking(id)
+	e.releaseExecutionNamespace(id)
 }
 
 // NewExecutionID mints a fresh execution id. Extracted so the apiserver authz
