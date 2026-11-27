@@ -38,7 +38,7 @@ func (n *StaticNode) Descriptor() types.Descriptor {
 		Kind:        types.NodeKindSupply,
 		DisplayName: "Static Supply",
 		Description: "声明随工作流定义一起保存的静态供应值。",
-		Category:    "unknown",
+		Category:    "supply",
 		Examples: []types.DescriptorExample{{
 			Name:   "静态配置",
 			Params: map[string]any{"content": `{"region":"cn-north"}`},

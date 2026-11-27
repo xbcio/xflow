@@ -59,7 +59,7 @@ func (n *ExternalNode) Descriptor() types.Descriptor {
 		Kind:        types.NodeKindSupply,
 		DisplayName: "External Supply",
 		Description: "声明由外部系统写入的供应值，工作流运行前必须就绪。",
-		Category:    "unknown",
+		Category:    "supply",
 		Examples: []types.DescriptorExample{{
 			Name:   "外部供应",
 			Params: map[string]any{"resource": "approval-keys"},

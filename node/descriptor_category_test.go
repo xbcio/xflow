@@ -42,13 +42,13 @@ var categoryByTypePrefix = []struct {
 	{"xflow.database", "action"},
 	{"xflow.notification", "action"},
 	{"xflow.browser", "action"},
-	{"xflow.supply", "unknown"},
+	{"xflow.supply", "supply"},
 }
 
 // nodeCategories is the closed enum from spec §5, restated on the server side.
 var nodeCategories = map[string]bool{
 	"trigger": true, "control": true, "action": true, "code": true,
-	"transform": true, "human": true, "unknown": true,
+	"transform": true, "human": true, "supply": true, "unknown": true,
 }
 
 func TestBuiltinDescriptorsDeclareCategoryAndCardSummary(t *testing.T) {

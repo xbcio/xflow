@@ -66,7 +66,7 @@ type builtinSpecTable struct {
 }
 
 // builtinDescribers lists one value of every builtin node type: the same
-// values each package's init() registers, plus the two supply declarations,
+// values each package's init() registers, plus the three supply declarations,
 // which have no registered handler. node/builtin_specs_test.go fails if a
 // registered "xflow." builtin is missing here.
 func builtinDescribers() []types.DescriptorProvider {
@@ -103,6 +103,18 @@ func builtinDescribers() []types.DescriptorProvider {
 		supplypkg.External(""),
 		supplypkg.Static(nil),
 		supplypkg.Pull(""),
+	}
+}
+
+// BuiltinSupplyDescriptors returns the three supply node declarations. They
+// have no registered handler -- a supply node is a declaration, never a task --
+// so they do not appear in registry.Descriptors. A node catalog merges them in
+// explicitly to describe every builtin type the DSL accepts.
+func BuiltinSupplyDescriptors() []types.Descriptor {
+	return []types.Descriptor{
+		supplypkg.External("").Descriptor(),
+		supplypkg.Static(nil).Descriptor(),
+		supplypkg.Pull("").Descriptor(),
 	}
 }
 
