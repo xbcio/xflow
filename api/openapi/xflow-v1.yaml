@@ -3687,11 +3687,15 @@ paths:
       tags: [NodeTypes]
       parameters:
         - $ref: "#/components/parameters/NodeTypesNamespace"
+        - $ref: "#/components/parameters/NodeTypesFormat"
+        - $ref: "#/components/parameters/NodeTypesAgentSafe"
         - $ref: "#/components/parameters/IfNoneMatch"
         - $ref: "#/components/parameters/XRequestId"
       responses:
         "200":
-          description: Every registered node type.
+          description: |
+            Every registered node type, as NodeFormSchema v1 (default) or, with
+            `format=jsonschema`, the clean LLM Structured Outputs subset.
           headers:
             ETag:
               $ref: "#/components/headers/NodeTypesETag"
@@ -3705,7 +3709,9 @@ paths:
                   - type: object
                     properties:
                       data:
-                        $ref: "#/components/schemas/NodeTypesResponse"
+                        oneOf:
+                          - $ref: "#/components/schemas/NodeTypesResponse"
+                          - $ref: "#/components/schemas/NodeTypesJSONSchemaResponse"
         "304":
           description: If-None-Match matched the current ETag; no body.
           headers:
@@ -3742,11 +3748,15 @@ paths:
             type: integer
             minimum: 0
         - $ref: "#/components/parameters/NodeTypesNamespace"
+        - $ref: "#/components/parameters/NodeTypesFormat"
+        - $ref: "#/components/parameters/NodeTypesAgentSafe"
         - $ref: "#/components/parameters/IfNoneMatch"
         - $ref: "#/components/parameters/XRequestId"
       responses:
         "200":
-          description: The node type's form schema.
+          description: |
+            The node type's form schema (default), or its clean JSON Schema
+            with `format=jsonschema`.
           headers:
             ETag:
               $ref: "#/components/headers/NodeTypesETag"
@@ -3760,7 +3770,102 @@ paths:
                   - type: object
                     properties:
                       data:
-                        $ref: "#/components/schemas/NodeFormSchema"
+                        oneOf:
+                          - $ref: "#/components/schemas/NodeFormSchema"
+                          - $ref: "#/components/schemas/NodeParameterJSONSchema"
+        "304":
+          description: If-None-Match matched the current ETag; no body.
+          headers:
+            ETag:
+              $ref: "#/components/headers/NodeTypesETag"
+        default:
+          $ref: "#/components/responses/DefaultError"
+
+  /v1/schemas/workflow.json:
+    get:
+      operationId: getWorkflowSchema
+      summary: Read the WorkflowDef JSON Schema
+      description: |
+        Returns a concise, LLM-friendly JSON Schema for `types.WorkflowDef` in
+        the clean Structured Outputs subset (`type`, `properties`, `required`,
+        `enum`, `items`, `additionalProperties`, `description`). Conditional or
+        dual-encoded details are stated in `description`: a duration accepts a
+        Go duration string or an integer nanosecond count but is emitted as
+        integer nanoseconds, and `settings.concurrency` accepts a bare int as
+        shorthand for `{limit: N, mode: queue}`.
+
+        Supply declarations are ordinary nodes with type `xflow.supply.*`, and
+        credentials are named references — secret values never appear in a
+        definition. `POST /v1/workflows/validate` is the authoritative check.
+
+        Read-only, requires `workflow.read`. A strong `ETag` is computed over
+        the payload and a matching `If-None-Match` answers 304.
+      tags: [NodeTypes]
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: The WorkflowDef JSON Schema.
+          headers:
+            ETag:
+              $ref: "#/components/headers/NodeTypesETag"
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/NodeParameterJSONSchema"
+        "304":
+          description: If-None-Match matched the current ETag; no body.
+          headers:
+            ETag:
+              $ref: "#/components/headers/NodeTypesETag"
+        default:
+          $ref: "#/components/responses/DefaultError"
+
+  /v1/expressions/reference:
+    get:
+      operationId: getExpressionReference
+      summary: Read the expression-language reference
+      description: |
+        Returns the structured reference an authoring agent needs: the syntax
+        (`${{ ... }}` for a pure expression, `{{ ... }}` inside a templated
+        string), the context roots available in every node (`$input`, `$inputs`,
+        `$nodes`, `$vars`, `$config`, `$params`, `$runtime`, `$supplies`,
+        `$execution`, `$workflow`), the loop-only roots (`$item`, `$index`,
+        `$items` in an `xflow.map` expression, `$child` in a sub-workflow output
+        map), and the callable function names generated from the expression
+        registry.
+
+        Read-only, requires `workflow.read`. A strong `ETag` is computed over
+        the payload and a matching `If-None-Match` answers 304.
+      tags: [NodeTypes]
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: The expression reference.
+          headers:
+            ETag:
+              $ref: "#/components/headers/NodeTypesETag"
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ExpressionReference"
         "304":
           description: If-None-Match matched the current ETag; no body.
           headers:
@@ -4918,6 +5023,29 @@ components:
         (`namespace_invalid`).
       schema:
         type: string
+    NodeTypesFormat:
+      name: format
+      in: query
+      required: false
+      description: |
+        Projection to return. Absent or `form` is NodeFormSchema v1;
+        `jsonschema` is the clean LLM Structured Outputs subset. A value other
+        than these fails with 400 (`node_types_format_invalid`).
+      schema:
+        type: string
+        enum: [form, jsonschema]
+    NodeTypesAgentSafe:
+      name: agent_safe
+      in: query
+      required: false
+      description: |
+        Filter node types through the AgentSafe node-type allowlist.
+        `true` forces the preset (even when it is not process-enabled),
+        `false` disables the filter for this request, and absent follows the
+        process-wide preset. A denied type is omitted from the list and answers
+        404 on the by-type read, exactly as the compiler would reject it.
+      schema:
+        type: boolean
     IfNoneMatch:
       name: If-None-Match
       in: header
@@ -8436,12 +8564,11 @@ components:
           description: Descriptor display name.
         category:
           type: string
-          enum: [trigger, control, action, code, transform, human, unknown]
+          enum: [trigger, control, action, code, transform, human, supply, unknown]
           description: |
             Editor node category (spec §5). The editor draws the node's icon and
             palette colour from it. Absent means the editor maps the type by
-            prefix instead; `unknown` is the explicit catch-all, declared for
-            builtin kinds the table does not name (the supply nodes).
+            prefix instead; `unknown` remains the explicit catch-all.
         card_summary:
           type: array
           description: |
@@ -8513,6 +8640,107 @@ components:
           description: |
             The descriptor's top-level parameter map is open: unknown top-level
             names are accepted. Absent means closed.
+        output_schema:
+          type: object
+          additionalProperties: true
+          description: |
+            JSON Schema of the object this node's main output port produces.
+            The compiler checks static $nodes['name'].field references against
+            it when the node definition declares no output_schema of its own.
+            Absent means the node's output shape is not described.
+        deprecated:
+          type: string
+          description: |
+            Non-empty marks the whole node type deprecated and explains the
+            replacement. Existing definitions still compile.
+
+    NodeTypesJSONSchemaResponse:
+      type: object
+      description: |
+        GET /v1/node-types?format=jsonschema payload: the same types, each with
+        a schema in the clean LLM Structured Outputs subset.
+      additionalProperties: false
+      required: [param_validation_mode, node_types]
+      properties:
+        param_validation_mode:
+          type: string
+          enum: ["off", warn, enforce]
+        node_types:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeTypeJSONSchema"
+
+    NodeTypeJSONSchema:
+      type: object
+      description: One node type's parameter schema, LLM-friendly.
+      additionalProperties: false
+      required: [node_type, node_version, schema]
+      properties:
+        node_type:
+          type: string
+        node_version:
+          type: integer
+          minimum: 1
+        schema:
+          $ref: "#/components/schemas/NodeParameterJSONSchema"
+
+    NodeParameterJSONSchema:
+      type: object
+      description: |
+        A JSON Schema in the clean Structured Outputs subset: `type`,
+        `properties`, `required`, `enum`, `items`, `additionalProperties`, and
+        `description` only. Conditional editor rules are rendered into
+        `description`; authoritative enforcement is `POST /v1/workflows/validate`.
+      additionalProperties: true
+
+    ExpressionReference:
+      type: object
+      description: The expression-language reference.
+      additionalProperties: false
+      required: [title, description, syntax, context_roots, loop_roots, functions]
+      properties:
+        title:
+          type: string
+        description:
+          type: string
+        syntax:
+          type: object
+          additionalProperties: false
+          required: [notes]
+          properties:
+            expression:
+              type: string
+            template:
+              type: string
+            notes:
+              type: array
+              items:
+                type: string
+        context_roots:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExpressionRoot"
+        loop_roots:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExpressionRoot"
+        functions:
+          type: array
+          description: Sorted callable names (expr-lang builtins plus xflow's).
+          items:
+            type: string
+
+    ExpressionRoot:
+      type: object
+      additionalProperties: false
+      required: [name, scope, description]
+      properties:
+        name:
+          type: string
+        scope:
+          type: string
+        description:
+          type: string
 
     NodeFormExample:
       type: object

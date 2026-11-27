@@ -212,6 +212,26 @@ func TestSchemasMatchHandlerTypes(t *testing.T) {
 			value:  apiserver.ExampleNodeFormSchema(),
 		},
 		{
+			name:   "node types JSON Schema response",
+			schema: "NodeTypesJSONSchemaResponse",
+			value:  apiserver.ExampleNodeTypesJSONSchemaResponse(),
+		},
+		{
+			name:   "node parameter JSON Schema",
+			schema: "NodeParameterJSONSchema",
+			value:  apiserver.ExampleNodeParameterJSONSchema(),
+		},
+		{
+			name:   "workflow schema",
+			schema: "NodeParameterJSONSchema",
+			value:  apiserver.ExampleWorkflowSchema(),
+		},
+		{
+			name:   "expression reference",
+			schema: "ExpressionReference",
+			value:  apiserver.ExampleExpressionReference(),
+		},
+		{
 			name:   "signal request",
 			schema: "SignalRequest",
 			value:  apiserver.ExampleSignalRequest("approve", map[string]any{"ok": true}),
