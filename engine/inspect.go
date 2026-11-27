@@ -62,8 +62,17 @@ type ExecutionDetail struct {
 	// link and is what tells the two apart: a rerun carries RerunFrom, a
 	// sub-workflow child carries ParentNode. It is the child-side half of the
 	// drill-down whose parent-side half is NodeDetail.ChildExecutionID.
-	ParentNode string       `json:"parent_node,omitempty"`
-	Nodes      []NodeDetail `json:"nodes,omitempty"`
+	ParentNode string `json:"parent_node,omitempty"`
+	// Output is the deterministic final output projection: populated only when
+	// the execution finished successfully, from the completed xflow.end nodes
+	// (or, for a graph with none, a single completed leaf node). A private or
+	// expired output fails closed and is never replaced by another node.
+	Output any `json:"output,omitempty"`
+	// TerminalNode names the node Output came from. It is set only when the
+	// projection resolves to exactly one node; an aggregate of several terminal
+	// xflow.end branches has no single terminal and leaves it empty.
+	TerminalNode string       `json:"terminal_node,omitempty"`
+	Nodes        []NodeDetail `json:"nodes,omitempty"`
 }
 
 // NodeDetail is an audit snapshot for a workflow node.
@@ -197,7 +206,180 @@ func (e *Engine) Inspect(ctx context.Context, id types.ExecutionID, nodeNames ..
 		}
 		detail.Nodes = append(detail.Nodes, node)
 	}
+	if err := e.projectFinalOutput(ctx, id, g, &detail); err != nil {
+		return ExecutionDetail{}, err
+	}
 	return detail, nil
+}
+
+// endNodeType is the builtin terminal node whose outputs define the workflow's
+// final result. A literal rather than an import of node/ keeps engine free of
+// the handler package (see the layering rules in AGENTS.md).
+const endNodeType = "xflow.end"
+
+// projectFinalOutput fills ExecutionDetail.Output / TerminalNode from the
+// execution's completed terminal nodes.
+//
+// The projection is deliberately fail-closed and deterministic:
+//
+//   - Only a successful execution gets an output. Failed, canceled, timed-out,
+//     running and suspended executions leave both fields empty.
+//   - Exactly one completed xflow.end node supplies the output. A private or
+//     missing/expired output yields nil rather than falling back to another
+//     node, because the author explicitly withheld it.
+//   - Several completed xflow.end nodes (concurrent unmerged branches)
+//     aggregate into {nodeName: output}, skipping private/expired ones.
+//   - With no completed xflow.end, a single completed leaf node (no outgoing
+//     static edges) supplies the output, under the same private fail-closed
+//     rule. A graph with zero or several completed leaves leaves both empty.
+//
+// Node outputs already projected into detail.Nodes are reused so a full
+// Inspect pays no extra reads; only nodes outside the requested selection are
+// read here.
+func (e *Engine) projectFinalOutput(
+	ctx context.Context,
+	id types.ExecutionID,
+	g *graph.Graph,
+	detail *ExecutionDetail,
+) error {
+	if g == nil || detail.Status != types.ExecutionStatusSuccess {
+		return nil
+	}
+
+	known := make(map[string]NodeDetail, len(detail.Nodes))
+	for _, node := range detail.Nodes {
+		known[node.Name] = node
+	}
+
+	var completedEnds []string
+	for i := 0; i < g.NodeCount(); i++ {
+		if g.NodeAt(i).Type != endNodeType {
+			continue
+		}
+		name := g.NodeName(i)
+		status, err := e.inspectNodeStatus(ctx, id, name, known)
+		if err != nil {
+			return err
+		}
+		if status == types.NodeStatusSuccess {
+			completedEnds = append(completedEnds, name)
+		}
+	}
+
+	switch len(completedEnds) {
+	case 1:
+		output, ok, err := e.inspectPublicOutput(ctx, id, g, known, completedEnds[0])
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
+		detail.Output = output
+		detail.TerminalNode = completedEnds[0]
+		return nil
+	case 0:
+		// Fall through to the leaf-node rule below.
+	default:
+		aggregate := make(map[string]any, len(completedEnds))
+		for _, name := range completedEnds {
+			output, ok, err := e.inspectPublicOutput(ctx, id, g, known, name)
+			if err != nil {
+				return err
+			}
+			if ok {
+				aggregate[name] = output
+			}
+		}
+		if len(aggregate) > 0 {
+			detail.Output = aggregate
+		}
+		return nil
+	}
+
+	var completedLeaves []string
+	for i := 0; i < g.NodeCount(); i++ {
+		if g.NodeOutEdgeCount(i) != 0 {
+			continue
+		}
+		name := g.NodeName(i)
+		status, err := e.inspectNodeStatus(ctx, id, name, known)
+		if err != nil {
+			return err
+		}
+		if status == types.NodeStatusSuccess {
+			completedLeaves = append(completedLeaves, name)
+		}
+	}
+	if len(completedLeaves) != 1 {
+		return nil
+	}
+	output, ok, err := e.inspectPublicOutput(ctx, id, g, known, completedLeaves[0])
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	detail.Output = output
+	detail.TerminalNode = completedLeaves[0]
+	return nil
+}
+
+// inspectNodeStatus resolves one node's status, preferring the row Inspect
+// already projected and reading the store only for a node outside the caller's
+// selection.
+func (e *Engine) inspectNodeStatus(
+	ctx context.Context,
+	id types.ExecutionID,
+	name string,
+	known map[string]NodeDetail,
+) (types.NodeStatus, error) {
+	if node, ok := known[name]; ok {
+		return node.Status, nil
+	}
+	snap, err := e.state.GetNode(ctx, id, name)
+	if err != nil {
+		return "", fmt.Errorf("inspect node %q/%q: %w", id, name, err)
+	}
+	if snap == nil {
+		return types.NodeStatusPending, nil
+	}
+	return snap.Status, nil
+}
+
+// inspectPublicOutput returns name's public output. ok is false for a graph
+// node marked private, a node with no stored output (never ran, or a transient
+// record past its TTL), and any node the graph does not know — every one of
+// those fails closed rather than reaching for a different node's value.
+func (e *Engine) inspectPublicOutput(
+	ctx context.Context,
+	id types.ExecutionID,
+	g *graph.Graph,
+	known map[string]NodeDetail,
+	name string,
+) (any, bool, error) {
+	idx, ok := g.NodeIndex(name)
+	if !ok || idx < 0 || idx >= g.NodeCount() {
+		return nil, false, nil
+	}
+	if policy := g.NodeAt(idx).Output; policy != nil && policy.Private {
+		return nil, false, nil
+	}
+	if node, ok := known[name]; ok {
+		if node.Output == nil {
+			return nil, false, nil
+		}
+		return StripNodeState(node.Output), true, nil
+	}
+	output, err := e.state.GetOutput(ctx, id, name)
+	if err != nil {
+		return nil, false, fmt.Errorf("inspect output %q/%q: %w", id, name, err)
+	}
+	if output == nil {
+		return nil, false, nil
+	}
+	return StripNodeState(output), true, nil
 }
 
 // markExpiredTransientGroupNode rewrites "we know nothing about this node" into

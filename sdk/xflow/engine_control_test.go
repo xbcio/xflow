@@ -12,6 +12,32 @@ import (
 	"github.com/xbcio/xflow/types"
 )
 
+func TestResultFromDetailCarriesFinalOutput(t *testing.T) {
+	detail := enginecore.ExecutionDetail{
+		ExecutionID:  "exec-final",
+		Status:       types.ExecutionStatusSuccess,
+		Output:       map[string]any{"order_id": "o-1"},
+		TerminalNode: "finish",
+		Nodes: []enginecore.NodeDetail{
+			{Name: "finish", Status: types.NodeStatusSuccess, Output: map[string]any{"order_id": "o-1"}},
+		},
+	}
+	result := resultFromDetail(detail)
+	if result.FinalOutput == nil {
+		t.Fatal("FinalOutput = nil, want the projected terminal output")
+	}
+	if got := result.FinalOutput.(map[string]any)["order_id"]; got != "o-1" {
+		t.Fatalf("FinalOutput = %#v, want order_id o-1", result.FinalOutput)
+	}
+	if result.TerminalNode != "finish" {
+		t.Fatalf("TerminalNode = %q, want finish", result.TerminalNode)
+	}
+	// The historical per-node Output map must keep its shape for Go callers.
+	if got := result.Output["finish"].(map[string]any)["order_id"]; got != "o-1" {
+		t.Fatalf("legacy Output = %#v, want the node-keyed map", result.Output)
+	}
+}
+
 func TestEngineControlAPIInspectAndCancel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

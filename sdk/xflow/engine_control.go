@@ -78,10 +78,12 @@ func resultFromDetail(detail engine.ExecutionDetail) types.Result {
 		out = nil
 	}
 	return types.Result{
-		ExecutionID: detail.ExecutionID,
-		Status:      detail.Status,
-		Output:      out,
-		Error:       detail.Error,
+		ExecutionID:  detail.ExecutionID,
+		Status:       detail.Status,
+		Output:       out,
+		FinalOutput:  detail.Output,
+		TerminalNode: detail.TerminalNode,
+		Error:        detail.Error,
 	}
 }
 

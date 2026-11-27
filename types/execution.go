@@ -137,6 +137,16 @@ func IsTerminalNodeStatus(s NodeStatus) bool {
 type Result struct {
 	ExecutionID ExecutionID     `json:"execution_id,omitempty"`
 	Status      ExecutionStatus `json:"status,omitempty"`
-	Output      map[string]any  `json:"output,omitempty"`
-	Error       string          `json:"error,omitempty"`
+	// Output keeps the historical per-node projection (node name → output) so
+	// every existing Go caller sees the same shape.
+	Output map[string]any `json:"output,omitempty"`
+	// FinalOutput is the deterministic final output projection from
+	// engine.ExecutionDetail.Output: the completed xflow.end node, an aggregate
+	// of several of them, or a single completed leaf. Nil when the execution is
+	// not successful or the terminal output is private/expired.
+	FinalOutput any `json:"final_output,omitempty"`
+	// TerminalNode names the node FinalOutput came from when it resolves to one
+	// node; empty for an aggregate or an omitted projection.
+	TerminalNode string `json:"terminal_node,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
