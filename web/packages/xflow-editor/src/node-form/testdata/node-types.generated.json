@@ -295,7 +295,109 @@
           "group": "harvest",
           "expression": {
             "mode": "template"
-          }
+          },
+          "fields": [
+            {
+              "name": "navigate",
+              "path": "/parameters/plan/navigate",
+              "label": "navigate",
+              "type": "object",
+              "expression": {
+                "mode": "template"
+              },
+              "fields": [
+                {
+                  "name": "wait_selector",
+                  "path": "/parameters/plan/navigate/wait_selector",
+                  "label": "wait_selector",
+                  "type": "string",
+                  "expression": {
+                    "mode": "template"
+                  }
+                },
+                {
+                  "name": "settle_ms",
+                  "path": "/parameters/plan/navigate/settle_ms",
+                  "label": "settle_ms",
+                  "type": "number",
+                  "expression": {
+                    "mode": "template"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "fallback",
+              "path": "/parameters/plan/fallback",
+              "label": "fallback",
+              "type": "object",
+              "expression": {
+                "mode": "template"
+              },
+              "fields": [
+                {
+                  "name": "navigate_to_root",
+                  "path": "/parameters/plan/fallback/navigate_to_root",
+                  "label": "navigate_to_root",
+                  "type": "boolean",
+                  "expression": {
+                    "mode": "template"
+                  }
+                },
+                {
+                  "name": "reload",
+                  "path": "/parameters/plan/fallback/reload",
+                  "label": "reload",
+                  "type": "boolean",
+                  "expression": {
+                    "mode": "template"
+                  }
+                },
+                {
+                  "name": "settle_ms",
+                  "path": "/parameters/plan/fallback/settle_ms",
+                  "label": "settle_ms",
+                  "type": "number",
+                  "expression": {
+                    "mode": "template"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "retries",
+              "path": "/parameters/plan/retries",
+              "label": "retries",
+              "type": "number",
+              "expression": {
+                "mode": "template"
+              }
+            },
+            {
+              "name": "retry_backoff_ms",
+              "path": "/parameters/plan/retry_backoff_ms",
+              "label": "retry_backoff_ms",
+              "type": "number",
+              "expression": {
+                "mode": "template"
+              }
+            },
+            {
+              "name": "retry_on",
+              "path": "/parameters/plan/retry_on",
+              "label": "retry_on",
+              "type": "array",
+              "expression": {
+                "mode": "template"
+              },
+              "item": {
+                "type": "string",
+                "expression": {
+                  "mode": "template"
+                }
+              }
+            }
+          ]
         },
         {
           "name": "harvest",
@@ -305,7 +407,113 @@
           "group": "harvest",
           "expression": {
             "mode": "template"
-          }
+          },
+          "fields": [
+            {
+              "name": "cookie_urls",
+              "path": "/parameters/harvest/cookie_urls",
+              "label": "cookie_urls",
+              "type": "array",
+              "expression": {
+                "mode": "template"
+              },
+              "item": {
+                "type": "string",
+                "expression": {
+                  "mode": "template"
+                }
+              }
+            },
+            {
+              "name": "cookie_name_exclude_prefixes",
+              "path": "/parameters/harvest/cookie_name_exclude_prefixes",
+              "label": "cookie_name_exclude_prefixes",
+              "type": "array",
+              "expression": {
+                "mode": "template"
+              },
+              "item": {
+                "type": "string",
+                "expression": {
+                  "mode": "template"
+                }
+              }
+            },
+            {
+              "name": "header_exclude",
+              "path": "/parameters/harvest/header_exclude",
+              "label": "header_exclude",
+              "type": "array",
+              "expression": {
+                "mode": "template"
+              },
+              "item": {
+                "type": "string",
+                "expression": {
+                  "mode": "template"
+                }
+              }
+            },
+            {
+              "name": "request_scope",
+              "path": "/parameters/harvest/request_scope",
+              "label": "request_scope",
+              "type": "object",
+              "expression": {
+                "mode": "template"
+              },
+              "fields": [
+                {
+                  "name": "host",
+                  "path": "/parameters/harvest/request_scope/host",
+                  "label": "host",
+                  "type": "string",
+                  "expression": {
+                    "mode": "template"
+                  }
+                },
+                {
+                  "name": "skip_suffixes",
+                  "path": "/parameters/harvest/request_scope/skip_suffixes",
+                  "label": "skip_suffixes",
+                  "type": "array",
+                  "expression": {
+                    "mode": "template"
+                  },
+                  "item": {
+                    "type": "string",
+                    "expression": {
+                      "mode": "template"
+                    }
+                  }
+                },
+                {
+                  "name": "api_path_patterns",
+                  "path": "/parameters/harvest/request_scope/api_path_patterns",
+                  "label": "api_path_patterns",
+                  "type": "array",
+                  "expression": {
+                    "mode": "template"
+                  },
+                  "item": {
+                    "type": "string",
+                    "expression": {
+                      "mode": "template"
+                    }
+                  }
+                },
+                {
+                  "name": "whole_host_match",
+                  "path": "/parameters/harvest/request_scope/whole_host_match",
+                  "label": "whole_host_match",
+                  "type": "boolean",
+                  "expression": {
+                    "mode": "template"
+                  }
+                }
+              ]
+            }
+          ]
         },
         {
           "name": "ttl",
@@ -315,7 +523,36 @@
           "group": "harvest",
           "expression": {
             "mode": "template"
-          }
+          },
+          "fields": [
+            {
+              "name": "early_expire_ratio",
+              "path": "/parameters/ttl/early_expire_ratio",
+              "label": "early_expire_ratio",
+              "type": "number",
+              "expression": {
+                "mode": "template"
+              }
+            },
+            {
+              "name": "early_expire_min_ms",
+              "path": "/parameters/ttl/early_expire_min_ms",
+              "label": "early_expire_min_ms",
+              "type": "number",
+              "expression": {
+                "mode": "template"
+              }
+            },
+            {
+              "name": "credential_ttl_cap_ms",
+              "path": "/parameters/ttl/credential_ttl_cap_ms",
+              "label": "credential_ttl_cap_ms",
+              "type": "number",
+              "expression": {
+                "mode": "template"
+              }
+            }
+          ]
         },
         {
           "name": "target_host",
@@ -834,7 +1071,30 @@
           "group": "advanced",
           "expression": {
             "mode": "template"
-          }
+          },
+          "fields": [
+            {
+              "name": "timeout",
+              "path": "/parameters/options/timeout",
+              "label": "Timeout",
+              "type": "string",
+              "widget": "duration",
+              "help": "Dial/call timeout as a Go duration string",
+              "expression": {
+                "mode": "template"
+              }
+            },
+            {
+              "name": "tls",
+              "path": "/parameters/options/tls",
+              "label": "TLS",
+              "type": "boolean",
+              "help": "Use TLS transport credentials",
+              "expression": {
+                "mode": "template"
+              }
+            }
+          ]
         }
       ]
     },
@@ -964,7 +1224,7 @@
           "name": "body",
           "path": "/parameters/body",
           "label": "Body",
-          "type": "object",
+          "type": "any",
           "help": "Request body, marshalled to JSON. Ignored when mode=raw",
           "group": "request",
           "expression": {
@@ -1051,7 +1311,50 @@
           "group": "advanced",
           "expression": {
             "mode": "template"
-          }
+          },
+          "fields": [
+            {
+              "name": "timeout",
+              "path": "/parameters/options/timeout",
+              "label": "Timeout",
+              "type": "string",
+              "widget": "duration",
+              "help": "Per-request timeout as a Go duration string",
+              "expression": {
+                "mode": "template"
+              }
+            },
+            {
+              "name": "max_response_bytes",
+              "path": "/parameters/options/max_response_bytes",
+              "label": "Max Response Bytes",
+              "type": "number",
+              "help": "Cap on the buffered response body, in bytes",
+              "expression": {
+                "mode": "template"
+              }
+            },
+            {
+              "name": "disable_redirect",
+              "path": "/parameters/options/disable_redirect",
+              "label": "Disable Redirect",
+              "type": "boolean",
+              "help": "Return the first 3xx response instead of following it",
+              "expression": {
+                "mode": "template"
+              }
+            },
+            {
+              "name": "insecure_skip_verify",
+              "path": "/parameters/options/insecure_skip_verify",
+              "label": "Insecure Skip Verify",
+              "type": "boolean",
+              "help": "Disable TLS certificate verification (never with authentication or under AgentSafe)",
+              "expression": {
+                "mode": "template"
+              }
+            }
+          ]
         }
       ]
     },
@@ -1660,8 +1963,21 @@
               "mode": "template"
             }
           }
+        },
+        {
+          "name": "timeout",
+          "path": "/parameters/timeout",
+          "label": "Timeout",
+          "type": "any",
+          "widget": "duration",
+          "help": "Per-execution timeout as a Go duration string (\"30s\") or a number of seconds; clamped by the active script policy",
+          "group": "environment",
+          "expression": {
+            "mode": "template"
+          }
         }
-      ]
+      ],
+      "additional_properties": true
     },
     {
       "spec": "node-form/v1",

@@ -62,6 +62,8 @@ function matchesType(value: unknown, type: FieldType): boolean {
       return Array.isArray(value);
     case "object":
       return isPlainObject(value);
+    case "any":
+      return true;
   }
 }
 

@@ -248,7 +248,7 @@ function staticValue(cond: Cond): boolean | undefined {
 
 function normalizeType(type: string, warn: (message: string) => void): FieldType {
   if (type === "bool") return "boolean";
-  if (type === "string" || type === "number" || type === "boolean" || type === "array" || type === "object") return type;
+  if (type === "string" || type === "number" || type === "boolean" || type === "array" || type === "object" || type === "any") return type;
   warn(`unknown field type ${JSON.stringify(type)}; treated as string`);
   return "string";
 }
@@ -737,7 +737,7 @@ class Compiler {
   }
 
   private fallback(type: FieldType, value: Expr): ElementDef {
-    const fallbackType = type === "object" || type === "array" ? "JsonEditor" : "Input";
+    const fallbackType = type === "object" || type === "array" || type === "any" ? "JsonEditor" : "Input";
     if (!this.has(fallbackType)) this.warn(`fallback component ${fallbackType} is not registered`);
     return { type: fallbackType, props: { value } };
   }
@@ -874,6 +874,8 @@ function inferWidget(field: NodeFormField, type: FieldType): string {
     }
     case "object":
       return (field.fields?.length ?? 0) > 0 ? "object-group" : "json";
+    case "any":
+      return "json";
   }
 }
 

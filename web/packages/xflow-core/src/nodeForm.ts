@@ -27,7 +27,7 @@ export type NodeFormSpecVersion = "node-form/v1";
 export type NodeFormKind = "action" | "trigger" | "supply";
 
 /** Field value types (Doc C §2.2). */
-export type FieldType = "string" | "number" | "boolean" | "array" | "object";
+export type FieldType = "string" | "number" | "boolean" | "array" | "object" | "any";
 
 /**
  * Result of the backend `graph.ExpressionMode(kind, type, path)` (Doc A §2.3,
@@ -150,6 +150,11 @@ export interface NodeFormField {
   item?: NodeFormItem | null;
   /** Known sub-fields, only for type=object. Absent/empty means a free map. */
   fields?: NodeFormField[] | null;
+  /**
+   * This object field is open: keys outside `fields` are accepted. Absent means
+   * closed when `fields` is non-empty.
+   */
+  additional_properties?: boolean;
 }
 
 /** An array element schema: a Field without its own identity. */
@@ -219,6 +224,11 @@ export interface NodeFormSchema {
   source?: NodeFormSource;
   /** Sorted pool names reporting a runner schema; absent when no pool reports it. */
   runner_pools?: string[];
+  /**
+   * The descriptor's top-level parameter map is open: unknown names are
+   * accepted. Absent means closed.
+   */
+  additional_properties?: boolean;
 }
 
 /** NodeFormSchema.source: where a schema came from; absent = server registry. */
