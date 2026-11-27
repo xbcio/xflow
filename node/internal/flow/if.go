@@ -43,6 +43,14 @@ func (n *IfNode) Descriptor() types.Descriptor {
 		},
 		Inputs:  []types.PortSpec{{Name: "main", DisplayName: "Main"}},
 		Outputs: []types.PortSpec{{Name: "true", DisplayName: "True"}, {Name: "false", DisplayName: "False"}},
+		Docs: "Evaluates a boolean expression and routes on `true` or `false`. The node " +
+			"does not transform data: each port passes the upstream data through unchanged, " +
+			"so its output shape is the upstream shape.",
+		OutputSchema: map[string]any{
+			"type":                 "object",
+			"additionalProperties": true,
+			"description":          "The upstream data, passed through unchanged.",
+		},
 	}
 }
 

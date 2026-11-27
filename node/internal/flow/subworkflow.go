@@ -91,6 +91,16 @@ func (n *SubWorkflowNode) Descriptor() types.Descriptor {
 		},
 		Inputs:  []types.PortSpec{{Name: "main", DisplayName: "Main"}},
 		Outputs: []types.PortSpec{{Name: "main", DisplayName: "Main"}, {Name: "error", DisplayName: "Error"}},
+		Docs: "Runs another workflow in the same namespace and publishes its conclusion. " +
+			"Without an `output` map the node output is the child execution's public node " +
+			"outputs keyed by node name; with one, each expression is evaluated over " +
+			"`$child` to produce the output object. `input` maps expressions to the child's " +
+			"submission params.",
+		OutputSchema: map[string]any{
+			"type":                 "object",
+			"additionalProperties": true,
+			"description":          "The child execution's public outputs keyed by node name, or the evaluated output map.",
+		},
 	}
 }
 

@@ -253,6 +253,20 @@ func (n *Node) Descriptor() types.Descriptor {
 			{Key: "advanced", DisplayName: "Advanced", Collapsed: true},
 		},
 		Outputs: []types.PortSpec{{Name: "main", DisplayName: "Main"}},
+		Docs: "Consumes a Redis stream (consumer group) or pub/sub channel. Each delivery " +
+			"seeds the workflow with `mode` (\"stream\" or \"pubsub\"), `stream`, `channel`, " +
+			"`values` (the entry fields as a map), and `payload` (the entry payload as a " +
+			"string).",
+		OutputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"mode":    map[string]any{"type": "string", "enum": []any{"stream", "pubsub"}},
+				"stream":  map[string]any{"type": "string"},
+				"channel": map[string]any{"type": "string"},
+				"values":  map[string]any{"type": "object", "additionalProperties": true},
+				"payload": map[string]any{"type": "string"},
+			},
+		},
 	}
 }
 

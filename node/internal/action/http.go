@@ -211,6 +211,27 @@ func (n *HTTPNode) Descriptor() types.Descriptor {
 		},
 		Inputs:  []types.PortSpec{{Name: "main", DisplayName: "Main"}},
 		Outputs: []types.PortSpec{{Name: "main", DisplayName: "Main"}, {Name: "error", DisplayName: "Error"}},
+		Docs: "Performs an HTTP request and returns the response on `main`: " +
+			"`status` (integer), `status_text` (string), `headers` (object), and `body` " +
+			"(parsed JSON when the response is JSON, otherwise a string). With `mode: raw` " +
+			"the body is opaque bytes: `body_b64`, `body_truncated`, `started_at`, " +
+			"`finished_at`, `duration_ms`, and `error` (a transport failure with `status` 0). " +
+			"In JSON mode a 4xx response is a node error carrying the same keys as details.",
+		OutputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"status":         map[string]any{"type": "integer", "description": "HTTP status code; 0 in raw mode when no response arrived."},
+				"status_text":    map[string]any{"type": "string"},
+				"headers":        map[string]any{"type": "object", "additionalProperties": true},
+				"body":           map[string]any{"description": "Parsed JSON body, or the body as a string when it is not JSON (JSON mode)."},
+				"body_b64":       map[string]any{"type": "string", "description": "Base64 response body (raw mode)."},
+				"body_truncated": map[string]any{"type": "boolean", "description": "Raw mode: the body exceeded max_response_bytes."},
+				"started_at":     map[string]any{"type": "integer", "description": "Raw mode: Unix milliseconds."},
+				"finished_at":    map[string]any{"type": "integer", "description": "Raw mode: Unix milliseconds."},
+				"duration_ms":    map[string]any{"type": "integer"},
+				"error":          map[string]any{"type": "string", "description": "Raw mode transport failure message."},
+			},
+		},
 	}
 }
 

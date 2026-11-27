@@ -125,6 +125,17 @@ func (n *Node) Descriptor() types.Descriptor {
 				}},
 		},
 		Outputs: []types.PortSpec{{Name: "main", DisplayName: "Main"}},
+		Docs: "Fires on a cron schedule. Each firing seeds the workflow with " +
+			"`scheduled_time` (RFC3339Nano, the instant the schedule named) and `catchup` " +
+			"(boolean, true when the firing covers an instant that passed while no trigger " +
+			"was hosting the schedule).",
+		OutputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"scheduled_time": map[string]any{"type": "string", "description": "RFC3339Nano scheduled instant."},
+				"catchup":        map[string]any{"type": "boolean", "description": "True when this firing fills a missed instant."},
+			},
+		},
 	}
 }
 

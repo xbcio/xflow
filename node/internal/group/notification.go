@@ -51,6 +51,7 @@ func (n *NotificationNode) Descriptor() types.Descriptor {
 		DisplayName: "Notification",
 		Description: "发送通知的占位节点；当前执行返回未实现，请改用 HTTP 节点。",
 		Category:    "action",
+		Deprecated:  "unimplemented; use xflow.http instead",
 		Examples: []types.DescriptorExample{{
 			Name: "发送邮件通知",
 			Params: map[string]any{

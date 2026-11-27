@@ -202,6 +202,26 @@ func (n *ApprovalNode) Descriptor() types.Descriptor {
 		},
 		Inputs:  []types.PortSpec{{Name: "main", DisplayName: "Main"}},
 		Outputs: []types.PortSpec{{Name: "approved", DisplayName: "Approved"}, {Name: "rejected", DisplayName: "Rejected"}, {Name: "returned", DisplayName: "Returned"}, {Name: "timeout", DisplayName: "Timeout"}},
+		Docs: "Suspends the execution and waits for approver decisions over the configured " +
+			"signal names. The output on every decision port starts from the upstream data " +
+			"and adds the gate's own record: `approved` (boolean), `approver`, `comment`, " +
+			"`forced`, `bypassed` (force approvals), `returned`, `reason` (timeout routing), " +
+			"plus the ledger keys `decisions`, `ignored`, and `ignored_count`.",
+		OutputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"approved":      map[string]any{"type": "boolean"},
+				"approver":      map[string]any{"type": "string"},
+				"comment":       map[string]any{},
+				"forced":        map[string]any{"type": "boolean"},
+				"bypassed":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"returned":      map[string]any{"type": "boolean"},
+				"reason":        map[string]any{"type": "string"},
+				"decisions":     map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": true}},
+				"ignored":       map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": true}},
+				"ignored_count": map[string]any{"type": "integer"},
+			},
+		},
 	}
 }
 

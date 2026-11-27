@@ -182,6 +182,15 @@ func (n *ScriptNode) Descriptor() types.Descriptor {
 		AdditionalProperties: true,
 		Inputs:               []types.PortSpec{{Name: "main", DisplayName: "Main"}},
 		Outputs:              []types.PortSpec{{Name: "main", DisplayName: "Main"}, {Name: "error", DisplayName: "Error"}},
+		Docs: "Runs a JavaScript or WebAssembly module and publishes whatever object the " +
+			"script returns on `main`. The shape is defined by the script, not by this " +
+			"descriptor, so no fixed properties are declared. A script-side failure routed " +
+			"to the error port carries `{error: string}`.",
+		OutputSchema: map[string]any{
+			"type":                 "object",
+			"additionalProperties": true,
+			"description":          "The object returned by the script; its keys are script-defined.",
+		},
 	}
 }
 

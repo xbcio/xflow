@@ -108,6 +108,16 @@ func (n *MapNode) Descriptor() types.Descriptor {
 		OneOf:   []types.OneOfGroup{{Params: []string{"body", "expression"}, Mode: types.OneOfExactly}},
 		Inputs:  []types.PortSpec{{Name: "main", DisplayName: "Main"}},
 		Outputs: []types.PortSpec{{Name: "main", DisplayName: "Main"}, {Name: "error", DisplayName: "Error"}},
+		Docs: "Runs a body sub-graph (or one expression) once per item. Both forms produce " +
+			"the same shape on `main`: `results` (array, one slot per item; a failed item " +
+			"under continue_on_error is `{_error, _index}`) and `count` (the number of slots).",
+		OutputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"results": map[string]any{"type": "array", "items": map[string]any{}, "description": "One slot per input item, in item order."},
+				"count":   map[string]any{"type": "integer", "description": "Number of result slots."},
+			},
+		},
 	}
 }
 

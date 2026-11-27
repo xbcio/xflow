@@ -48,6 +48,15 @@ func (n *Node) Descriptor() types.Descriptor {
 				Widget: nodeinternal.WidgetDuration, Constraints: nodeinternal.Format(nodeinternal.FormatDuration)},
 		},
 		Outputs: []types.PortSpec{{Name: "main", DisplayName: "Main"}},
+		Docs: "Fires once per interval. Each firing seeds the workflow with " +
+			"`scheduled_time` (RFC3339Nano): the tick of the interval's own grid that the " +
+			"firing represents, which is stable under a retried admission.",
+		OutputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"scheduled_time": map[string]any{"type": "string", "description": "RFC3339Nano tick that this firing represents."},
+			},
+		},
 	}
 }
 

@@ -47,6 +47,15 @@ func (n *EndNode) Descriptor() types.Descriptor {
 			{Name: "output", DisplayName: "Output", Type: types.ParamObject, Required: false,
 				Description: "Final output object. Template-evaluable; when omitted the upstream $input is passed through."},
 		},
+		Docs: "Marks the workflow's terminal and publishes its final output. With `output` " +
+			"set, the evaluated object is the node output; without it, the upstream data " +
+			"passes through unchanged. An execution's reported final output is taken from " +
+			"its completed xflow.end node (or nodes).",
+		OutputSchema: map[string]any{
+			"type":                 "object",
+			"additionalProperties": true,
+			"description":          "The evaluated output object, or the upstream data when output is omitted.",
+		},
 	}
 }
 

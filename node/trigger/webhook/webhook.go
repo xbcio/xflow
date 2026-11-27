@@ -115,6 +115,18 @@ func (n *Node) Descriptor() types.Descriptor {
 				Widget: nodeinternal.WidgetCredentialSelect},
 		},
 		Outputs: []types.PortSpec{{Name: "main", DisplayName: "Main"}},
+		Docs: "Fires on one inbound HTTP request. Each delivery seeds the workflow with " +
+			"`method`, `path`, and `body` (the raw request body as a string; parse it with " +
+			"an expression or a function node). Request headers travel on the trigger " +
+			"event, not in this data object.",
+		OutputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"method": map[string]any{"type": "string"},
+				"path":   map[string]any{"type": "string"},
+				"body":   map[string]any{"type": "string", "description": "Raw request body."},
+			},
+		},
 	}
 }
 

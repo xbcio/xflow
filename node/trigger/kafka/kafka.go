@@ -417,6 +417,28 @@ func (n *Node) Descriptor() types.Descriptor {
 			{Key: "advanced", DisplayName: "Advanced", Collapsed: true},
 		},
 		Outputs: []types.PortSpec{{Name: "main", DisplayName: "Main"}},
+		Docs: "Consumes a Kafka topic and fires per message, or per partition batch when " +
+			"`aggregate.enabled` is true. A single-message firing carries `topic`, " +
+			"`partition`, `offset`, `key`, `value`, `headers`, `time`, `count`, and " +
+			"`messages`; a batch firing carries `topic`, `partition`, `start_offset`, " +
+			"`end_offset`, `count`, and `messages` (each a message object). Delivery is " +
+			"at-least-once: consumers must be idempotent on (topic, partition, offset).",
+		OutputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"topic":        map[string]any{"type": "string"},
+				"partition":    map[string]any{"type": "integer"},
+				"offset":       map[string]any{"type": "integer", "description": "Single-message firing."},
+				"start_offset": map[string]any{"type": "integer", "description": "Batch firing."},
+				"end_offset":   map[string]any{"type": "integer", "description": "Batch firing."},
+				"key":          map[string]any{"type": "string", "description": "Single-message firing."},
+				"value":        map[string]any{"description": "Message payload: a JSON value when value_json is enabled, otherwise a string."},
+				"headers":      map[string]any{"type": "object", "additionalProperties": true},
+				"time":         map[string]any{"type": "string", "description": "RFC3339 message timestamp."},
+				"count":        map[string]any{"type": "integer"},
+				"messages":     map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": true}},
+			},
+		},
 	}
 }
 

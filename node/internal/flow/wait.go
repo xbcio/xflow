@@ -107,6 +107,20 @@ func (n *WaitNode) Descriptor() types.Descriptor {
 		},
 		Inputs:  []types.PortSpec{{Name: "main", DisplayName: "Main"}},
 		Outputs: []types.PortSpec{{Name: "main", DisplayName: "Main"}, {Name: "timeout", DisplayName: "Timeout"}, {Name: "error", DisplayName: "Error"}},
+		Docs: "Suspends the execution until a signal arrives or a timer fires. On `main` a " +
+			"signal resumption merges the upstream data with `signal_name` (string), " +
+			"`signal_data` (the payload), and, in multi-signal mode, `signals` (the " +
+			"collected signal names). A timer resumption passes the upstream data through. " +
+			"On `timeout` the output is `{reason: \"timeout\"}`.",
+		OutputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"signal_name": map[string]any{"type": "string"},
+				"signal_data": map[string]any{"description": "The delivered signal's data payload."},
+				"signals":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"reason":      map[string]any{"type": "string", "description": "Set to \"timeout\" on the timeout port."},
+			},
+		},
 	}
 }
 

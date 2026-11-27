@@ -98,6 +98,15 @@ func (n *SwitchNode) Descriptor() types.Descriptor {
 		Inputs:             []types.PortSpec{{Name: "main", DisplayName: "Main"}},
 		Outputs:            []types.PortSpec{},
 		DynamicOutputsFrom: "outputs",
+		Docs: "Routes to one of the ports named by `outputs`: the first matching rule in " +
+			"rules mode, or the expression's string result in expression mode, falling " +
+			"back to `default_output`. The selected port passes the upstream data through " +
+			"unchanged, so its output shape is the upstream shape.",
+		OutputSchema: map[string]any{
+			"type":                 "object",
+			"additionalProperties": true,
+			"description":          "The upstream data, passed through unchanged.",
+		},
 	}
 }
 

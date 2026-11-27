@@ -109,6 +109,14 @@ func (n *GRPCNode) Descriptor() types.Descriptor {
 		},
 		Inputs:  []types.PortSpec{{Name: "main", DisplayName: "Main"}},
 		Outputs: []types.PortSpec{{Name: "main", DisplayName: "Main"}, {Name: "error", DisplayName: "Error"}},
+		Docs: "Calls one gRPC method with a `google.protobuf.Struct` request. The response " +
+			"is the server's Struct projected to JSON on `main`: an open object whose keys " +
+			"depend on the service's own schema, so no fixed properties are declared.",
+		OutputSchema: map[string]any{
+			"type":                 "object",
+			"additionalProperties": true,
+			"description":          "The gRPC response Struct projected to JSON; keys depend on the called service.",
+		},
 	}
 }
 

@@ -95,6 +95,20 @@ func (n *DatabaseNode) Descriptor() types.Descriptor {
 		},
 		Inputs:  []types.PortSpec{{Name: "main", DisplayName: "Main"}},
 		Outputs: []types.PortSpec{{Name: "main", DisplayName: "Main"}, {Name: "error", DisplayName: "Error"}},
+		Docs: "Runs one SQL statement against the credential's database. The output on " +
+			"`main` depends on `operation`: select -> `{rows: array<object>, count}`; " +
+			"insert -> `{last_insert_id, rows_affected}`; insert_many, update, and delete " +
+			"-> `{rows_affected}`. A credential policy may restrict operations, tables, " +
+			"row counts, and query time.",
+		OutputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"rows":           map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": true}, "description": "Rows returned by select."},
+				"count":          map[string]any{"type": "integer", "description": "Number of select rows."},
+				"last_insert_id": map[string]any{"type": "integer", "description": "insert only."},
+				"rows_affected":  map[string]any{"type": "integer", "description": "insert/insert_many/update/delete."},
+			},
+		},
 	}
 }
 
