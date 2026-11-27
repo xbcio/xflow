@@ -21,6 +21,7 @@
       }
     }
   ],
+  "docs": "Suspends the execution until a signal arrives or a timer fires. On `main` a signal resumption merges the upstream data with `signal_name` (string), `signal_data` (the payload), and, in multi-signal mode, `signals` (the collected signal names). A timer resumption passes the upstream data through. On `timeout` the output is `{reason: \"timeout\"}`.",
   "ports": {
     "inputs": [
       {
@@ -228,5 +229,26 @@
         }
       ]
     }
-  ]
+  ],
+  "output_schema": {
+    "properties": {
+      "reason": {
+        "description": "Set to \"timeout\" on the timeout port.",
+        "type": "string"
+      },
+      "signal_data": {
+        "description": "The delivered signal's data payload."
+      },
+      "signal_name": {
+        "type": "string"
+      },
+      "signals": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "type": "object"
+  }
 }

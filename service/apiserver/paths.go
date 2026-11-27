@@ -103,6 +103,13 @@ const (
 	PathNodeTypes      = "/v1/node-types"
 	PathNodeTypeByType = "/v1/node-types/{type}"
 
+	// PathWorkflowSchema is the static, read-only JSON Schema for
+	// types.WorkflowDef, served for agent discovery.
+	PathWorkflowSchema = "/v1/schemas/workflow.json"
+	// PathExpressionsReference is the static, read-only reference for the
+	// expression language: syntax, context roots, and callable functions.
+	PathExpressionsReference = "/v1/expressions/reference"
+
 	// PathCurrentUser reports the caller's own verified identity (subject,
 	// namespace, scopes). It is registered only on the principal-auth path: the
 	// response is a verified subject, and a server without a
@@ -204,6 +211,9 @@ var UserFacingPaths = []string{
 
 	PathNodeTypes,
 	PathNodeTypeByType,
+
+	PathWorkflowSchema,
+	PathExpressionsReference,
 
 	PathCurrentUser,
 

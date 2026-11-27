@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,7 +84,7 @@ func TestNodeTypesMergesRunnerEntries(t *testing.T) {
 	for _, s := range schemas {
 		got = append(got, fmt.Sprintf("%s@%d", s.NodeType, s.NodeVersion))
 	}
-	if want := []string{"acme.analyse@1", "acme.analyse@2", "acme.nopool@1", "custom.x@1"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"acme.analyse@1", "acme.analyse@2", "acme.nopool@1", "custom.x@1", "xflow.supply.external@1", "xflow.supply.http@1", "xflow.supply.static@1"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("merged order = %v, want %v", got, want)
 	}
 	if !reflect.DeepEqual(calls, []namespace.Namespace{namespace.Default}) {
@@ -164,8 +165,14 @@ func TestNodeTypesServerWinsByType(t *testing.T) {
 	}
 	mux := nodeTypesMux(m)
 	schemas := listNodeTypeSchemas(t, mux, "/v1/node-types?namespace=default")
-	if len(schemas) != 1 || schemas[0].NodeType != "custom.x" || schemas[0].NodeVersion != 1 || schemas[0].Source != "" || schemas[0].DisplayName != "Server" {
-		t.Fatalf("schemas = %+v, want only the server custom.x@1", schemas)
+	server, ok := findNodeTypeSchema(schemas, "custom.x", 1)
+	if !ok || server.Source != "" || server.DisplayName != "Server" {
+		t.Fatalf("schemas = %+v, want the server custom.x@1", schemas)
+	}
+	for _, s := range schemas {
+		if s.NodeType != "custom.x" && !strings.HasPrefix(s.NodeType, "xflow.supply.") {
+			t.Fatalf("unexpected type in the merged view: %+v", s)
+		}
 	}
 	for _, path := range []string{
 		"/v1/node-types/custom.x?namespace=default&version=2",
@@ -217,7 +224,7 @@ func TestNodeTypesExcludesEntriesOutsideNamespace(t *testing.T) {
 	for _, s := range schemas {
 		got = append(got, s.NodeType)
 	}
-	if want := []string{"acme.mine", "acme.shared"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"acme.mine", "acme.shared", "xflow.supply.external", "xflow.supply.http", "xflow.supply.static"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("types = %v, want %v", got, want)
 	}
 }
@@ -228,8 +235,13 @@ func TestNodeTypesRunnerSourceErrorDegrades(t *testing.T) {
 		runnerNodeTypes: fakeRunnerNodeTypes(nil, errors.New("directory down")),
 	}
 	schemas := listNodeTypeSchemas(t, nodeTypesMux(m), "/v1/node-types?namespace=default")
-	if len(schemas) != 1 || schemas[0].NodeType != "custom.x" {
-		t.Errorf("schemas = %+v, want the server entries only", schemas)
+	if _, ok := findNodeTypeSchema(schemas, "custom.x", 1); !ok {
+		t.Errorf("schemas = %+v, want the server custom.x", schemas)
+	}
+	for _, s := range schemas {
+		if s.NodeType != "custom.x" && !strings.HasPrefix(s.NodeType, "xflow.supply.") {
+			t.Errorf("runner data leaked past a source error: %+v", s)
+		}
 	}
 }
 
@@ -241,8 +253,13 @@ func TestNodeTypesSkipsUndecodableRunnerEntry(t *testing.T) {
 		runnerNodeTypes: fakeRunnerNodeTypes(nil, nil, bad, runnerAggregate(t, "acme.good", 1, "Good", nil, namespace.Default)),
 	}
 	schemas := listNodeTypeSchemas(t, nodeTypesMux(m), "/v1/node-types?namespace=default")
-	if len(schemas) != 1 || schemas[0].NodeType != "acme.good" {
-		t.Errorf("schemas = %+v, want only acme.good", schemas)
+	if _, ok := findNodeTypeSchema(schemas, "acme.good", 1); !ok {
+		t.Errorf("schemas = %+v, want acme.good", schemas)
+	}
+	for _, s := range schemas {
+		if s.NodeType == "acme.bad" {
+			t.Errorf("undecodable runner entry survived: %+v", s)
+		}
 	}
 }
 
@@ -318,7 +335,8 @@ func TestNodeTypesAuthzBranchNamespace(t *testing.T) {
 				if err := json.Unmarshal(envelopeData(t, rec), &resp); err != nil {
 					t.Fatal(err)
 				}
-				if len(resp.NodeTypes) != 1 || resp.NodeTypes[0].NodeType != "acme.a" || resp.NodeTypes[0].Source != nodeFormSourceRunner {
+				runner, ok := findNodeTypeSchema(resp.NodeTypes, "acme.a", 1)
+				if !ok || runner.Source != nodeFormSourceRunner {
 					t.Errorf("node_types = %+v, want the runner acme.a", resp.NodeTypes)
 				}
 			}

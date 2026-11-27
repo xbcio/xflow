@@ -153,6 +153,8 @@ var guardSamples = []guardSample{
 
 	{"PathNodeTypes", PathNodeTypes, http.MethodGet, "/v1/node-types"},
 	{"PathNodeTypeByType", PathNodeTypeByType, http.MethodGet, "/v1/node-types/xflow.wait"},
+	{"PathWorkflowSchema", PathWorkflowSchema, http.MethodGet, "/v1/schemas/workflow.json"},
+	{"PathExpressionsReference", PathExpressionsReference, http.MethodGet, "/v1/expressions/reference"},
 
 	{"PathCurrentUser", PathCurrentUser, http.MethodGet, "/v1/current-user"},
 

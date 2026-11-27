@@ -10,8 +10,8 @@ import (
 )
 
 // NodeFormSchema v1 wire DTOs (GET /v1/node-types). They are a hand-mapped
-// projection of types.Descriptor — types/ carries no json tags on purpose —
-// and their consumer is the TypeScript NodeFormSchema in
+// projection of types.Descriptor -- most of types/ carries no json tags on
+// purpose -- and their consumer is the TypeScript NodeFormSchema in
 // web/packages/xflow-core/src/nodeForm.ts. The cross-language fixture
 // web/packages/xflow-editor/src/node-form/testdata/node-types.generated.json
 // (TestNodeFormFixtureIsCurrent) pins the two together.
@@ -60,6 +60,13 @@ type nodeFormSchema struct {
 	// AdditionalProperties marks a descriptor whose top-level parameter map is
 	// open; absent means closed (an unknown top-level param is an error).
 	AdditionalProperties bool `json:"additional_properties,omitempty"`
+	// OutputSchema is the JSON Schema of the main output object the node
+	// produces, when the descriptor declares one. It is the same shape the
+	// compiler checks static $nodes['x'].field references against.
+	OutputSchema map[string]any `json:"output_schema,omitempty"`
+	// Deprecated, when non-empty, marks the whole node type deprecated and
+	// explains the replacement.
+	Deprecated string `json:"deprecated,omitempty"`
 }
 
 // nodeFormSourceRunner is NodeFormSchema.source for runner-reported types.
@@ -234,6 +241,8 @@ func projectNodeForm(rd registry.RegisteredDescriptor, fallbacks nodeFormFallbac
 		Credentials:          d.Credentials,
 		Fields:               make([]nodeFormField, 0, len(d.Params)),
 		AdditionalProperties: d.AdditionalProperties,
+		OutputSchema:         d.OutputSchema,
+		Deprecated:           d.Deprecated,
 	}
 	if len(d.Inputs) > 0 || len(d.Outputs) > 0 || d.DynamicOutputsFrom != "" {
 		s.Ports = &nodeFormPorts{Inputs: projectPorts(d.Inputs), Outputs: projectPorts(d.Outputs)}

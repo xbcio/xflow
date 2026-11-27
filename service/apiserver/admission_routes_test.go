@@ -71,6 +71,12 @@ type admissionRouteRow struct {
 }
 
 // admissionRoutes classifies every mutating route the production mux serves.
+//
+// The read-only discovery surface (GET /v1/node-types[/{type}],
+// GET /v1/schemas/workflow.json, GET /v1/expressions/reference) is absent by
+// design: this table exists for mutating-route admission, and none of those
+// routes mutates. They still pass through the standard read admission and, on
+// the authz branch, the same workflow.read operation the workflow reads use.
 var admissionRoutes = append([]admissionRouteRow{
 	// ---- covered: the execute class ----
 	{

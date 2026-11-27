@@ -19,6 +19,7 @@
       }
     }
   ],
+  "docs": "Runs a body sub-graph (or one expression) once per item. Both forms produce the same shape on `main`: `results` (array, one slot per item; a failed item under continue_on_error is `{_error, _index}`) and `count` (the number of slots).",
   "ports": {
     "inputs": [
       {
@@ -125,5 +126,19 @@
         }
       ]
     }
-  ]
+  ],
+  "output_schema": {
+    "properties": {
+      "count": {
+        "description": "Number of result slots.",
+        "type": "integer"
+      },
+      "results": {
+        "description": "One slot per input item, in item order.",
+        "items": {},
+        "type": "array"
+      }
+    },
+    "type": "object"
+  }
 }

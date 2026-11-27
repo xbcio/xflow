@@ -22,6 +22,7 @@
       }
     }
   ],
+  "docs": "Consumes a Kafka topic and fires per message, or per partition batch when `aggregate.enabled` is true. A single-message firing carries `topic`, `partition`, `offset`, `key`, `value`, `headers`, `time`, `count`, and `messages`; a batch firing carries `topic`, `partition`, `start_offset`, `end_offset`, `count`, and `messages` (each a message object). Delivery is at-least-once: consumers must be idempotent on (topic, partition, offset).",
   "ports": {
     "outputs": [
       {
@@ -579,5 +580,53 @@
         }
       ]
     }
-  ]
+  ],
+  "output_schema": {
+    "properties": {
+      "count": {
+        "type": "integer"
+      },
+      "end_offset": {
+        "description": "Batch firing.",
+        "type": "integer"
+      },
+      "headers": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "key": {
+        "description": "Single-message firing.",
+        "type": "string"
+      },
+      "messages": {
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "offset": {
+        "description": "Single-message firing.",
+        "type": "integer"
+      },
+      "partition": {
+        "type": "integer"
+      },
+      "start_offset": {
+        "description": "Batch firing.",
+        "type": "integer"
+      },
+      "time": {
+        "description": "RFC3339 message timestamp.",
+        "type": "string"
+      },
+      "topic": {
+        "type": "string"
+      },
+      "value": {
+        "description": "Message payload: a JSON value when value_json is enabled, otherwise a string."
+      }
+    },
+    "type": "object"
+  }
 }

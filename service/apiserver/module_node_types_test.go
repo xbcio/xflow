@@ -92,8 +92,10 @@ func TestListNodeTypes(t *testing.T) {
 	if resp.Mode != string(types.ParamValidationWarn) {
 		t.Errorf("param_validation_mode = %q, want warn (the default)", resp.Mode)
 	}
-	if len(resp.NodeTypes) != len(builtinDescriptors()) {
-		t.Errorf("node_types = %d, want %d", len(resp.NodeTypes), len(builtinDescriptors()))
+	// Every registered builtin plus the three supply declarations, which
+	// have no handler and so are not in the registry.
+	if want := len(builtinDescriptors()) + 3; len(resp.NodeTypes) != want {
+		t.Errorf("node_types = %d, want %d", len(resp.NodeTypes), want)
 	}
 }
 

@@ -22,6 +22,7 @@
       }
     }
   ],
+  "docs": "Performs an HTTP request and returns the response on `main`: `status` (integer), `status_text` (string), `headers` (object), and `body` (parsed JSON when the response is JSON, otherwise a string). With `mode: raw` the body is opaque bytes: `body_b64`, `body_truncated`, `started_at`, `finished_at`, `duration_ms`, and `error` (a transport failure with `status` 0). In JSON mode a 4xx response is a node error carrying the same keys as details.",
   "credentials": [
     "http_auth"
   ],
@@ -256,5 +257,47 @@
         }
       ]
     }
-  ]
+  ],
+  "output_schema": {
+    "properties": {
+      "body": {
+        "description": "Parsed JSON body, or the body as a string when it is not JSON (JSON mode)."
+      },
+      "body_b64": {
+        "description": "Base64 response body (raw mode).",
+        "type": "string"
+      },
+      "body_truncated": {
+        "description": "Raw mode: the body exceeded max_response_bytes.",
+        "type": "boolean"
+      },
+      "duration_ms": {
+        "type": "integer"
+      },
+      "error": {
+        "description": "Raw mode transport failure message.",
+        "type": "string"
+      },
+      "finished_at": {
+        "description": "Raw mode: Unix milliseconds.",
+        "type": "integer"
+      },
+      "headers": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "started_at": {
+        "description": "Raw mode: Unix milliseconds.",
+        "type": "integer"
+      },
+      "status": {
+        "description": "HTTP status code; 0 in raw mode when no response arrived.",
+        "type": "integer"
+      },
+      "status_text": {
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
 }

@@ -11,10 +11,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/xbcio/xflow/internal/netguard"
 	"github.com/xbcio/xflow/namespace"
+	"github.com/xbcio/xflow/node"
 	"github.com/xbcio/xflow/node/registry"
 	"github.com/xbcio/xflow/service/control"
 	"github.com/xbcio/xflow/service/protocol"
+	"github.com/xbcio/xflow/types"
 )
 
 // nodeDescriptorSource returns the registered descriptors the node-types
@@ -33,10 +36,19 @@ type runnerNodeTypeSource func(ctx context.Context, ns namespace.Namespace) ([]c
 const builtinNodeTypePrefix = "xflow."
 
 func (m *workflowControlModule) nodeTypeDescriptors() []registry.RegisteredDescriptor {
+	var out []registry.RegisteredDescriptor
 	if m.nodeDescriptors != nil {
-		return m.nodeDescriptors()
+		out = append(out, m.nodeDescriptors()...)
+	} else {
+		out = append(out, registry.Descriptors()...)
 	}
-	return registry.Descriptors()
+	// Supply declarations have no registered handler, so registry.Descriptors
+	// does not carry them. They are still node types an author writes, so the
+	// catalog describes them too. Version 1 is the declaration's only version.
+	for _, d := range node.BuiltinSupplyDescriptors() {
+		out = append(out, registry.RegisteredDescriptor{Type: d.Type, Version: 1, Descriptor: d})
+	}
+	return out
 }
 
 // nodeTypesNamespaceResolver carries ?namespace= as the resource namespace so
@@ -171,6 +183,95 @@ func (m *workflowControlModule) warn(msg string, args ...any) {
 	}
 }
 
+// nodeTypesFormatValues are the ?format= values GET /v1/node-types accepts.
+const (
+	nodeTypesFormatForm       = "form"
+	nodeTypesFormatJSONSchema = "jsonschema"
+)
+
+// nodeTypesFormat reads ?format=. An empty value means form.
+func nodeTypesFormat(w http.ResponseWriter, r *http.Request) (string, bool) {
+	switch f := r.URL.Query().Get("format"); f {
+	case "", nodeTypesFormatForm:
+		return nodeTypesFormatForm, true
+	case nodeTypesFormatJSONSchema:
+		return nodeTypesFormatJSONSchema, true
+	default:
+		writeFail(w, r, http.StatusBadRequest, "node_types_format_invalid",
+			"format must be one of: form, jsonschema")
+		return "", false
+	}
+}
+
+// nodeTypesAgentSafe resolves the AgentSafe node-type filter for a
+// node-types request. ?agent_safe=true forces the preset (useful for an editor
+// building an agent-facing catalog); ?agent_safe=false disables it for this
+// request. When absent, the process-wide preset decides. agentSafe=false means
+// no filtering.
+func nodeTypesAgentSafe(w http.ResponseWriter, r *http.Request) (cfg netguard.AgentSafeConfig, active, ok bool) {
+	raw := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("agent_safe")))
+	switch raw {
+	case "", "false", "0":
+	case "true", "1":
+		process, enabled := netguard.CurrentAgentSafeConfig()
+		if !enabled {
+			process = netguard.AgentSafeConfig{}
+		}
+		process.Enabled = true
+		return process, true, true
+	default:
+		writeFail(w, r, http.StatusBadRequest, "node_types_agent_safe_invalid",
+			"agent_safe must be true or false")
+		return netguard.AgentSafeConfig{}, false, false
+	}
+	process, enabled := netguard.CurrentAgentSafeConfig()
+	return process, enabled, true
+}
+
+// filterNodeTypesAgentSafe drops node types the preset denies. The filter is
+// type-level, the same rule the compiler applies, so the catalog cannot
+// advertise a type an AgentSafe compile would reject.
+func filterNodeTypesAgentSafe(schemas []nodeFormSchema, cfg netguard.AgentSafeConfig, active bool) []nodeFormSchema {
+	if !active {
+		return schemas
+	}
+	out := make([]nodeFormSchema, 0, len(schemas))
+	for _, s := range schemas {
+		if netguard.NodeTypeAllowed(cfg, s.NodeType) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// nodeTypeJSONSchema is one LLM-structured-output-friendly node schema in the
+// ?format=jsonschema list response.
+type nodeTypeJSONSchema struct {
+	NodeType    string         `json:"node_type"`
+	NodeVersion int            `json:"node_version"`
+	Schema      map[string]any `json:"schema"`
+}
+
+type nodeTypesJSONSchemaResponse struct {
+	ParamValidationMode types.ParamValidationMode `json:"param_validation_mode"`
+	NodeTypes           []nodeTypeJSONSchema      `json:"node_types"`
+}
+
+func projectNodeTypesJSONSchema(schemas []nodeFormSchema, mode types.ParamValidationMode) nodeTypesJSONSchemaResponse {
+	out := nodeTypesJSONSchemaResponse{
+		ParamValidationMode: mode,
+		NodeTypes:           make([]nodeTypeJSONSchema, 0, len(schemas)),
+	}
+	for _, s := range schemas {
+		out.NodeTypes = append(out.NodeTypes, nodeTypeJSONSchema{
+			NodeType:    s.NodeType,
+			NodeVersion: s.NodeVersion,
+			Schema:      nodeFormJSONSchema(s),
+		})
+	}
+	return out
+}
+
 // handleListNodeTypes serves GET /v1/node-types: every (type, version) in the
 // server process's registry projected to NodeFormSchema v1, plus the server's
 // param_validation_mode so the editor's blocking semantics follow the backend.
@@ -183,13 +284,27 @@ func (m *workflowControlModule) handleListNodeTypes(w http.ResponseWriter, r *ht
 	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
+	format, ok := nodeTypesFormat(w, r)
+	if !ok {
+		return
+	}
 	ns, scoped, ok := m.nodeTypesScope(w, r)
 	if !ok {
 		return
 	}
+	agentCfg, agentActive, ok := nodeTypesAgentSafe(w, r)
+	if !ok {
+		return
+	}
+	schemas := filterNodeTypesAgentSafe(m.nodeTypeSchemas(r.Context(), ns, scoped), agentCfg, agentActive)
+	mode := m.paramValidation.OrDefault()
+	if format == nodeTypesFormatJSONSchema {
+		writeNodeTypesData(w, r, projectNodeTypesJSONSchema(schemas, mode))
+		return
+	}
 	writeNodeTypesData(w, r, nodeTypesResponse{
-		ParamValidationMode: m.paramValidation.OrDefault(),
-		NodeTypes:           m.nodeTypeSchemas(r.Context(), ns, scoped),
+		ParamValidationMode: mode,
+		NodeTypes:           schemas,
 	})
 }
 
@@ -215,11 +330,22 @@ func (m *workflowControlModule) handleGetNodeType(w http.ResponseWriter, r *http
 	if !ok {
 		return
 	}
+	format, ok := nodeTypesFormat(w, r)
+	if !ok {
+		return
+	}
+	agentCfg, agentActive, ok := nodeTypesAgentSafe(w, r)
+	if !ok {
+		return
+	}
 	var (
 		found nodeFormSchema
 		hit   bool
 	)
 	for _, s := range m.nodeTypeCandidates(r.Context(), typ, ns, scoped) {
+		if !netguard.NodeTypeAllowed(agentCfg, s.NodeType) && agentActive {
+			continue
+		}
 		if version == 0 {
 			if !hit || s.NodeVersion > found.NodeVersion {
 				found, hit = s, true
@@ -231,6 +357,10 @@ func (m *workflowControlModule) handleGetNodeType(w http.ResponseWriter, r *http
 	}
 	if !hit {
 		writeFail(w, r, http.StatusNotFound, "node_type_not_found", "node type not found")
+		return
+	}
+	if format == nodeTypesFormatJSONSchema {
+		writeNodeTypesData(w, r, nodeFormJSONSchema(found))
 		return
 	}
 	writeNodeTypesData(w, r, found)

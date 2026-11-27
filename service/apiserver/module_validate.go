@@ -202,6 +202,12 @@ func (m *workflowControlModule) validateWorkflow(ctx context.Context, def *types
 	ns := namespace.FromContext(ctx)
 	def.Namespace = string(ns)
 
+	lookup := m.descriptorLookup
+	if lookup == nil {
+		lookup = execution.RegistryDescriptorLookup
+	}
+	descriptorOutputSchemas := descriptorOutputSchemaLookup(lookup)
+
 	// Expand first: node_templates are part of every later check, and the
 	// expansion error is itself a compile diagnostic.
 	expanded := def
@@ -211,7 +217,9 @@ func (m *workflowControlModule) validateWorkflow(ctx context.Context, def *types
 		expanded = e
 	}
 
-	g, compileErr := graph.CompileWithResolverOptions(ctx, def, m.subWorkflowResolver(ctx, ns), graph.CompileOptions{})
+	g, compileErr := graph.CompileWithResolverOptions(ctx, def, m.subWorkflowResolver(ctx, ns), graph.CompileOptions{
+		DescriptorOutputSchema: descriptorOutputSchemas,
+	})
 	if compileErr != nil {
 		resp.CompileErrors = append(resp.CompileErrors, validateDiagnostic{Code: "workflow_compile_failed", Message: compileErr.Error()})
 	} else {
@@ -224,7 +232,9 @@ func (m *workflowControlModule) validateWorkflow(ctx context.Context, def *types
 	for _, d := range resp.CompileErrors {
 		seen[d.Message] = struct{}{}
 	}
-	for _, d := range graph.ValidateWorkflowDefinition(expanded) {
+	for _, d := range graph.ValidateWorkflowDefinitionWithOptions(expanded, graph.DefinitionValidationOptions{
+		DescriptorOutputSchema: descriptorOutputSchemas,
+	}) {
 		if _, ok := seen[d.Message]; ok {
 			continue
 		}
@@ -233,10 +243,6 @@ func (m *workflowControlModule) validateWorkflow(ctx context.Context, def *types
 		})
 	}
 
-	lookup := m.descriptorLookup
-	if lookup == nil {
-		lookup = execution.RegistryDescriptorLookup
-	}
 	validate := graph.ValidateParams
 	validateMap := graph.ValidateParamsInMapBody
 	if strict {
@@ -256,6 +262,34 @@ func (m *workflowControlModule) validateWorkflow(ctx context.Context, def *types
 	resp.Summary = summarizeValidatedDefinition(expanded)
 	resp.Valid = len(resp.CompileErrors) == 0 && !graph.HasParamErrors(resp.ParamIssues)
 	return resp
+}
+
+// descriptorOutputSchemaLookup adapts a DescriptorLookup to the
+// engine/graph compiler's output-schema fallback. An unknown type yields nil,
+// which leaves the check off for that node (a runner-only type has no
+// descriptor in this process).
+func descriptorOutputSchemaLookup(lookup execution.DescriptorLookup) func(nodeType string, version int) map[string]any {
+	if lookup == nil {
+		return nil
+	}
+	return func(nodeType string, version int) map[string]any {
+		d, ok := lookup(nodeType, version)
+		if !ok {
+			return nil
+		}
+		return d.OutputSchema
+	}
+}
+
+// descriptorOutputSchemas is descriptorOutputSchemaLookup over the module's
+// descriptor source, defaulting to the process registry like every other
+// ParamSpec consumer here.
+func (m *workflowControlModule) descriptorOutputSchemas() func(nodeType string, version int) map[string]any {
+	lookup := m.descriptorLookup
+	if lookup == nil {
+		lookup = execution.RegistryDescriptorLookup
+	}
+	return descriptorOutputSchemaLookup(lookup)
 }
 
 func summarizeValidatedDefinition(def *types.WorkflowDef) validateWorkflowSummary {

@@ -20,6 +20,7 @@
       }
     }
   ],
+  "docs": "Runs a JavaScript or WebAssembly module and publishes whatever object the script returns on `main`. The shape is defined by the script, not by this descriptor, so no fixed properties are declared. A script-side failure routed to the error port carries `{error: string}`.",
   "ports": {
     "inputs": [
       {
@@ -245,5 +246,10 @@
       }
     }
   ],
-  "additional_properties": true
+  "additional_properties": true,
+  "output_schema": {
+    "additionalProperties": true,
+    "description": "The object returned by the script; its keys are script-defined.",
+    "type": "object"
+  }
 }

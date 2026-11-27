@@ -473,10 +473,17 @@ func ExampleNodeFormSchema() any {
 		Credentials:  []string{"api"},
 		Capabilities: []string{"experimental"},
 		Docs:         "Example node.",
+		Deprecated:   "unimplemented; use example.other instead",
 		Inputs:       []types.PortSpec{{Name: "main", DisplayName: "Main"}},
 		Outputs:      []types.PortSpec{{Name: "main"}, {Name: "error"}},
-		Groups:       []types.GroupSpec{{Key: "advanced", DisplayName: "Advanced", Description: "Tuning", Collapsed: true}},
-		OneOf:        []types.OneOfGroup{{Params: []string{"mode", "count"}, Mode: types.OneOfAtMost}},
+		OutputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"ok": map[string]any{"type": "boolean"},
+			},
+		},
+		Groups: []types.GroupSpec{{Key: "advanced", DisplayName: "Advanced", Description: "Tuning", Collapsed: true}},
+		OneOf:  []types.OneOfGroup{{Params: []string{"mode", "count"}, Mode: types.OneOfAtMost}},
 		// "list" is the ParamArray below.
 		DynamicOutputsFrom: "list",
 		Params: []types.ParamSpec{
@@ -505,6 +512,27 @@ func ExampleNodeFormSchema() any {
 	s.RunnerPools = []string{"analytics"}
 	return s
 }
+
+// ExampleNodeTypesJSONSchemaResponse builds the GET /v1/node-types
+// ?format=jsonschema data payload from the real projector.
+func ExampleNodeTypesJSONSchemaResponse() any {
+	return projectNodeTypesJSONSchema(
+		projectNodeTypes(registry.Descriptors(), builtinNodeFormFallbacks()),
+		types.DefaultParamValidationMode,
+	)
+}
+
+// ExampleNodeParameterJSONSchema builds one node's clean JSON Schema.
+func ExampleNodeParameterJSONSchema() any {
+	s := ExampleNodeFormSchema().(nodeFormSchema)
+	return nodeFormJSONSchema(s)
+}
+
+// ExampleWorkflowSchema builds the GET /v1/schemas/workflow.json payload.
+func ExampleWorkflowSchema() any { return workflowDefJSONSchema() }
+
+// ExampleExpressionReference builds the GET /v1/expressions/reference payload.
+func ExampleExpressionReference() any { return expressionReference() }
 
 // ExampleScheduleView builds the real scheduleViewResponse a schedule read
 // returns: a cron node with an overlay applied, both instants known, every

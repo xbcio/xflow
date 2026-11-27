@@ -204,6 +204,8 @@ func (m *workflowControlModule) RegisterHTTP(mux *http.ServeMux) {
 	// refused inside the handler (see nodeTypesScope).
 	mux.HandleFunc("GET "+PathNodeTypes, wrap("read_node_types", m.handleListNodeTypes))
 	mux.HandleFunc("GET "+PathNodeTypeByType, wrap("read_node_types", m.handleGetNodeType))
+	mux.HandleFunc("GET "+PathWorkflowSchema, wrap("read_workflow_schema", m.handleGetWorkflowSchema))
+	mux.HandleFunc("GET "+PathExpressionsReference, wrap("read_expression_reference", m.handleGetExpressionReference))
 	mux.HandleFunc("POST "+PathWorkflowExecute, wrap("execute_workflow", m.handleExecuteWorkflow))
 	mux.HandleFunc("POST "+PathWorkflowExecuteByID, wrap("execute_workflow_by_id", m.handleExecuteWorkflowByID))
 	// POST /v1/workflows/validate is read-only but charged to the
@@ -327,6 +329,8 @@ func (m *workflowControlModule) registerAuthzRoutes(mux *http.ServeMux) {
 	// one is decided on the operation alone.
 	mux.HandleFunc("GET "+PathNodeTypes, authz(OpWorkflowRead, false, m.handleListNodeTypes, nodeTypesNamespaceResolver()))
 	mux.HandleFunc("GET "+PathNodeTypeByType, authz(OpWorkflowRead, false, m.handleGetNodeType, nodeTypesNamespaceResolver()))
+	mux.HandleFunc("GET "+PathWorkflowSchema, authz(OpWorkflowRead, false, m.handleGetWorkflowSchema, nil))
+	mux.HandleFunc("GET "+PathExpressionsReference, authz(OpWorkflowRead, false, m.handleGetExpressionReference, nil))
 	// GET /v1/current-user reports the verified principal itself. No resource
 	// resolver: the resource IS the caller, so there is no id to resolve and no
 	// namespace to compare — the wrapper already bound the response to the
@@ -1013,7 +1017,9 @@ func (m *workflowControlModule) handleExecuteWorkflow(w http.ResponseWriter, r *
 	// Compiled in the caller's namespace (server-issued by the authz wrapper,
 	// never the body): an inline definition carrying an xflow.subworkflow node
 	// pins its reference against the same registry the register path uses.
-	g, err := graph.CompileWithResolver(r.Context(), req.Workflow, m.subWorkflowResolver(r.Context(), namespace.FromContext(r.Context())))
+	g, err := graph.CompileWithResolverOptions(r.Context(), req.Workflow, m.subWorkflowResolver(r.Context(), namespace.FromContext(r.Context())), graph.CompileOptions{
+		DescriptorOutputSchema: m.descriptorOutputSchemas(),
+	})
 	if err != nil {
 		writeFail(w, r, http.StatusBadRequest, "workflow_compile_failed", err.Error())
 		return
@@ -1373,7 +1379,9 @@ func (m *workflowControlModule) buildWorkflowRecord(ctx context.Context, ns name
 		// identity rather than an untrusted body value.
 		def.Namespace = string(ns)
 	}
-	g, err := graph.CompileWithResolver(ctx, def, m.subWorkflowResolver(ctx, ns))
+	g, err := graph.CompileWithResolverOptions(ctx, def, m.subWorkflowResolver(ctx, ns), graph.CompileOptions{
+		DescriptorOutputSchema: m.descriptorOutputSchemas(),
+	})
 	if err != nil {
 		return backend.WorkflowRecord{}, registrationDiagnostics{}, &WorkflowCompileError{err: err}
 	}
