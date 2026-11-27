@@ -361,16 +361,6 @@ func (r *Runner) execute(ctx context.Context, lease *engine.TaskLease) (result e
 	// before the upstream commits and compiles after). Retry policy gives the
 	// bound instead -- a real typo exhausts its attempts and terminates, a
 	// not-yet-available value gets the retries it needs.
-	if input != nil {
-		if err := evaluateParams(input, lease.NodeType); err != nil {
-			return engine.TaskResult{}, NodeFailure(err)
-		}
-		// Parameters the handler declares Secret are secret-bearing even when
-		// their key names are generic. Scan the evaluated values now, before
-		// the handler can echo one into an error or output.
-		secrets.addSecretParams(handler.Descriptor(), input.Params)
-	}
-
 	// --- node-level deadline enforcement ---
 	deadline := nodeExecutionDeadline(lease, time.Now())
 	var budget time.Duration
@@ -392,6 +382,19 @@ func (r *Runner) execute(ctx context.Context, lease *engine.TaskLease) (result e
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, deadline)
 		defer cancel()
+	}
+
+	if input != nil {
+		if err := r.evaluateParamsWithinDeadline(ctx, input, lease.NodeType, budget, deadline); err != nil {
+			if isNodeTimeoutError(err) || isNodeCancelledError(err) {
+				return engine.TaskResult{Error: err}, nil
+			}
+			return engine.TaskResult{}, NodeFailure(err)
+		}
+		// Parameters the handler declares Secret are secret-bearing even when
+		// their key names are generic. Scan the evaluated values now, before
+		// the handler can echo one into an error or output.
+		secrets.addSecretParams(handler.Descriptor(), input.Params)
 	}
 
 	if sh, ok := handler.(types.SuspendingHandler); ok {
@@ -495,6 +498,53 @@ func (r *Runner) execute(ctx context.Context, lease *engine.TaskLease) (result e
 	output, sysErr := handler.Execute(ctx, input)
 	r.observeDuration(ctx, lease.NodeType, time.Since(started))
 	return engine.TaskResult{Output: output, Error: sysErr}, nil
+}
+
+// evaluateParamsWithinDeadline renders the node's parameter templates under the
+// same deadline as its handler. evaluateParams is CPU-bound (expression
+// evaluation) and does not consult ctx itself, so it runs in a goroutine and
+// the caller's select is what bounds it: an authored expression such as a very
+// large range or a duration-consuming function therefore cannot run past the
+// node timeout. Without this, the boundary evaluation happened before the
+// deadline context existed and a single expensive expression could pin a runner
+// slot indefinitely.
+//
+// A timeout here produces the same terminal node.timeout error the handler path
+// produces; a parent cancellation produces the transient node.cancelled error,
+// preserving the retry semantics of both.
+func (r *Runner) evaluateParamsWithinDeadline(ctx context.Context, input *types.Input, nodeType string, budget time.Duration, deadline time.Time) error {
+	if deadline.IsZero() {
+		return evaluateParams(input, nodeType)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- evaluateParams(input, nodeType)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		// The evaluation may have finished at the same instant; prefer its
+		// real verdict, exactly as the handler path does.
+		select {
+		case err := <-done:
+			return err
+		default:
+		}
+		cause := classifyCancelCause(ctx, deadline)
+		if cause == cancelTimeout {
+			r.observeTimeout(ctx, nodeType)
+			return newNodeTimeoutError(budget)
+		}
+		return newCancelError(cause, budget)
+	}
+}
+
+// isNodeCancelledError reports whether err is the transient node.cancelled
+// error produced when a parent context ends before the deadline.
+func isNodeCancelledError(err error) bool {
+	var ce *types.ClassifiedError
+	return errors.As(err, &ce) && ce.Code == "node.cancelled"
 }
 
 func (r *Runner) executeSuspending(ctx context.Context, lease *engine.TaskLease, input *types.Input, sh types.SuspendingHandler, budget time.Duration, deadline time.Time) (engine.TaskResult, error) {
