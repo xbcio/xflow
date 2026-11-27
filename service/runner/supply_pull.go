@@ -10,13 +10,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/spf13/cast"
 
+	"github.com/xbcio/xflow/internal/netguard"
 	"github.com/xbcio/xflow/namespace"
 	"github.com/xbcio/xflow/node/supply"
 	"github.com/xbcio/xflow/store"
@@ -97,7 +97,13 @@ type PullSupplyFetcher struct {
 	// observability/metrics.SupplyMetrics.OnSupplyPullFetch).
 	Observer SupplyPullObserver
 
-	policy pullHostPolicy
+	policy     pullHostPolicy
+	dialPolicy netguard.DialPolicy
+	// AllowPrivateIPs is the operator's explicit consent for a pull source on
+	// a private/special address. It is false by default; an exact-IP allowlist
+	// entry sets it in NewPullSupplyFetcher. A hostname pattern deliberately
+	// does not, because its DNS answer can change after the operator wrote it.
+	AllowPrivateIPs bool
 
 	buildOnce sync.Once
 	built     *http.Client
@@ -125,7 +131,45 @@ func NewPullSupplyFetcher(allowedHosts []string, creds func(namespace.Namespace,
 	if err != nil {
 		return nil, err
 	}
-	return &PullSupplyFetcher{AllowedHosts: allowedHosts, Credentials: creds, Logger: logger, policy: policy}, nil
+	dialPolicy := netguard.DialPolicy{AllowHosts: append([]string(nil), allowedHosts...)}
+	// The operator allowlist is explicit consent for the destinations it
+	// names. An exact IP literal names the address itself, so it also permits
+	// a private/special address. A hostname pattern does NOT: it must still
+	// resolve to a public address unless the operator sets AllowPrivateIPs on
+	// a DialPolicy explicitly. This closes the old wildcard-plus-private-DNS
+	// bypass while keeping the documented "allowlist this loopback source"
+	// behavior for exact entries.
+	dialPolicy.AllowPrivateIPs = allowlistNamesExactAddressesOnly(allowedHosts)
+	f := &PullSupplyFetcher{
+		AllowedHosts:    allowedHosts,
+		Credentials:     creds,
+		Logger:          logger,
+		policy:          policy,
+		dialPolicy:      dialPolicy,
+		AllowPrivateIPs: dialPolicy.AllowPrivateIPs,
+	}
+	return f, nil
+}
+
+// allowlistNamesExactAddressesOnly reports whether every non-empty allowlist
+// entry is an exact IP literal. In that case the operator named the actual
+// addresses (the common `127.0.0.1` test/local-source case), so permitting
+// private IPs preserves the documented behavior. A hostname pattern gets no
+// such consent: its DNS answer can later change to a private address.
+func allowlistNamesExactAddressesOnly(hosts []string) bool {
+	if len(hosts) == 0 {
+		return false
+	}
+	for _, host := range hosts {
+		normalized, err := netguard.NormalizeHost(strings.TrimPrefix(host, "."))
+		if err != nil {
+			return false
+		}
+		if _, err := netguard.ParseAddr(normalized); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateSupplyPullAllowedHosts reports whether an allowlist is usable. It is
@@ -227,7 +271,7 @@ func (f *PullSupplyFetcher) fetch(ctx context.Context, k supply.Key, src types.S
 	}
 	host := u.Hostname()
 	if err := f.policy.checkHost(host); err != nil {
-		return nil, "", 0, fmt.Errorf("supply pull: %w", err)
+		return nil, "", 0, fmt.Errorf("supply pull: host %q is not in the runner's pull allowlist", host)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, pullFetchTimeout)
@@ -329,42 +373,18 @@ func (f *PullSupplyFetcher) httpClient() *http.Client {
 	return f.built
 }
 
-// dialContext resolves the host once and validates each resolved address
-// against the policy before connecting to that exact address. Resolving here
-// rather than letting the transport resolve again is the DNS-rebinding defense:
-// the checked address and the dialed address are the same value.
+// dialContext delegates to netguard: resolution, every-address validation and
+// dialing the validated literal all happen in one place shared with the HTTP,
+// gRPC and browser egress paths. The wrapper only re-words a blocked-address
+// error for an operator reading a supply-pull diagnostic.
 func (f *PullSupplyFetcher) dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, fmt.Errorf("supply pull: invalid address %q: %w", addr, err)
+	policy := f.dialPolicy
+	policy.AllowPrivateIPs = policy.AllowPrivateIPs || f.AllowPrivateIPs
+	conn, err := netguard.SafeDialContext(policy)(ctx, network, addr)
+	if err != nil && errors.Is(err, netguard.ErrBlockedAddress) {
+		return nil, fmt.Errorf("supply pull: %w (the runner's default pull policy blocks reserved, loopback, private, link-local, and unspecified addresses); add the host to SupplyPullAllowedHosts to permit it", err)
 	}
-	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return nil, fmt.Errorf("supply pull: resolve %s: %w", host, err)
-	}
-	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	var firstErr error
-	for _, a := range addrs {
-		if err := f.policy.checkIP(host, a.IP); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		// Dial the checked address, never the hostname: a second resolution
-		// could answer with a different address than the one just validated.
-		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(a.IP.String(), port))
-		if err == nil {
-			return conn, nil
-		}
-		if firstErr == nil {
-			firstErr = err
-		}
-	}
-	if firstErr != nil {
-		return nil, firstErr
-	}
-	return nil, fmt.Errorf("supply pull: %s resolved to no usable address", host)
+	return conn, err
 }
 
 // cachedContent returns the stored content for k, if a full response with an
@@ -459,190 +479,35 @@ func applyPullAuth(req *http.Request, cred map[string]any) error {
 	return nil
 }
 
-// pullHostPolicy is the runner-level destination policy for pull sources:
-// an optional operator allowlist plus the always-on private-address block.
-//
-// The matching semantics are deliberately the node host policy's
-// (node/internal/action/host_policy.go: exact, '.suffix', '*.wildcard',
-// case-insensitive, hostname only). That file cannot be imported from here —
-// it is under an internal boundary — so the forms are re-expressed rather than
-// silently reduced to a subset; an operator who wrote '*.corp.example' for a
-// node policy must get the same meaning here.
+// pullHostPolicy is a thin runner-facing wrapper over netguard's host
+// allowlist. The matching forms are the node host policy's (exact,
+// '.suffix', '*.wildcard', case-insensitive, hostname only) because both
+// delegate to the same implementation.
 type pullHostPolicy struct {
-	patterns []pullHostPattern
-}
-
-type pullHostPatternKind uint8
-
-const (
-	pullHostExact pullHostPatternKind = iota
-	pullHostSuffix
-	pullHostWildcard
-)
-
-type pullHostPattern struct {
-	kind pullHostPatternKind
-	host string
+	policy netguard.DialPolicy
 }
 
 func compilePullHostAllowlist(raw []string) (pullHostPolicy, error) {
-	byValue := make(map[string]pullHostPattern, len(raw))
-	for _, entry := range raw {
-		p, err := parsePullHostPattern(entry)
-		if err != nil {
-			return pullHostPolicy{}, fmt.Errorf("supply pull allowed host %q: %w", entry, err)
-		}
-		byValue[p.String()] = p
+	if err := netguard.ValidateHostPatterns(raw); err != nil {
+		return pullHostPolicy{}, fmt.Errorf("supply pull allowed host: %w", err)
 	}
-	patterns := make([]pullHostPattern, 0, len(byValue))
-	for _, p := range byValue {
-		patterns = append(patterns, p)
-	}
-	sort.Slice(patterns, func(i, j int) bool { return patterns[i].String() < patterns[j].String() })
-	return pullHostPolicy{patterns: patterns}, nil
-}
-
-func parsePullHostPattern(raw string) (pullHostPattern, error) {
-	p := pullHostPattern{kind: pullHostExact, host: raw}
-	switch {
-	case strings.HasPrefix(raw, "*."):
-		p.kind = pullHostWildcard
-		p.host = raw[2:]
-	case strings.HasPrefix(raw, "."):
-		p.kind = pullHostSuffix
-		p.host = raw[1:]
-	}
-	host, err := normalizePullHost(p.host)
-	if err != nil {
-		return pullHostPattern{}, err
-	}
-	if p.kind != pullHostExact && net.ParseIP(host) != nil {
-		return pullHostPattern{}, errors.New("host patterns cannot use IP literals")
-	}
-	p.host = host
-	return p, nil
-}
-
-func (p pullHostPattern) String() string {
-	switch p.kind {
-	case pullHostSuffix:
-		return "." + p.host
-	case pullHostWildcard:
-		return "*." + p.host
-	default:
-		return p.host
-	}
-}
-
-func (p pullHostPattern) matches(normalizedHost string) bool {
-	switch p.kind {
-	case pullHostSuffix:
-		// A suffix includes its apex: ".corp.example" matches corp.example too.
-		return normalizedHost == p.host || strings.HasSuffix(normalizedHost, "."+p.host)
-	case pullHostWildcard:
-		// A wildcard requires at least one additional label.
-		return normalizedHost != p.host && strings.HasSuffix(normalizedHost, "."+p.host)
-	default:
-		return normalizedHost == p.host
-	}
+	return pullHostPolicy{policy: netguard.DialPolicy{AllowHosts: raw}}, nil
 }
 
 // checkHost applies the allowlist half of the policy, on the hostname, before
 // any request is built. With an empty allowlist every syntactically valid host
 // passes here; the address-level decision happens at dial time.
 func (p pullHostPolicy) checkHost(host string) error {
-	normalized, err := normalizePullHost(host)
-	if err != nil {
-		return fmt.Errorf("source host %q is invalid", host)
-	}
-	if len(p.patterns) == 0 {
-		return nil
-	}
-	for _, pattern := range p.patterns {
-		if pattern.matches(normalized) {
-			return nil
-		}
-	}
-	return fmt.Errorf("host %q is not in the runner's pull allowlist", host)
-}
-
-// checkIP applies the address half of the policy, at dial time, against the
-// address that is about to be dialed. A configured allowlist entry for the host
-// is an explicit operator decision, so it also permits an address that the
-// default policy blocks (a private source inside the operator's own network is
-// the ordinary reason to configure an allowlist at all).
-func (p pullHostPolicy) checkIP(host string, ip net.IP) error {
-	if len(p.patterns) > 0 {
-		return nil
-	}
-	if pullIPBlocked(ip) {
-		return fmt.Errorf("address %s of host %q is blocked by the runner's default pull policy (a reserved, loopback, private, link-local, or unspecified address); add the host to SupplyPullAllowedHosts to permit it", ip, host)
-	}
-	return nil
-}
-
-// pullBlockedRanges are the ranges the stdlib predicates do not cover but that
-// cannot be a public config source: 100.64.0.0/10 (RFC 6598 shared address
-// space, which contains 100.100.100.200, the Alibaba Cloud metadata service),
-// 198.18.0.0/15 and 192.0.0.0/24 (benchmarking / IETF protocol assignments,
-// which include 192.0.0.192 and the metadata addresses some clouds use), and
-// 240.0.0.0/4 (reserved, which contains the 255.255.255.255 broadcast).
-var pullBlockedRanges = []*net.IPNet{
-	{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)},
-	{IP: net.IPv4(198, 18, 0, 0), Mask: net.CIDRMask(15, 32)},
-	{IP: net.IPv4(192, 0, 0, 0), Mask: net.CIDRMask(24, 32)},
-	{IP: net.IPv4(240, 0, 0, 0), Mask: net.CIDRMask(4, 32)},
+	return netguard.CheckHost(p.policy, host)
 }
 
 // pullIPBlocked reports whether an address is unreachable-by-design from a
-// runner under the default policy. Multicast and the unspecified address are
-// included as destinations that cannot be a config source at all.
+// runner under the default policy. It delegates to the shared netguard tables
+// so a range added there is never missing here.
 func pullIPBlocked(ip net.IP) bool {
-	if ip.IsLoopback() ||
-		ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() || // includes 169.254.169.254, the metadata service
-		ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() ||
-		ip.IsUnspecified() ||
-		ip.IsMulticast() {
+	addr, ok := netguard.AddrFromIP(ip)
+	if !ok {
 		return true
 	}
-	for _, r := range pullBlockedRanges {
-		if r.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-// normalizePullHost canonicalizes a hostname for matching. It mirrors
-// node/internal/action/host_policy.go's normalizeHostOnly: ports have already
-// been stripped by the caller, IP literals are canonicalized, and anything
-// carrying a scheme, path, credential, or whitespace is rejected rather than
-// matched loosely.
-func normalizePullHost(raw string) (string, error) {
-	if raw == "" || raw != strings.TrimSpace(raw) || strings.ContainsAny(raw, "/\\?#@") || strings.ContainsAny(raw, " \t\r\n") {
-		return "", errors.New("invalid host")
-	}
-	host := strings.TrimSuffix(strings.TrimPrefix(raw, "["), "]")
-	if strings.ContainsAny(host, "[]") {
-		return "", errors.New("invalid host")
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return strings.ToLower(ip.String()), nil
-	}
-	if strings.Contains(host, ":") || len(host) > 253 {
-		return "", errors.New("invalid host")
-	}
-	for _, label := range strings.Split(host, ".") {
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return "", errors.New("invalid host")
-		}
-		for _, r := range label {
-			if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
-				return "", errors.New("invalid host")
-			}
-		}
-	}
-	return strings.ToLower(host), nil
+	return netguard.IsBlocked(addr)
 }
