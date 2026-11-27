@@ -117,9 +117,36 @@ func (n *CDPNode) Descriptor() types.Descriptor {
 			{Name: "entry_url", DisplayName: "Entry URL", Type: types.ParamString, Required: true,
 				Group: "target", Constraints: nodeinternal.Format(nodeinternal.FormatURL)},
 			{Name: "seed_cookies", DisplayName: "Seed Cookies", Type: types.ParamArray, Group: "harvest"},
-			{Name: "plan", DisplayName: "Navigation Plan", Type: types.ParamObject, Group: "harvest"},
-			{Name: "harvest", DisplayName: "Harvest Rules", Type: types.ParamObject, Group: "harvest"},
-			{Name: "ttl", DisplayName: "TTL Rules", Type: types.ParamObject, Group: "harvest"},
+			{Name: "plan", DisplayName: "Navigation Plan", Type: types.ParamObject, Group: "harvest", Fields: []types.ParamSpec{
+				{Name: "navigate", Type: types.ParamObject, Fields: []types.ParamSpec{
+					{Name: "wait_selector", Type: types.ParamString},
+					{Name: "settle_ms", Type: types.ParamNumber},
+				}},
+				{Name: "fallback", Type: types.ParamObject, Fields: []types.ParamSpec{
+					{Name: "navigate_to_root", Type: types.ParamBool},
+					{Name: "reload", Type: types.ParamBool},
+					{Name: "settle_ms", Type: types.ParamNumber},
+				}},
+				{Name: "retries", Type: types.ParamNumber},
+				{Name: "retry_backoff_ms", Type: types.ParamNumber},
+				{Name: "retry_on", Type: types.ParamArray, Item: nodeinternal.StringItem()},
+			}},
+			{Name: "harvest", DisplayName: "Harvest Rules", Type: types.ParamObject, Group: "harvest", Fields: []types.ParamSpec{
+				{Name: "cookie_urls", Type: types.ParamArray, Item: nodeinternal.StringItem()},
+				{Name: "cookie_name_exclude_prefixes", Type: types.ParamArray, Item: nodeinternal.StringItem()},
+				{Name: "header_exclude", Type: types.ParamArray, Item: nodeinternal.StringItem()},
+				{Name: "request_scope", Type: types.ParamObject, Fields: []types.ParamSpec{
+					{Name: "host", Type: types.ParamString},
+					{Name: "skip_suffixes", Type: types.ParamArray, Item: nodeinternal.StringItem()},
+					{Name: "api_path_patterns", Type: types.ParamArray, Item: nodeinternal.StringItem()},
+					{Name: "whole_host_match", Type: types.ParamBool},
+				}},
+			}},
+			{Name: "ttl", DisplayName: "TTL Rules", Type: types.ParamObject, Group: "harvest", Fields: []types.ParamSpec{
+				{Name: "early_expire_ratio", Type: types.ParamNumber},
+				{Name: "early_expire_min_ms", Type: types.ParamNumber},
+				{Name: "credential_ttl_cap_ms", Type: types.ParamNumber},
+			}},
 			{Name: "target_host", DisplayName: "Target Host", Type: types.ParamString, Group: "target"},
 			// optionalMilliseconds rejects zero and negative values.
 			{Name: "timeout_ms", DisplayName: "Navigate Timeout (ms)", Type: types.ParamNumber, Default: 30000,

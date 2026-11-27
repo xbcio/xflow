@@ -98,7 +98,10 @@ func (n *GRPCNode) Descriptor() types.Descriptor {
 			{Name: "metadata", DisplayName: "Metadata", Type: types.ParamObject, Required: false, Description: "gRPC metadata (headers)",
 				Group: "request"},
 			{Name: "options", DisplayName: "Options", Type: types.ParamObject, Required: false, Description: "Dial/call options (timeout, tls, etc.)",
-				Group: "advanced"},
+				Group: "advanced", Fields: []types.ParamSpec{
+					{Name: "timeout", DisplayName: "Timeout", Type: types.ParamString, Description: "Dial/call timeout as a Go duration string", Widget: nodeinternal.WidgetDuration},
+					{Name: "tls", DisplayName: "TLS", Type: types.ParamBool, Description: "Use TLS transport credentials"},
+				}},
 		},
 		Groups: []types.GroupSpec{
 			{Key: "request", DisplayName: "Request"},

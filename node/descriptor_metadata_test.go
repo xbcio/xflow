@@ -471,7 +471,7 @@ func TestBuiltinDescriptorMetadataConsistent(t *testing.T) {
 func checkParamSpec(t *testing.T, where string, p types.ParamSpec, siblings []types.ParamSpec, groups map[string]bool) {
 	t.Helper()
 	switch p.Type {
-	case types.ParamString, types.ParamNumber, types.ParamBool, types.ParamArray, types.ParamObject:
+	case types.ParamString, types.ParamNumber, types.ParamBool, types.ParamArray, types.ParamObject, types.ParamAny:
 	default:
 		t.Errorf("%s: unknown Type %q", where, p.Type)
 	}
@@ -650,19 +650,16 @@ func jsonFallbackParams(typ string, params []types.ParamSpec, prefix string) []s
 // degrade list": exactly these params fall back to the JSON editor.
 func TestBuiltinJSONFallbackMatchesDesign(t *testing.T) {
 	want := []string{
-		"xflow.browser.cdp.harvest",
-		"xflow.browser.cdp.plan",
+		// browser plan/harvest/ttl, grpc options and http options/body are no
+		// longer JSON fallbacks: their Fields are declared now (body is
+		// ParamAny, which is not an object at all).
 		"xflow.browser.cdp.seed_cookies",
-		"xflow.browser.cdp.ttl",
 		"xflow.database.data",
 		"xflow.database.where",
 		"xflow.end.output",
 		"xflow.function.params",
 		"xflow.grpc.metadata",
-		"xflow.grpc.options",
 		"xflow.grpc.request",
-		"xflow.http.body",
-		"xflow.http.options",
 		"xflow.map.body",
 		"xflow.notification.data",
 		"xflow.transform.set.fields",

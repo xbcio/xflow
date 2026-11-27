@@ -166,14 +166,22 @@ func (n *ScriptNode) Descriptor() types.Descriptor {
 				Group: "environment", Item: nodeinternal.StringItem(), Widget: nodeinternal.WidgetCredentialSelect},
 			{Name: "roots", DisplayName: "Roots", Type: types.ParamArray, Required: false, Description: "Expression roots the script reads; omit to send the whole environment",
 				Group: "environment", Item: nodeinternal.StringItem()},
+			// Accepted by the handler as either a Go duration string or a
+			// positive number of seconds (readScriptTimeout). ParamAny keeps
+			// strict validation from imposing one shape on a value the handler
+			// deliberately accepts in two.
+			{Name: "timeout", DisplayName: "Timeout", Type: types.ParamAny, Required: false,
+				Description: "Per-execution timeout as a Go duration string (\"30s\") or a number of seconds; clamped by the active script policy",
+				Group:       "environment", Widget: nodeinternal.WidgetDuration},
 		},
 		Groups: []types.GroupSpec{
 			{Key: "source", DisplayName: "Source"},
 			{Key: "environment", DisplayName: "Environment"},
 		},
-		OneOf:   []types.OneOfGroup{{Params: []string{"code", "artifact_digest", artifactFilePathParam}, Mode: types.OneOfExactly}},
-		Inputs:  []types.PortSpec{{Name: "main", DisplayName: "Main"}},
-		Outputs: []types.PortSpec{{Name: "main", DisplayName: "Main"}, {Name: "error", DisplayName: "Error"}},
+		OneOf:                []types.OneOfGroup{{Params: []string{"code", "artifact_digest", artifactFilePathParam}, Mode: types.OneOfExactly}},
+		AdditionalProperties: true,
+		Inputs:               []types.PortSpec{{Name: "main", DisplayName: "Main"}},
+		Outputs:              []types.PortSpec{{Name: "main", DisplayName: "Main"}, {Name: "error", DisplayName: "Error"}},
 	}
 }
 

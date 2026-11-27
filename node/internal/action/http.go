@@ -180,7 +180,9 @@ func (n *HTTPNode) Descriptor() types.Descriptor {
 			{Name: "authentication", DisplayName: "Authentication", Type: types.ParamString, Required: false, Description: "Credential reference name",
 				Group: "request", Widget: nodeinternal.WidgetCredentialSelect},
 			// parseHTTPMode treats an unset mode as json, hence the nil.
-			{Name: "body", DisplayName: "Body", Type: types.ParamObject, Required: false, Description: "Request body, marshalled to JSON. Ignored when mode=raw",
+			// ParamAny because the body is encoded from whatever JSON value the
+			// author supplies: an object, an array or even a primitive.
+			{Name: "body", DisplayName: "Body", Type: types.ParamAny, Required: false, Description: "Request body, marshalled to JSON. Ignored when mode=raw",
 				Group: "request", VisibleWhen: nodeinternal.CondIn(httpModeParam, string(modeJSON), nil)},
 			{Name: "headers", DisplayName: "Headers", Type: types.ParamObject, Required: false, Description: "Request headers",
 				Group: "headers", Widget: nodeinternal.WidgetKeyValue},
@@ -195,7 +197,12 @@ func (n *HTTPNode) Descriptor() types.Descriptor {
 			{Name: "body_b64", DisplayName: "Raw Body (base64)", Type: types.ParamString, Required: false, Description: "Request body as base64-encoded bytes, sent verbatim with no Content-Type added. Only read when mode=raw",
 				Group: "advanced", Widget: nodeinternal.WidgetBase64, VisibleWhen: nodeinternal.CondEq(httpModeParam, string(modeRaw))},
 			{Name: "options", DisplayName: "Options", Type: types.ParamObject, Required: false, Description: "Additional options (timeout, max_response_bytes, disable_redirect, insecure_skip_verify)",
-				Group: "advanced"},
+				Group: "advanced", Fields: []types.ParamSpec{
+					{Name: "timeout", DisplayName: "Timeout", Type: types.ParamString, Description: "Per-request timeout as a Go duration string", Widget: nodeinternal.WidgetDuration},
+					{Name: "max_response_bytes", DisplayName: "Max Response Bytes", Type: types.ParamNumber, Description: "Cap on the buffered response body, in bytes"},
+					{Name: "disable_redirect", DisplayName: "Disable Redirect", Type: types.ParamBool, Description: "Return the first 3xx response instead of following it"},
+					{Name: "insecure_skip_verify", DisplayName: "Insecure Skip Verify", Type: types.ParamBool, Description: "Disable TLS certificate verification (never with authentication or under AgentSafe)"},
+				}},
 		},
 		Groups: []types.GroupSpec{
 			{Key: "request", DisplayName: "Request"},
