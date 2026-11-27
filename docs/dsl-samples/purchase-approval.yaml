@@ -35,9 +35,7 @@
 #   - 宿主注册 collectApprovalTrail 与 buildErrorContext 两个 Go function
 #     （xflow.function 按 function_name 查找，节点本身不带实现）。
 #   - db_conn / internal_api 凭证与 org_service 地址是占位值，需替换。
-#   - xflow.notification 尚未实现投递：节点执行会返回 not implemented 错误。
-#     样例对其设置 on_error: continue，错误不会中断流程；需要真实投递时请改用
-#     xflow.http 或 webhook trigger。
+#   - 通知节点使用 xflow.http 调用示例通知服务；占位地址需替换。
 
 spec: "1.0"
 name: "purchase-approval"
@@ -53,6 +51,7 @@ context:
 
   config:
     org_service: "https://org.internal.example.com"
+    notification_service: "https://notify.internal.example.com"
 
 settings:
   # settings.timeout 是整个执行的预算（整数纳秒，从提交时刻起算，含排队与挂起，
@@ -160,7 +159,7 @@ nodes:
   - name: l1_manager
     type: xflow.approval
     parameters:
-      approvers: ["${{ $nodes['fetch_approvers'].manager_id }}"]
+      approvers: ["${{ $nodes['fetch_approvers'].body.manager_id }}"]
       mode: "any"
       timeout: "${{ $vars.approval_timeout }}"
       timeout_action: reject
@@ -171,7 +170,7 @@ nodes:
   - name: l2_manager
     type: xflow.approval
     parameters:
-      approvers: ["${{ $nodes['fetch_approvers'].manager_id }}"]
+      approvers: ["${{ $nodes['fetch_approvers'].body.manager_id }}"]
       mode: "any"
       timeout: "${{ $vars.approval_timeout }}"
       timeout_action: reject
@@ -179,7 +178,7 @@ nodes:
   - name: l2_director
     type: xflow.approval
     parameters:
-      approvers: ["${{ $nodes['fetch_approvers'].director_id }}"]
+      approvers: ["${{ $nodes['fetch_approvers'].body.director_id }}"]
       mode: "any"
       timeout: "${{ $vars.approval_timeout }}"
       timeout_action: reject
@@ -190,7 +189,7 @@ nodes:
   - name: l3_manager
     type: xflow.approval
     parameters:
-      approvers: ["${{ $nodes['fetch_approvers'].manager_id }}"]
+      approvers: ["${{ $nodes['fetch_approvers'].body.manager_id }}"]
       mode: "any"
       timeout: "${{ $vars.approval_timeout }}"
       timeout_action: reject
@@ -198,7 +197,7 @@ nodes:
   - name: l3_director
     type: xflow.approval
     parameters:
-      approvers: ["${{ $nodes['fetch_approvers'].director_id }}"]
+      approvers: ["${{ $nodes['fetch_approvers'].body.director_id }}"]
       mode: "any"
       timeout: "${{ $vars.approval_timeout }}"
       timeout_action: reject
@@ -206,7 +205,7 @@ nodes:
   - name: l3_vp
     type: xflow.approval
     parameters:
-      approvers: ["${{ $nodes['fetch_approvers'].vp_id }}"]
+      approvers: ["${{ $nodes['fetch_approvers'].body.vp_id }}"]
       mode: "any"
       timeout: "${{ $vars.approval_timeout }}"
       timeout_action: reject
@@ -214,7 +213,7 @@ nodes:
   - name: l3_finance
     type: xflow.approval
     parameters:
-      approvers: ["${{ $nodes['fetch_approvers'].finance_id }}"]
+      approvers: ["${{ $nodes['fetch_approvers'].body.finance_id }}"]
       mode: "any"
       timeout: "${{ $vars.approval_timeout }}"
       timeout_action: reject
@@ -297,17 +296,17 @@ nodes:
         approval_chain: "${{ toJSON($nodes['collect_approved_trail'].chain) }}"
 
   - name: notify_approved
-    type: xflow.notification
-    # 投递尚未实现，执行会报错；continue 让审批通过后的流程走完。
+    type: xflow.http
     on_error: continue
     parameters:
-      channel: email
-      to: "${{ $params.applicant_id }}"
-      # 通知节点读的是 message（正文），没有 template 参数——写了不会生效。
-      subject: "采购申请已通过：{{ $params.title }}"
-      message: "您的采购申请《{{ $params.title }}》已通过审批。"
-      data:
-        approval_chain: "${{ $nodes['collect_approved_trail'].chain }}"
+      method: POST
+      url: "{{ $config.notification_service }}/email"
+      body:
+        to: "${{ $params.applicant_id }}"
+        subject: "采购申请已通过：{{ $params.title }}"
+        message: "您的采购申请《{{ $params.title }}》已通过审批。"
+        data:
+          approval_chain: "${{ $nodes['collect_approved_trail'].chain }}"
 
   # 驳回在此汇合：各审批节点的 rejected 出口（含 timeout_action: reject 的超时
   # 自动驳回），外加并行档位里 l3_final_check 的 rejected。顺序档位互斥，但
@@ -359,18 +358,18 @@ nodes:
         reject_reason: "${{ $nodes['collect_rejected_trail'].reject_reason }}"
 
   - name: notify_rejected
-    type: xflow.notification
-    # 投递尚未实现，执行会报错；continue 让驳回后的流程走完。
+    type: xflow.http
     on_error: continue
     parameters:
-      channel: email
-      to: "${{ $params.applicant_id }}"
-      # 通知节点读的是 message（正文），没有 template 参数——写了不会生效。
-      subject: "采购申请已驳回：{{ $params.title }}"
-      message: "您的采购申请《{{ $params.title }}》已被驳回，原因：{{ $nodes['collect_rejected_trail'].reject_reason ?? '见审批意见' }}"
-      data:
-        approval_chain: "${{ $nodes['collect_rejected_trail'].chain }}"
-        reject_reason: "${{ $nodes['collect_rejected_trail'].reject_reason }}"
+      method: POST
+      url: "{{ $config.notification_service }}/email"
+      body:
+        to: "${{ $params.applicant_id }}"
+        subject: "采购申请已驳回：{{ $params.title }}"
+        message: "您的采购申请《{{ $params.title }}》已被驳回，原因：{{ $nodes['collect_rejected_trail'].reject_reason ?? '见审批意见' }}"
+        data:
+          approval_chain: "${{ $nodes['collect_rejected_trail'].chain }}"
+          reject_reason: "${{ $nodes['collect_rejected_trail'].reject_reason }}"
 
   - name: final_merge
     type: xflow.merge
@@ -421,17 +420,17 @@ nodes:
         error_message: "${{ $nodes['handle_error'].message }}"
 
   - name: notify_error
-    type: xflow.notification
-    # 投递尚未实现，执行会报错；continue 让异常处理流程走完。
+    type: xflow.http
     on_error: continue
     parameters:
-      channel: email
-      to: "${{ $params.applicant_id }}"
-      # 通知节点读的是 message（正文），没有 template 参数——写了不会生效。
-      subject: "采购申请处理异常：{{ $params.title }}"
-      message: "您的采购申请《{{ $params.title }}》处理时发生异常，请联系管理员。"
-      data:
-        error: "${{ $nodes['handle_error'].message }}"
+      method: POST
+      url: "{{ $config.notification_service }}/email"
+      body:
+        to: "${{ $params.applicant_id }}"
+        subject: "采购申请处理异常：{{ $params.title }}"
+        message: "您的采购申请《{{ $params.title }}》处理时发生异常，请联系管理员。"
+        data:
+          error: "${{ $nodes['handle_error'].message }}"
 
 # ──────────────────────────────────────
 # 连接定义
