@@ -124,6 +124,13 @@ type Graph struct {
 	// def after node_templates expansion. Like warnings it belongs to one
 	// compilation, so it is neither serialized nor hashed.
 	expandedDef *types.WorkflowDef
+
+	// limits records the resource ceilings this graph was compiled under, or
+	// nil when the compilation ran unbounded. It travels with the graph so a
+	// replica that decodes the snapshot enforces the same runtime ceilings.
+	// Nil is omitted from the wire format and the hash, keeping every
+	// pre-existing graph byte-identical.
+	limits *CompileLimits
 }
 
 // BodyAt returns the projected body package for the node at nodeIdx, or nil

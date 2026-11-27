@@ -39,6 +39,12 @@ type CompileOptions struct {
 	// for this compilation. Nil falls back to the direct fields, then to the
 	// process AgentSafe config.
 	NodeTypePolicy *NodeTypePolicy
+
+	// Limits applies server-enforced resource ceilings. Nil falls back to the
+	// conservative DefaultCompileLimits when AgentSafe is active (explicitly
+	// or through the process-wide preset), and leaves the compile unbounded
+	// otherwise. Existing zero-value callers are therefore unchanged.
+	Limits *CompileLimits
 }
 
 // CompileWithOptions compiles with explicit non-DSL options.

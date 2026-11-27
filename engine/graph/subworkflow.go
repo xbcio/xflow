@@ -281,9 +281,18 @@ func checkSubWorkflowReferences(ctx context.Context, g *Graph, memo *subWorkflow
 		path[name] = true
 	}
 	chain := []string{g.Name()}
+	// heights memoizes the deepest reference chain below one resolved
+	// (name, version) target. Without it a diamond DAG of depth d and width k
+	// is walked k^d times: the same target is fully re-explored once per path
+	// that reaches it. The height is context-free, so it can be reused; cycle
+	// detection stays a DFS on the current path (and a target proven clean
+	// cannot be part of a cycle, which is why a memoized node needs no
+	// re-entry).
+	heights := make(map[subWorkflowRefKey]int)
 
-	var walk func(from *Graph, depth int) error
-	walk = func(from *Graph, depth int) error {
+	var walk func(from *Graph, depth int) (int, error)
+	walk = func(from *Graph, depth int) (int, error) {
+		maxHeight := 0
 		for i := 0; i < from.NodeCount(); i++ {
 			nd := from.NodeAt(i)
 			if nd.Type != types.SubWorkflowNodeType {
@@ -298,28 +307,45 @@ func checkSubWorkflowReferences(ctx context.Context, g *Graph, memo *subWorkflow
 				continue
 			}
 			if path[name] {
-				return fmt.Errorf("%w: %s", ErrSubWorkflowCycle,
+				return 0, fmt.Errorf("%w: %s", ErrSubWorkflowCycle,
 					strings.Join(append(chain, name), " -> "))
 			}
 			if depth+1 > DefaultMaxSubWorkflowDepth {
-				return fmt.Errorf("%w: %s would exceed %d",
+				return 0, fmt.Errorf("%w: %s would exceed %d",
 					ErrSubWorkflowDepth, strings.Join(append(chain, name), " -> "), DefaultMaxSubWorkflowDepth)
 			}
 			target, err := memo.resolve(ctx, name, version)
 			if err != nil {
-				return fmt.Errorf("node %q of workflow %q: resolve sub-workflow %q: %w",
+				return 0, fmt.Errorf("node %q of workflow %q: resolve sub-workflow %q: %w",
 					nd.Name, from.Name(), name, err)
 			}
-			path[name] = true
-			chain = append(chain, name)
-			err = walk(target.Graph, depth+1)
-			chain = chain[:len(chain)-1]
-			delete(path, name)
-			if err != nil {
-				return err
+			keyVersion := version
+			if target.Version != "" {
+				keyVersion = target.Version
+			}
+			key := subWorkflowRefKey{name: name, version: keyVersion}
+			height, memoized := heights[key]
+			if !memoized {
+				path[name] = true
+				chain = append(chain, name)
+				height, err = walk(target.Graph, depth+1)
+				chain = chain[:len(chain)-1]
+				delete(path, name)
+				if err != nil {
+					return 0, err
+				}
+				heights[key] = height
+			}
+			if depth+1+height > DefaultMaxSubWorkflowDepth {
+				return 0, fmt.Errorf("%w: %s would exceed %d",
+					ErrSubWorkflowDepth, strings.Join(append(chain, name), " -> "), DefaultMaxSubWorkflowDepth)
+			}
+			if height+1 > maxHeight {
+				maxHeight = height + 1
 			}
 		}
-		return nil
+		return maxHeight, nil
 	}
-	return walk(g, 0)
+	_, err := walk(g, 0)
+	return err
 }

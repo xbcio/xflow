@@ -195,9 +195,27 @@ func compile(ctx context.Context, def *types.WorkflowDef, resolver SubWorkflowRe
 	if def == nil {
 		return nil, errors.New("workflow definition is nil")
 	}
+	limits, limitsActive := effectiveCompileLimits(options)
+	agentSafe := false
+	if policy, active := effectiveNodeTypePolicy(options); active && policy.AgentSafe {
+		agentSafe = true
+	}
+	// Enforce the ceilings BEFORE expansion: a definition that is already over
+	// budget must not cause the compiler to allocate the expanded template
+	// parameters or sub-graph bodies the ceiling exists to bound.
+	if limitsActive {
+		if err := enforceDefinitionBudget(def, limits, "pre-expansion"); err != nil {
+			return nil, err
+		}
+	}
 	def, err := ExpandNodeTemplates(def)
 	if err != nil {
 		return nil, err
+	}
+	if limitsActive {
+		if err := enforceDefinitionBudget(def, limits, "expanded"); err != nil {
+			return nil, err
+		}
 	}
 	if err := validateNodeTypePolicy(def, options); err != nil {
 		return nil, err
@@ -223,10 +241,6 @@ func compile(ctx context.Context, def *types.WorkflowDef, resolver SubWorkflowRe
 	if err := validateWorkflowRunnerSelector(def.RunnerSelector); err != nil {
 		return nil, err
 	}
-	agentSafe := false
-	if policy, active := effectiveNodeTypePolicy(options); active && policy.AgentSafe {
-		agentSafe = true
-	}
 	if err := validateCredentialRefs(def, agentSafe); err != nil {
 		return nil, err
 	}
@@ -244,6 +258,7 @@ func compile(ctx context.Context, def *types.WorkflowDef, resolver SubWorkflowRe
 		name:            def.Name,
 		workflowVersion: def.Version,
 		compilerVersion: compilerVersion,
+		limits:          limits,
 		nodes:           make([]NodeMeta, n),
 		index:           make(map[string]int, n),
 		entryIndexes:    make(map[string]int),
@@ -274,6 +289,13 @@ func compile(ctx context.Context, def *types.WorkflowDef, resolver SubWorkflowRe
 			return nil, fmt.Errorf("settings.timeout must be >= 0, got %v", def.Settings.Timeout)
 		}
 		g.timeout = def.Settings.Timeout
+	}
+	// AgentSafe treats an omitted execution budget as a bounded one: without
+	// this an agent-authored definition could run forever. Explicit server
+	// limits that leave DefaultExecutionTimeout zero keep the legacy
+	// "omitted means unbounded" semantics.
+	if limitsActive && agentSafe && g.timeout == 0 && limits.DefaultExecutionTimeout > 0 {
+		g.timeout = limits.DefaultExecutionTimeout
 	}
 
 	// Reject reserved "xflow.group_*" types in user-authored workflows. These

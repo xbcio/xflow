@@ -407,6 +407,7 @@ func assignGraphHash(g *Graph) error {
 		UnitInDegree:           g.unitInDegree,
 		SupplyRefs:             g.supplyRefs,
 		NodesRefs:              g.nodesRefs,
+		Limits:                 g.limits,
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -471,6 +472,11 @@ type graphHashPayload struct {
 	// every pre-existing graph's hash payload would gain "NodesRefs":null and
 	// its graphHash would change, breaking all persisted execution hashes.
 	NodesRefs map[int][]string `json:",omitempty"`
+	// Limits is nil for every graph compiled without ceilings, so omitempty
+	// keeps those hashes unchanged. A graph that DOES carry ceilings hashes
+	// differently, which is correct: the ceilings are part of what the runtime
+	// honours.
+	Limits *CompileLimits `json:",omitempty"`
 }
 
 // graphSerializedForm is the on-wire / at-rest JSON representation of a Graph.
@@ -538,6 +544,9 @@ type graphSerializedForm struct {
 	NodesRefs map[int][]string `json:"nodes_refs,omitempty"`
 	// Params carries the top-level params schema; see Graph.params.
 	Params map[string]types.ParamDef `json:"params,omitempty"`
+	// Limits records the ceilings this graph was compiled under. Omitted when
+	// nil so a graph compiled without limits keeps its existing wire shape.
+	Limits *CompileLimits `json:"limits,omitempty"`
 }
 
 // MarshalJSON implements json.Marshaler so that encoding/json can serialize a
@@ -579,6 +588,7 @@ func (g *Graph) MarshalJSON() ([]byte, error) {
 		SupplyRefs:             g.supplyRefs,
 		NodesRefs:              g.nodesRefs,
 		Params:                 g.params,
+		Limits:                 g.limits,
 	})
 }
 
@@ -706,6 +716,7 @@ func (g *Graph) UnmarshalJSON(data []byte) error {
 	g.supplyRefs = sf.SupplyRefs
 	g.nodesRefs = sf.NodesRefs
 	g.params = sf.Params
+	g.limits = sf.Limits
 	// Bodies need no line here: they travel inside Nodes as NodeMeta.Body.
 	// Rebuild supplyIndexes from node kinds — the same deterministic derivation
 	// Compile performs, so a round-tripped graph needs no WorkflowDef. The
