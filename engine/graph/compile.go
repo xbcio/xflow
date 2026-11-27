@@ -177,7 +177,7 @@ func SubgraphBodyMembers(params map[string]any) (members []types.NodeDef, ok boo
 // refuses to dispatch it (ErrSubWorkflowUnresolved). Registration paths must
 // use CompileWithResolver instead; see that function.
 func Compile(def *types.WorkflowDef) (*Graph, error) {
-	return compile(context.Background(), def, nil)
+	return compile(context.Background(), def, nil, CompileOptions{})
 }
 
 // CompileWithResolver compiles a definition that may contain xflow.subworkflow
@@ -188,15 +188,18 @@ func Compile(def *types.WorkflowDef) (*Graph, error) {
 // unresolved rather than failing here, because a definition is not invalid
 // just because this caller cannot look other workflows up.
 func CompileWithResolver(ctx context.Context, def *types.WorkflowDef, resolver SubWorkflowResolver) (*Graph, error) {
-	return compile(ctx, def, resolver)
+	return compile(ctx, def, resolver, CompileOptions{})
 }
 
-func compile(ctx context.Context, def *types.WorkflowDef, resolver SubWorkflowResolver) (*Graph, error) {
+func compile(ctx context.Context, def *types.WorkflowDef, resolver SubWorkflowResolver, options CompileOptions) (*Graph, error) {
 	if def == nil {
 		return nil, errors.New("workflow definition is nil")
 	}
 	def, err := ExpandNodeTemplates(def)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateNodeTypePolicy(def, options); err != nil {
 		return nil, err
 	}
 	n := len(def.Nodes)
