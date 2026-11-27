@@ -32,7 +32,7 @@ func (n *FilterNode) Descriptor() types.Descriptor {
 			Name: "筛选大额订单",
 			Params: map[string]any{
 				"items":     "$input.orders",
-				"condition": "$item.amount >= 100",
+				"condition": "item.amount >= 100",
 			},
 		}},
 		CardSummary: []string{"items", "condition"},
