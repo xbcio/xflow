@@ -1,6 +1,8 @@
 package flow
 
 import (
+	"fmt"
+
 	"github.com/xbcio/xflow/types"
 
 	"context"
@@ -28,10 +30,23 @@ func (n *EndNode) Descriptor() types.Descriptor {
 		DisplayName: "End",
 		Description: "工作流出口，结束当前执行并汇总最终输出。",
 		Category:    "control",
-		Examples:    []types.DescriptorExample{{Name: "无参数", Params: map[string]any{}}},
+		Examples: []types.DescriptorExample{
+			{Name: "无参数", Params: map[string]any{}},
+			{Name: "投影最终输出", Params: map[string]any{
+				"output": map[string]any{
+					"order_id": "{{ $input.order_id }}",
+					"status":   "{{ $input.status }}",
+				},
+			}},
+		},
+		CardSummary: []string{"output"},
 		Kind:        "action",
 		Inputs:      []types.PortSpec{{Name: "main", DisplayName: "Main"}},
 		Outputs:     []types.PortSpec{},
+		Params: []types.ParamSpec{
+			{Name: "output", DisplayName: "Output", Type: types.ParamObject, Required: false,
+				Description: "Final output object. Template-evaluable; when omitted the upstream $input is passed through."},
+		},
 	}
 }
 
@@ -45,6 +60,15 @@ func (n *EndNode) RawParams() any { return nil }
 func (n *EndNode) Execute(_ context.Context, input *types.Input) (*types.Output, error) {
 	if input == nil {
 		return &types.Output{Data: map[string]any{}}, nil
+	}
+	// An explicit output parameter is the deterministic projection the caller
+	// asked for; without one the node keeps its original pass-through shape.
+	if raw, ok := input.Params["output"]; ok && raw != nil {
+		output, ok := raw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("xflow.end: output must be an object, got %T", raw)
+		}
+		return &types.Output{Data: output}, nil
 	}
 	return &types.Output{Data: input.Data}, nil
 }

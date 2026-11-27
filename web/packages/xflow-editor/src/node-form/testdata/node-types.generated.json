@@ -564,10 +564,22 @@
       "display_name": "End",
       "description": "工作流出口，结束当前执行并汇总最终输出。",
       "category": "control",
+      "card_summary": [
+        "output"
+      ],
       "examples": [
         {
           "name": "无参数",
           "params": {}
+        },
+        {
+          "name": "投影最终输出",
+          "params": {
+            "output": {
+              "order_id": "{{ $input.order_id }}",
+              "status": "{{ $input.status }}"
+            }
+          }
         }
       ],
       "ports": {
@@ -578,7 +590,18 @@
           }
         ]
       },
-      "fields": []
+      "fields": [
+        {
+          "name": "output",
+          "path": "/parameters/output",
+          "label": "Output",
+          "type": "object",
+          "help": "Final output object. Template-evaluable; when omitted the upstream $input is passed through.",
+          "expression": {
+            "mode": "template"
+          }
+        }
+      ]
     },
     {
       "spec": "node-form/v1",
@@ -2101,7 +2124,7 @@
         {
           "name": "筛选大额订单",
           "params": {
-            "condition": "$item.amount \u003e= 100",
+            "condition": "item.amount \u003e= 100",
             "items": "$input.orders"
           }
         }

@@ -656,6 +656,7 @@ func TestBuiltinJSONFallbackMatchesDesign(t *testing.T) {
 		"xflow.browser.cdp.ttl",
 		"xflow.database.data",
 		"xflow.database.where",
+		"xflow.end.output",
 		"xflow.function.params",
 		"xflow.grpc.metadata",
 		"xflow.grpc.options",
