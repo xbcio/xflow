@@ -139,6 +139,21 @@ func SuppliesForEntryUnit(g *graph.Graph, unitIdx int) ([]engine.SupplyRequireme
 	if g == nil {
 		return nil, nil
 	}
+	// A webhook trigger's secret_supply names the SupplyResource its HMAC
+	// verification reads. That is a secret by construction even when the supply
+	// node itself was not marked secret, so remember the referenced resources
+	// before walking the supply edges.
+	secretResources := map[string]struct{}{}
+	walkEntryUnitNodes(g, unitIdx, func(nodeIdx int) {
+		meta := g.NodeAt(nodeIdx)
+		if meta.Type != "xflow.trigger.webhook" {
+			return
+		}
+		if name, ok := meta.Parameters["secret_supply"].(string); ok && name != "" {
+			secretResources[name] = struct{}{}
+		}
+	})
+
 	byNode := map[string]engine.SupplyRequirement{}
 	var pullErr error
 	walkEntryUnitNodes(g, unitIdx, func(nodeIdx int) {
@@ -156,10 +171,14 @@ func SuppliesForEntryUnit(g *graph.Graph, unitIdx int) ([]engine.SupplyRequireme
 				continue
 			}
 			meta := g.NodeAt(si)
+			resource := supply.ResourceName(supplyName, meta.Parameters)
+			_, secretResource := secretResources[resource]
+			_, secretNode := secretResources[supplyName]
 			req := engine.SupplyRequirement{
 				Node:         supplyName,
-				Resource:     supply.ResourceName(supplyName, meta.Parameters),
+				Resource:     resource,
 				RequireReady: supply.RequireReady(meta.Parameters),
+				Secret:       supply.Secret(meta.Parameters) || secretResource || secretNode,
 			}
 			if meta.Type == types.SupplyPullNodeType {
 				src, err := types.ParseSupplyPullSource(meta.Parameters)

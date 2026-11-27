@@ -19,6 +19,9 @@ import (
 func supplyPullDef() *types.WorkflowDef {
 	return &types.WorkflowDef{
 		Name: "wf-pull",
+		Credentials: map[string]types.CredentialDef{
+			"rules_token": {Name: "rules_token"},
+		},
 		Nodes: []types.NodeDef{
 			{Name: "src", Type: "kafka.source", Kind: types.NodeKindTrigger,
 				RunnerSelector: &types.RunnerSelector{MatchLabels: map[string]string{"role": "ingest"}}},

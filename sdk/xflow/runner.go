@@ -228,8 +228,26 @@ type RunnerConfig struct {
 
 	// Credentials holds named credential maps (driver/dsn, token/base_url, …)
 	// exposed to node handlers by name. Its presence also causes a
-	// ResourcePool to be constructed.
+	// ResourcePool to be constructed. It is the legacy single-tenant form; see
+	// NamespacedCredentials for the structural multi-tenant form.
 	Credentials map[string]map[string]any
+
+	// NamespacedCredentials is the namespaced-only credential source. When it is
+	// non-nil, Credentials is ignored and an unknown namespace or name resolves
+	// to nil: there is deliberately no fallback, because a fallback is exactly
+	// how one tenant's credential reaches another tenant's node. The zero value
+	// (nil) preserves the legacy behavior.
+	NamespacedCredentials map[namespace.Namespace]map[string]map[string]any
+
+	// NamespaceStrictCredentials isolates legacy Credentials to
+	// namespace.Default. Unknown namespaces resolve to nil. NamespacedCredentials
+	// being non-nil implies this.
+	NamespaceStrictCredentials bool
+
+	// CredentialPolicies binds a credential to the node types and destinations
+	// that may use it. The map is keyed by "namespace/name" or by bare name;
+	// the namespaced key wins when both match. See types.CredentialPolicy.
+	CredentialPolicies map[string]types.CredentialPolicy
 
 	// ResourcePoolConfig tunes the pooled *sql.DB / *grpc.ClientConn cache used
 	// by DatabaseNode and GRPCNode. The zero value uses documented defaults.
@@ -929,11 +947,22 @@ func buildRunnerServiceConfig(cfg RunnerConfig, opts ...RunnerOption) (runnersvc
 		}
 		svcCfg.ResourcePool = newRunnerResourcePool(poolCfg)
 	}
-	if len(cfg.Credentials) > 0 {
+	if len(cfg.Credentials) > 0 || cfg.NamespacedCredentials != nil || cfg.NamespaceStrictCredentials {
 		// Captured in the closure; never logged or surfaced in errors.
-		creds := cfg.Credentials
-		svcCfg.CredentialResolver = func(_ namespace.Namespace, name string) map[string]any {
-			return creds[name]
+		legacy := cfg.Credentials
+		namespaced := cfg.NamespacedCredentials
+		strict := cfg.NamespaceStrictCredentials || namespaced != nil
+		svcCfg.CredentialResolver = func(ns namespace.Namespace, name string) map[string]any {
+			return types.ResolveNamespacedCredential(legacy, namespaced, strict, ns, name)
+		}
+		svcCfg.NamespacedCredentials = namespaced
+		svcCfg.NamespaceStrictCredentials = strict
+	}
+	if len(cfg.CredentialPolicies) > 0 {
+		policies := cfg.CredentialPolicies
+		svcCfg.CredentialPolicies = policies
+		svcCfg.CredentialPolicyResolver = func(ns namespace.Namespace, name string) *types.CredentialPolicy {
+			return types.ResolveCredentialPolicy(policies, ns, name)
 		}
 	}
 
@@ -1025,6 +1054,13 @@ func wireRunnerTriggerHosting(svcCfg *runnersvc.Config, cfg RunnerConfig, o *run
 	if err != nil {
 		return err
 	}
+	// Carry the structural credential configuration onto the pull path as well:
+	// this fetcher resolves the `authentication` name for xflow.supply.http, and
+	// a name that resolves in one namespace must not resolve in another.
+	pullFetcher.NamespacedCredentials = cfg.NamespacedCredentials
+	pullFetcher.NamespaceStrict = cfg.NamespaceStrictCredentials || cfg.NamespacedCredentials != nil
+	pullFetcher.CredentialPolicies = cfg.CredentialPolicies
+	pullFetcher.CredentialPolicyResolver = svcCfg.CredentialPolicyResolver
 	// The pull counter is recorded by the fetcher, not by the gate's fanout:
 	// the gate counts who asked for a fetch, the fetcher counts whether the
 	// external source answered (xflow_supply_pull_fetch_total).

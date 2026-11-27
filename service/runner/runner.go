@@ -114,6 +114,16 @@ type Config struct {
 	// runs so nodes can resolve named credentials via input.Credential(name).
 	// nil means no resolver; existing behavior is unchanged.
 	CredentialResolver func(namespace namespace.Namespace, name string) map[string]any
+	// NamespacedCredentials is the namespaced-only credential source. When set,
+	// the executor ignores CredentialResolver and never falls back to it for an
+	// unknown namespace. NamespaceStrictCredentials isolates a legacy resolver
+	// to namespace.Default.
+	NamespacedCredentials      map[namespace.Namespace]map[string]map[string]any
+	NamespaceStrictCredentials bool
+	// CredentialPolicies binds credentials to permitted node types and
+	// destinations. CredentialPolicyResolver, when set, takes precedence.
+	CredentialPolicies       map[string]types.CredentialPolicy
+	CredentialPolicyResolver func(namespace namespace.Namespace, name string) *types.CredentialPolicy
 	// Namespaces lists the namespaces this runner is willing to serve. Empty or nil
 	// means ["default"] for single-namespace compatibility.
 	Namespaces []namespace.Namespace
@@ -291,9 +301,28 @@ func New(client ProtocolClient, registry engine.HandlerRegistry, config Config) 
 	if config.ShutdownTimeout > 0 {
 		shutdownTimeout = config.ShutdownTimeout
 	}
+	executorOpts := []execution.RunnerOption{
+		execution.WithResourcePool(config.ResourcePool),
+		execution.WithArtifactCodeResolver(config.ArtifactCodeResolver),
+		execution.WithTimeoutObserver(config.TimeoutObserver),
+	}
+	if config.NamespacedCredentials != nil {
+		executorOpts = append(executorOpts, execution.WithNamespacedCredentials(config.NamespacedCredentials))
+	} else if config.CredentialResolver != nil {
+		executorOpts = append(executorOpts, execution.WithCredentialResolver(config.CredentialResolver))
+	}
+	if config.NamespaceStrictCredentials {
+		executorOpts = append(executorOpts, execution.WithNamespaceStrictCredentials(true))
+	}
+	if len(config.CredentialPolicies) > 0 {
+		executorOpts = append(executorOpts, execution.WithCredentialPolicies(config.CredentialPolicies))
+	}
+	if config.CredentialPolicyResolver != nil {
+		executorOpts = append(executorOpts, execution.WithCredentialPolicyResolver(config.CredentialPolicyResolver))
+	}
 	r := &Runner{
 		client:            client,
-		executor:          execution.NewRunner(registry, execution.WithResourcePool(config.ResourcePool), execution.WithCredentialResolver(config.CredentialResolver), execution.WithArtifactCodeResolver(config.ArtifactCodeResolver), execution.WithTimeoutObserver(config.TimeoutObserver)),
+		executor:          execution.NewRunner(registry, executorOpts...),
 		config:            config,
 		tracer:            tracer,
 		activationTracker: config.ActivationTracker,

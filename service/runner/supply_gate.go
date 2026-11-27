@@ -122,6 +122,12 @@ type SupplyGate struct {
 	// hostedKeys).
 	resources sync.Map // supply.Key -> string(resource name)
 
+	// secrets marks supply keys whose content must never reach the $supplies
+	// expression view. It is keyed separately from resources/declarations so a
+	// later declaration cannot un-mark content another workflow already
+	// declared secret: the safe direction is monotonic.
+	secrets sync.Map // supply.Key -> struct{}
+
 	// declarations records, per supply key, the last declaration this runner
 	// admitted for it: which workflow declared it, and — for a pull node — the
 	// parsed fetch source. The registry cache is keyed by (namespace, node name)
@@ -161,6 +167,12 @@ func NewSupplyGate(f SupplyFetcher, reg *supply.Registry, logger *slog.Logger) *
 		reg = supply.Default
 	}
 	return &SupplyGate{fetcher: f, registry: reg, logger: logger}
+}
+
+// isSecret reports whether a supply key was declared secret by any activation.
+func (g *SupplyGate) isSecret(k supply.Key) bool {
+	_, ok := g.secrets.Load(k)
+	return ok
 }
 
 // DefaultSupplyPollInterval is the supply TTL poll period used when the
@@ -496,6 +508,9 @@ func (g *SupplyGate) AdmitWithDeclarations(ctx context.Context, workflowID strin
 		// resource name is known. Recording it even when a fetch fails or a
 		// consumer rejects keeps the hint path able to retry with the right name.
 		g.resources.Store(k, req.Resource)
+		if req.Secret {
+			g.secrets.Store(k, struct{}{})
+		}
 		// Record how this key's content is obtained before fetching it: the
 		// fetch below is routed by that record, and a conflicting declaration
 		// (another workflow pointing this key at a different source) declines
@@ -553,6 +568,7 @@ func (g *SupplyGate) AdmitWithDeclarations(ctx context.Context, workflowID strin
 			Hash:      hash,
 			Revision:  revision,
 			FetchedAt: time.Now(),
+			Secret:    g.isSecret(k),
 		}); err != nil {
 			// A consumer rejected the content (e.g. wasm configure returned -1).
 			// The snapshot is cached regardless, but a consumer that could not
@@ -842,7 +858,7 @@ func (g *SupplyGate) refreshOne(ctx context.Context, k supply.Key, wantHash, sou
 	g.notifyFetch(ctx, resource, "ok", source)
 	if err := g.registry.Apply(ctx, supply.Snapshot{
 		Namespace: k.Namespace, Name: k.Name, Content: content, Hash: fetchedHash,
-		Revision: revision, FetchedAt: time.Now(),
+		Revision: revision, FetchedAt: time.Now(), Secret: g.isSecret(k),
 	}); err != nil {
 		// A consumer rejected it (e.g. the wasm canary said no). last-good is
 		// preserved by construction; the next hint or tick retries.

@@ -84,6 +84,17 @@ type PullSupplyFetcher struct {
 	// CredentialResolver: a known gap (a same-named credential in another
 	// namespace resolves to the same map), documented in DEPLOYMENT-TOPOLOGIES.
 	Credentials func(namespace.Namespace, string) map[string]any
+	// NamespacedCredentials, when non-nil, is the only credential source: an
+	// unknown namespace or name resolves to nil and never falls back to
+	// Credentials. This mirrors execution.Runner's structural isolation.
+	NamespacedCredentials map[namespace.Namespace]map[string]map[string]any
+	// NamespaceStrict isolates Credentials to namespace.Default.
+	NamespaceStrict bool
+	// CredentialPolicies is the per-credential authorization envelope, keyed by
+	// "namespace/name" or bare name.
+	CredentialPolicies map[string]types.CredentialPolicy
+	// CredentialPolicyResolver overrides CredentialPolicies when set.
+	CredentialPolicyResolver func(namespace.Namespace, string) *types.CredentialPolicy
 	// TLSClientConfig, when non-nil, replaces the transport's TLS configuration.
 	// Tests use it to trust an httptest server's certificate; production leaves
 	// it nil. It cannot weaken the dial-time address guard.
@@ -281,10 +292,22 @@ func (f *PullSupplyFetcher) fetch(ctx context.Context, k supply.Key, src types.S
 		return nil, "", 0, fmt.Errorf("supply pull: build request for %q: %w", k.Name, pullReason(err))
 	}
 	if src.Authentication != "" {
-		cred := f.resolveCredential(k.Namespace, src.Authentication)
+		cred, policy := f.resolveCredential(k.Namespace, src.Authentication)
 		if cred == nil {
 			return nil, "", 0, fmt.Errorf("supply pull: credential %q is not configured on this runner; refusing to fetch %q anonymously",
 				src.Authentication, k.Name)
+		}
+		if policy != nil {
+			if !policy.AllowsNodeType(types.SupplyPullNodeType) {
+				return nil, "", 0, fmt.Errorf("supply pull: credential %q is not allowed for node type %q",
+					src.Authentication, types.SupplyPullNodeType)
+			}
+			// Check before any bytes are sent. A pull fetch does not follow
+			// redirects, but the same check is the only destination guard this
+			// credential-bound request needs.
+			if err := policy.CheckURL(u); err != nil {
+				return nil, "", 0, fmt.Errorf("supply pull: credential %q: %w", src.Authentication, err)
+			}
 		}
 		if err := applyPullAuth(req, cred); err != nil {
 			return nil, "", 0, fmt.Errorf("supply pull: credential %q: %w", src.Authentication, err)
@@ -334,13 +357,29 @@ func (f *PullSupplyFetcher) fetch(ctx context.Context, k supply.Key, src types.S
 	return body, hash, 0, nil
 }
 
-// resolveCredential looks the name up through the runner's resolver, treating a
-// nil resolver as "this runner has no credentials configured".
-func (f *PullSupplyFetcher) resolveCredential(ns namespace.Namespace, name string) map[string]any {
-	if f.Credentials == nil {
-		return nil
+// resolveCredential looks the name up through the configured source and returns
+// the authorization envelope that governs it. A nil resolver means "this runner
+// has no credentials configured". When NamespacedCredentials is non-nil the
+// lookup is namespaced-only and never falls back to the legacy map.
+func (f *PullSupplyFetcher) resolveCredential(ns namespace.Namespace, name string) (map[string]any, *types.CredentialPolicy) {
+	var cred map[string]any
+	switch {
+	case f.NamespacedCredentials != nil:
+		cred = types.ResolveNamespacedCredential(nil, f.NamespacedCredentials, true, ns, name)
+	case f.Credentials != nil:
+		if f.NamespaceStrict && types.NormalizeCredentialNamespace(ns) != namespace.Default {
+			cred = nil
+		} else {
+			cred = f.Credentials(ns, name)
+		}
 	}
-	return f.Credentials(ns, name)
+	var policy *types.CredentialPolicy
+	if f.CredentialPolicyResolver != nil {
+		policy = f.CredentialPolicyResolver(ns, name)
+	} else {
+		policy = types.ResolveCredentialPolicy(f.CredentialPolicies, ns, name)
+	}
+	return cred, policy
 }
 
 // httpClient builds the one client every fetch uses. Building it once keeps the
