@@ -18,7 +18,25 @@ import (
 	"github.com/xbcio/xflow/types"
 )
 
-const defaultWebhookMaxBodyBytes = int64(1 << 20)
+const (
+	defaultWebhookMaxBodyBytes = int64(1 << 20)
+	// maxWebhookBodyBytesCeiling is the server-enforced hard cap. The DSL may
+	// lower max_body_bytes but never raise it above this value; the compile
+	// pass rejects a larger declaration under active compile limits, and this
+	// clamp covers definitions that predate that check.
+	maxWebhookBodyBytesCeiling = int64(4 << 20)
+)
+
+// clampWebhookMaxBodyBytes applies the hard cap to an already-resolved limit.
+func clampWebhookMaxBodyBytes(max int64) int64 {
+	if max <= 0 {
+		return defaultWebhookMaxBodyBytes
+	}
+	if max > maxWebhookBodyBytesCeiling {
+		return maxWebhookBodyBytesCeiling
+	}
+	return max
+}
 
 // Node is the xflow.trigger.webhook trigger: it registers an HTTP route on the
 // host's WebhookRuntime and emits one TriggerEvent per accepted request.
@@ -102,10 +120,7 @@ func (n *Node) Descriptor() types.Descriptor {
 
 func (n *Node) NodeType() string { return "xflow.trigger.webhook" }
 func (n *Node) RawParams() any {
-	max := n.MaxBodyBytesValue
-	if max <= 0 {
-		max = defaultWebhookMaxBodyBytes
-	}
+	max := clampWebhookMaxBodyBytes(n.MaxBodyBytesValue)
 	params := map[string]any{
 		"method":          n.MethodValue,
 		"path":            n.PathValue,
@@ -185,7 +200,7 @@ func (n *Node) Activate(ctx context.Context, in *types.TriggerActivateInput) (ty
 func webhookMaxBodyBytes(v any) int64 {
 	n, err := cast.ToInt64E(v)
 	if err == nil && n > 0 {
-		return n
+		return clampWebhookMaxBodyBytes(n)
 	}
 	return defaultWebhookMaxBodyBytes
 }
@@ -194,6 +209,7 @@ func readWebhookBody(r io.Reader, max int64) ([]byte, error) {
 	if r == nil {
 		return nil, nil
 	}
+	max = clampWebhookMaxBodyBytes(max)
 	limited := io.LimitReader(r, max+1)
 	body, err := io.ReadAll(limited)
 	if err != nil {
