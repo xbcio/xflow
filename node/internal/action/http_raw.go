@@ -103,6 +103,13 @@ func parseHTTPOptions(input *types.Input) httpOptions {
 				opts.maxResponseBytes = n
 			}
 		}
+		// Server-enforced ceiling: the DSL may lower the response cap but not
+		// raise it above the node's own default. A definition compiled under
+		// AgentSafe is rejected at compile time for a larger value; this clamp
+		// also covers snapshots compiled before that check existed.
+		if opts.maxResponseBytes > defaultMaxResponseBytes {
+			opts.maxResponseBytes = defaultMaxResponseBytes
+		}
 		opts.disableRedirect = cast.ToBool(options["disable_redirect"])
 		opts.insecureSkipVerify = cast.ToBool(options["insecure_skip_verify"])
 	}
