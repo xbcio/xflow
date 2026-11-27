@@ -65,8 +65,20 @@ type Runner struct {
 	registry           engine.HandlerRegistry
 	pool               types.ResourcePool
 	credentialResolver func(namespace namespace.Namespace, name string) map[string]any
-	artifactCode       func(ctx context.Context, digest string) ([]byte, error)
-	timeoutObserver    TimeoutObserver
+	// namespacedCredentials, when non-nil, replaces credentialResolver and is
+	// the ONLY credential source: an unknown namespace or name resolves to nil
+	// rather than falling back to a global map.
+	namespacedCredentials map[namespace.Namespace]map[string]map[string]any
+	// namespaceStrictCredentials isolates legacy credentials to
+	// namespace.Default. It is implied when namespacedCredentials is set.
+	namespaceStrictCredentials bool
+	// credentialPolicies is the per-credential authorization envelope, keyed by
+	// "namespace/name" or bare name.
+	credentialPolicies map[string]types.CredentialPolicy
+	// credentialPolicyResolver overrides credentialPolicies when set.
+	credentialPolicyResolver func(namespace namespace.Namespace, name string) *types.CredentialPolicy
+	artifactCode             func(ctx context.Context, digest string) ([]byte, error)
+	timeoutObserver          TimeoutObserver
 	// tracer instruments in-process task attempts with xflow.local.task. Nil
 	// (the default) means no local span: the embedded dispatcher and the
 	// standalone runner each already open their own attempt span, and a runner
@@ -110,10 +122,84 @@ func WithResourcePool(p types.ResourcePool) RunnerOption {
 // WithCredentialResolver installs a credential resolver that the Runner applies
 // to each Input before invoking the handler. nil = no resolver; nodes calling
 // input.Credential(name) will get nil (existing behavior). The resolver is a
-// pure, idempotent closure keyed by namespace and credential name; it is applied to
-// the shared lease.Input in place (same pattern as the parity test wrappers).
+// pure, idempotent closure keyed by namespace and credential name; it is applied
+// to a per-attempt copy of lease.Input so a recording/filtering wrapper never
+// mutates the lease the engine still holds.
 func WithCredentialResolver(fn func(namespace namespace.Namespace, name string) map[string]any) RunnerOption {
 	return func(r *Runner) { r.credentialResolver = fn }
+}
+
+// WithNamespacedCredentials installs a namespaced-only credential source. When
+// set, the Runner never falls back to WithCredentialResolver or a global map:
+// a namespace or name that is not present resolves to nil. This is the
+// structural multi-tenant isolation rule; use WithCredentialResolver for the
+// legacy single-tenant behavior.
+func WithNamespacedCredentials(creds map[namespace.Namespace]map[string]map[string]any) RunnerOption {
+	return func(r *Runner) {
+		r.namespacedCredentials = creds
+		r.namespaceStrictCredentials = true
+	}
+}
+
+// WithNamespaceStrictCredentials isolates a legacy credential map to
+// namespace.Default. Unknown namespaces resolve to nil instead of reading the
+// global map.
+func WithNamespaceStrictCredentials(strict bool) RunnerOption {
+	return func(r *Runner) { r.namespaceStrictCredentials = strict }
+}
+
+// WithCredentialPolicies installs per-credential authorization envelopes, keyed
+// by "namespace/name" or bare name. Policies are enforced at credential
+// resolution (AllowedNodeTypes) and by the consuming nodes (hosts, URL
+// prefixes, database operations/tables).
+func WithCredentialPolicies(policies map[string]types.CredentialPolicy) RunnerOption {
+	return func(r *Runner) { r.credentialPolicies = policies }
+}
+
+// WithCredentialPolicyResolver installs a dynamic policy resolver. It takes
+// precedence over WithCredentialPolicies.
+func WithCredentialPolicyResolver(fn func(namespace namespace.Namespace, name string) *types.CredentialPolicy) RunnerOption {
+	return func(r *Runner) { r.credentialPolicyResolver = fn }
+}
+
+func (r *Runner) credentialPolicyFor(ns namespace.Namespace, name string) *types.CredentialPolicy {
+	if r == nil {
+		return nil
+	}
+	if r.credentialPolicyResolver != nil {
+		return r.credentialPolicyResolver(ns, name)
+	}
+	return types.ResolveCredentialPolicy(r.credentialPolicies, ns, name)
+}
+
+// resolveCredential applies the namespaced/strict source and the per-credential
+// node-type policy. A credential whose policy does not permit this node type is
+// indistinguishable from an absent credential to the handler, which is the
+// structural guarantee: a database credential cannot be injected into a script
+// or HTTP node even when the workflow names it.
+func (r *Runner) resolveCredential(ns namespace.Namespace, name, nodeType string) map[string]any {
+	if r == nil {
+		return nil
+	}
+	var cred map[string]any
+	switch {
+	case r.namespacedCredentials != nil:
+		cred = types.ResolveNamespacedCredential(nil, r.namespacedCredentials, true, ns, name)
+	case r.credentialResolver != nil:
+		if r.namespaceStrictCredentials && types.NormalizeCredentialNamespace(ns) != namespace.Default {
+			return nil
+		}
+		cred = r.credentialResolver(ns, name)
+	default:
+		return nil
+	}
+	if cred == nil {
+		return nil
+	}
+	if policy := r.credentialPolicyFor(ns, name); policy != nil && !policy.AllowsNodeType(nodeType) {
+		return nil
+	}
+	return cred
 }
 
 // WithArtifactCodeResolver installs a resolver that fetches script artifact
@@ -163,7 +249,17 @@ func (r *Runner) Execute(ctx context.Context, lease *engine.TaskLease) (result e
 
 // execute is Execute's body, split out so the local task span wraps every
 // return path without threading a span through it.
-func (r *Runner) execute(ctx context.Context, lease *engine.TaskLease) (engine.TaskResult, error) {
+func (r *Runner) execute(ctx context.Context, lease *engine.TaskLease) (result engine.TaskResult, err error) {
+	secrets := newSecretCollector()
+	// Every return path below is scrubbed. The collector starts empty and is
+	// populated only from values that are actually secret-bearing (sensitive
+	// credential keys and Secret parameters), so generic fields such as
+	// driver/host/region are never redacted.
+	defer func() {
+		result = secrets.scrubTaskResult(result)
+		err = secrets.scrubError(err)
+	}()
+
 	handler, err := r.registry.Get(
 		types.ExecutionID(lease.Task.ExecutionID),
 		lease.Task.NodeName,
@@ -194,6 +290,11 @@ func (r *Runner) execute(ctx context.Context, lease *engine.TaskLease) (engine.T
 	// is the last host-controlled point before handler.Execute. Nil for every
 	// task that is not part of a collected map batch, which is most of them.
 	ctx = types.ContextWithArtifactUseCollector(ctx, lease.ArtifactUses)
+	// Work on a shallow copy of the lease input. The copy is what the handler
+	// sees, so the runner can bind a per-attempt namespace, credential resolver
+	// and artifact resolver without mutating the lease the engine may still
+	// hold. Params is cloned one level because evaluateParams writes into it.
+	input := shallowCopyInput(lease.Input)
 	// Bind the input's namespace UNCONDITIONALLY. It used to be set only
 	// inside the credential-resolver branch below, on the reading that a
 	// namespace is only needed to scope credential lookups. It is not:
@@ -205,25 +306,34 @@ func (r *Runner) execute(ctx context.Context, lease *engine.TaskLease) (engine.T
 	// Default — invisible in a Default-namespace deployment, and a hard
 	// failure in a dedicated one. FromContext keeps the previous default
 	// semantics for a ctx with no namespace.
-	if lease.Input != nil {
-		lease.Input.SetNamespace(namespace.FromContext(ctx))
+	if input != nil {
+		input.SetNamespace(namespace.FromContext(ctx))
 	}
 	// Apply the credential resolver to the input the handler sees. This covers
 	// both the non-suspending Execute path and the suspending path
-	// (OnResume/PrepareSuspend). The resolver is a pure, idempotent closure;
-	// applying it in place on the shared lease.Input mirrors what the parity
-	// test wrappers do and is safe because the same resolver applies to every
-	// call. cloneInputWithData preserves it via the shallow struct copy.
-	if r.credentialResolver != nil && lease.Input != nil {
-		lease.Input.SetCredentialResolver(r.credentialResolver)
+	// (OnResume/PrepareSuspend). The wrapper records only secret-bearing values
+	// and enforces the per-credential AllowedNodeTypes policy before a value is
+	// ever handed to the handler.
+	if input != nil && (r.credentialResolver != nil || r.namespacedCredentials != nil) {
+		nodeType := lease.NodeType
+		input.SetCredentialResolver(func(ns namespace.Namespace, name string) map[string]any {
+			cred := r.resolveCredential(ns, name, nodeType)
+			if cred != nil {
+				secrets.addCredentialMap(cred)
+			}
+			return cred
+		})
 	}
-	if r.artifactCode != nil && lease.Input != nil {
-		lease.Input.SetArtifactCodeResolver(r.artifactCode)
+	if input != nil && (r.credentialPolicyResolver != nil || len(r.credentialPolicies) > 0) {
+		input.SetCredentialPolicyResolver(r.credentialPolicyFor)
+	}
+	if r.artifactCode != nil && input != nil {
+		input.SetArtifactCodeResolver(r.artifactCode)
 	}
 	// Evaluate ${{ }} and {{ }} templates in non-exempt parameters. This runs
 	// BEFORE the SuspendingHandler branch so both the normal Execute path and
 	// the suspending path (PrepareSuspend / OnResume, which consume the same
-	// lease.Input) see evaluated values. Credentials and supplies are already
+	// input) see evaluated values. Credentials and supplies are already
 	// resolved at this point (SetCredentialResolver above), so expressions
 	// referencing $supplies resolve correctly.
 	//
@@ -251,17 +361,21 @@ func (r *Runner) execute(ctx context.Context, lease *engine.TaskLease) (engine.T
 	// before the upstream commits and compiles after). Retry policy gives the
 	// bound instead -- a real typo exhausts its attempts and terminates, a
 	// not-yet-available value gets the retries it needs.
-	if lease.Input != nil {
-		if err := evaluateParams(lease.Input, lease.NodeType); err != nil {
+	if input != nil {
+		if err := evaluateParams(input, lease.NodeType); err != nil {
 			return engine.TaskResult{}, NodeFailure(err)
 		}
+		// Parameters the handler declares Secret are secret-bearing even when
+		// their key names are generic. Scan the evaluated values now, before
+		// the handler can echo one into an error or output.
+		secrets.addSecretParams(handler.Descriptor(), input.Params)
 	}
 
 	// --- node-level deadline enforcement ---
 	deadline := nodeExecutionDeadline(lease, time.Now())
 	var budget time.Duration
-	if lease.Input != nil {
-		budget = lease.Input.Timeout
+	if input != nil {
+		budget = input.Timeout
 	}
 	if !deadline.IsZero() {
 		// An ALREADY-EXPIRED deadline must terminate the task, not wave it
@@ -281,7 +395,7 @@ func (r *Runner) execute(ctx context.Context, lease *engine.TaskLease) (engine.T
 	}
 
 	if sh, ok := handler.(types.SuspendingHandler); ok {
-		return r.executeSuspending(ctx, lease, sh, budget, deadline)
+		return r.executeSuspending(ctx, lease, input, sh, budget, deadline)
 	}
 
 	if !deadline.IsZero() {
@@ -317,7 +431,7 @@ func (r *Runner) execute(ctx context.Context, lease *engine.TaskLease) (engine.T
 		ch := make(chan handlerResult, 1)
 		started := time.Now()
 		go func() {
-			output, sysErr := handler.Execute(ctx, lease.Input)
+			output, sysErr := handler.Execute(ctx, input)
 			ch <- handlerResult{output, sysErr, time.Since(started)}
 		}()
 
@@ -378,21 +492,20 @@ func (r *Runner) execute(ctx context.Context, lease *engine.TaskLease) (engine.T
 	}
 
 	started := time.Now()
-	output, sysErr := handler.Execute(ctx, lease.Input)
+	output, sysErr := handler.Execute(ctx, input)
 	r.observeDuration(ctx, lease.NodeType, time.Since(started))
 	return engine.TaskResult{Output: output, Error: sysErr}, nil
 }
 
-func (r *Runner) executeSuspending(ctx context.Context, lease *engine.TaskLease, sh types.SuspendingHandler, budget time.Duration, deadline time.Time) (engine.TaskResult, error) {
+func (r *Runner) executeSuspending(ctx context.Context, lease *engine.TaskLease, input *types.Input, sh types.SuspendingHandler, budget time.Duration, deadline time.Time) (engine.TaskResult, error) {
 	if lease.Task.Type == engine.TaskTypeNodeResume {
-		output, err := r.callOnResume(ctx, sh, lease, budget, deadline)
+		output, err := r.callOnResume(ctx, sh, input, lease.Task.Payload, lease.NodeType, budget, deadline)
 		if err != nil {
 			return engine.TaskResult{Output: output, Error: err}, nil
 		}
 		if output != nil && output.Resuspend {
-			input := lease.Input
 			if output.Data != nil {
-				input = cloneInputWithData(lease.Input, output.Data)
+				input = cloneInputWithData(input, output.Data)
 			}
 			// The wait is armed from the state this decision just produced, not
 			// from the state the resumption started with: a decision that adds a
@@ -410,7 +523,7 @@ func (r *Runner) executeSuspending(ctx context.Context, lease *engine.TaskLease,
 		return engine.TaskResult{Output: output}, nil
 	}
 
-	spec, err := r.callPrepareSuspend(ctx, sh, lease.Input, lease.NodeType, budget, deadline)
+	spec, err := r.callPrepareSuspend(ctx, sh, input, lease.NodeType, budget, deadline)
 	if err != nil {
 		return engine.TaskResult{Error: err}, nil
 	}
@@ -419,7 +532,7 @@ func (r *Runner) executeSuspending(ctx context.Context, lease *engine.TaskLease,
 
 // callOnResume wraps sh.OnResume in a goroutine+select when a deadline is set,
 // so a non-cooperative handler does not hold the slot.
-func (r *Runner) callOnResume(ctx context.Context, sh types.SuspendingHandler, lease *engine.TaskLease, budget time.Duration, deadline time.Time) (*types.Output, error) {
+func (r *Runner) callOnResume(ctx context.Context, sh types.SuspendingHandler, input *types.Input, payload *types.SignalPayload, nodeType string, budget time.Duration, deadline time.Time) (*types.Output, error) {
 	if !deadline.IsZero() {
 		// elapsed travels with the result; the receiver observes it. See the
 		// note at the plain-handler site: the send must stay off the
@@ -433,42 +546,42 @@ func (r *Runner) callOnResume(ctx context.Context, sh types.SuspendingHandler, l
 		ch := make(chan result, 1)
 		started := time.Now()
 		go func() {
-			o, e := sh.OnResume(ctx, lease.Input, lease.Task.Payload)
+			o, e := sh.OnResume(ctx, input, payload)
 			ch <- result{o, e, time.Since(started)}
 		}()
 		select {
 		case res := <-ch:
-			r.observeDuration(ctx, lease.NodeType, res.elapsed)
+			r.observeDuration(ctx, nodeType, res.elapsed)
 			res.err = reclassifyTimeout(ctx, res.err, budget, deadline)
 			if isNodeTimeoutError(res.err) {
-				r.observeTimeout(ctx, lease.NodeType)
+				r.observeTimeout(ctx, nodeType)
 			}
 			return res.output, res.err
 		case <-ctx.Done():
 			select {
 			case res := <-ch:
-				r.observeDuration(ctx, lease.NodeType, res.elapsed)
+				r.observeDuration(ctx, nodeType, res.elapsed)
 				res.err = reclassifyTimeout(ctx, res.err, budget, deadline)
 				if isNodeTimeoutError(res.err) {
-					r.observeTimeout(ctx, lease.NodeType)
+					r.observeTimeout(ctx, nodeType)
 				}
 				return res.output, res.err
 			case <-time.After(abandonGrace):
 			}
 			cause := classifyCancelCause(ctx, deadline)
 			if cause == cancelTimeout {
-				r.observeTimeout(ctx, lease.NodeType)
+				r.observeTimeout(ctx, nodeType)
 			}
-			r.observeAbandoned(ctx, lease.NodeType, 1)
+			r.observeAbandoned(ctx, nodeType, 1)
 			go func() {
 				res := <-ch
-				r.observeDuration(ctx, lease.NodeType, res.elapsed)
-				r.observeAbandoned(ctx, lease.NodeType, -1)
+				r.observeDuration(ctx, nodeType, res.elapsed)
+				r.observeAbandoned(ctx, nodeType, -1)
 			}()
 			return nil, newCancelError(cause, budget)
 		}
 	}
-	output, err := sh.OnResume(ctx, lease.Input, lease.Task.Payload)
+	output, err := sh.OnResume(ctx, input, payload)
 	return output, err
 }
 
@@ -528,6 +641,24 @@ func (r *Runner) callPrepareSuspend(ctx context.Context, sh types.SuspendingHand
 		}
 	}
 	return sh.PrepareSuspend(ctx, input)
+}
+
+// shallowCopyInput copies the Input struct one level so per-attempt bindings
+// (namespace, credential resolver, artifact resolver) do not mutate the lease
+// the engine still holds. Params is cloned one level too, because evaluateParams
+// writes evaluated values back into it.
+func shallowCopyInput(input *types.Input) *types.Input {
+	if input == nil {
+		return nil
+	}
+	cp := *input
+	if input.Params != nil {
+		cp.Params = make(map[string]any, len(input.Params))
+		for k, v := range input.Params {
+			cp.Params[k] = v
+		}
+	}
+	return &cp
 }
 
 func cloneInputWithData(input *types.Input, data map[string]any) *types.Input {

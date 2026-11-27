@@ -194,6 +194,19 @@ func expiredDeadlineResult(deadline time.Time) (Result, bool) {
 // Execute compiles (or fetches from cache) req.Package, runs it to completion
 // on a fresh backend, and returns its collected boundary exits.
 func (e *Executor) Execute(ctx context.Context, req Request) (out Result, err error) {
+	// Defense in depth: the outer runner already scrubs its own attempts, but a
+	// sub-graph assembles its failure text from member errors outside that
+	// boundary. Collect the secret-bearing strings visible in the entry input
+	// and redact every return path.
+	secrets := collectSubgraphSecrets(req.Input)
+	defer func() {
+		if len(secrets) == 0 {
+			return
+		}
+		out.Error = execution.RedactText(out.Error, secrets)
+		err = execution.RedactError(err, secrets)
+	}()
+
 	// One span per sub-graph EXECUTION. A group or a subflow executes once, so
 	// this is the natural outer boundary of the member work it contains; a map
 	// body calls Execute once per ITEM, which is why MapBodyExecutor suppresses
@@ -520,6 +533,20 @@ func (fc *failureCapture) fatal() *engine.ObservedNodeFailure {
 		return nil
 	}
 	return &fc.failures[len(fc.failures)-1]
+}
+
+// collectSubgraphSecrets returns the secret-bearing strings visible in a
+// sub-graph entry input. execution.CollectSensitiveStrings applies the same
+// precise key rule the outer runner uses, so generic fields are not redacted.
+func collectSubgraphSecrets(input *types.Input) []string {
+	if input == nil {
+		return nil
+	}
+	var secrets []string
+	for _, v := range []any{input.Params, input.Data, input.Inputs, input.Vars, input.State} {
+		secrets = append(secrets, execution.CollectSensitiveStrings(v)...)
+	}
+	return secrets
 }
 
 // inputDataAsParams extracts the entry input as submission params.
