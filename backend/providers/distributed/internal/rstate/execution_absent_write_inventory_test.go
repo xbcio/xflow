@@ -183,6 +183,9 @@ var absentWriteCases = map[string]absentCase{
 	"DeliverSignalWithOutbox": func(ctx context.Context, h *absentHarness, id types.ExecutionID) {
 		_, _, _, _ = h.s.DeliverSignalWithOutbox(ctx, id, "sig", map[string]any{"k": 1}, engine.ResumeIntent{NodeName: "a"})
 	},
+	"DeliverSignalWithOutboxIdempotent": func(ctx context.Context, h *absentHarness, id types.ExecutionID) {
+		_, _ = h.s.DeliverSignalWithOutboxIdempotent(ctx, id, "sig", map[string]any{"k": 1}, engine.ResumeIntent{NodeName: "a"}, "key-1")
+	},
 	"RevokeSignal": func(ctx context.Context, h *absentHarness, id types.ExecutionID) {
 		_, _ = h.s.RevokeSignal(ctx, id, "sig")
 	},

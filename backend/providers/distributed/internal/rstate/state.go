@@ -744,6 +744,9 @@ func createdExecutionKeys(t namespace.Namespace, id types.ExecutionID, g *graph.
 		// DEL/EXPIRE on the then-absent keys is a no-op.
 		outboxReadyKey(t, id),
 		outboxBodyKey(t, id),
+		// The index of signal idempotency keys. The per-key keys themselves are
+		// dynamic; cleanup and completion shortening read this set to reach them.
+		signalIdemIndexKey(t, id),
 	}
 	if g == nil {
 		return keys
@@ -875,6 +878,15 @@ func (s *Store) shortenTransientCompletionTTL(ctx context.Context, id types.Exec
 	t := namespace.FromContext(ctx)
 	g, _ := s.LoadGraph(ctx, id)
 	keys := transientExecutionKeys(t, id, g)
+	// Signal idempotency keys are dynamic and cannot be enumerated from the
+	// graph; the index set written beside them is the source of truth. EXISTS
+	// first keeps executions that never carried a keyed signal at zero set
+	// commands (the hot path this shortening runs on).
+	if exists, err := s.rdb.Exists(ctx, signalIdemIndexKey(t, id)).Result(); err == nil && exists > 0 {
+		if members, err := s.rdb.SMembers(ctx, signalIdemIndexKey(t, id)).Result(); err == nil {
+			keys = append(keys, members...)
+		}
+	}
 	keys = append(keys, newKeys...)
 	pipe := s.rdb.Pipeline()
 	for _, key := range keys {

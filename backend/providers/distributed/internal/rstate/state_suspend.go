@@ -3,6 +3,7 @@ package rstate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 )
 
 var _ engine.DurableSignalDeliverer = (*Store)(nil)
+var _ engine.IdempotentSignalDeliverer = (*Store)(nil)
 
 func (s *Store) SuspendOrConsume(ctx context.Context, id types.ExecutionID, name string, spec *types.SuspendSpec) (*types.SignalPayload, error) {
 	if s.transient {
@@ -366,6 +368,39 @@ func (s *Store) PeekResumeTarget(ctx context.Context, id types.ExecutionID, sign
 // delivery intent to the outbox in one Lua transition. See
 // deliverSignalWithOutboxLua for the single/multi-signal semantics.
 func (s *Store) DeliverSignalWithOutbox(ctx context.Context, id types.ExecutionID, signalName string, data map[string]any, intent engine.ResumeIntent) (string, *types.SignalPayload, bool, error) {
+	res, err := s.deliverSignalWithOutbox(ctx, id, signalName, data, intent, "")
+	if err != nil {
+		return "", nil, false, err
+	}
+	if res.node == "" {
+		return "", nil, false, nil
+	}
+	return res.node, nil, true, nil
+}
+
+// DeliverSignalWithOutboxIdempotent is DeliverSignalWithOutbox plus an atomic
+// per-signal Idempotency-Key. The claim and the cached outcome live under a
+// dedicated key, never the submission claim. An exact retry returns the cached
+// outcome with Duplicate=true; a different (name, payload) fingerprint returns
+// engine.ErrSignalIdempotencyConflict.
+func (s *Store) DeliverSignalWithOutboxIdempotent(ctx context.Context, id types.ExecutionID, signalName string, data map[string]any, intent engine.ResumeIntent, idempotencyKey string) (engine.SignalDelivery, error) {
+	if idempotencyKey == "" {
+		return engine.SignalDelivery{}, errors.New("signal idempotency key is required")
+	}
+	res, err := s.deliverSignalWithOutbox(ctx, id, signalName, data, intent, idempotencyKey)
+	if err != nil {
+		return engine.SignalDelivery{}, err
+	}
+	return engine.SignalDelivery{Outcome: res.outcome, Duplicate: res.duplicate}, nil
+}
+
+type signalDeliveryResult struct {
+	node      string
+	outcome   engine.SignalOutcome
+	duplicate bool
+}
+
+func (s *Store) deliverSignalWithOutbox(ctx context.Context, id types.ExecutionID, signalName string, data map[string]any, intent engine.ResumeIntent, idempotencyKey string) (signalDeliveryResult, error) {
 	dataJSON, _ := json.Marshal(data) // json.Marshal of map[string]any cannot fail
 	// The execution's own retention, not the store default. A signal can arrive
 	// before the execution runs at all — a queued execution has no waiter, so the
@@ -395,7 +430,7 @@ func (s *Store) DeliverSignalWithOutbox(ctx context.Context, id types.ExecutionI
 	if intent.NodeName != "" {
 		spec, specErr = s.loadWaiterSpec(ctx, id, intent.NodeName)
 		if specErr != nil {
-			return "", nil, false, fmt.Errorf("load waiter spec for signal %q/%q: %w", id, intent.NodeName, specErr)
+			return signalDeliveryResult{}, fmt.Errorf("load waiter spec for signal %q/%q: %w", id, intent.NodeName, specErr)
 		}
 		payload := &types.SignalPayload{Triggered: types.SignalReceived, Name: signalName, Data: data}
 		task := engine.Task{
@@ -413,7 +448,7 @@ func (s *Store) DeliverSignalWithOutbox(ctx context.Context, id types.ExecutionI
 		placeholderID := fmt.Sprintf("resume/%s/%s/0/signal/%s", id, intent.NodeName, signalName)
 		body, err := marshalRedisOutboxEntry(placeholderID, task, time.Now().UTC())
 		if err != nil {
-			return "", nil, false, fmt.Errorf("marshal resume outbox %q/%q: %w", id, intent.NodeName, err)
+			return signalDeliveryResult{}, fmt.Errorf("marshal resume outbox %q/%q: %w", id, intent.NodeName, err)
 		}
 		entryBody = body
 	}
@@ -436,35 +471,61 @@ func (s *Store) DeliverSignalWithOutbox(ctx context.Context, id types.ExecutionI
 		outboxBodyKey(t, id),
 		timeoutZSetKey(t, id),
 		nodeMetaKey(t, id, intent.NodeName), // KEYS[10]: live activation source
+		execKey(t, id, "status"),            // KEYS[11]: stable buffered/inactive classification
 	}
 	if multi == 1 {
 		for _, sig := range spec.Signals {
 			keys = append(keys, waiterKey(t, id, sig))
 		}
 	}
-	// Appended last so the script's legacy key order is untouched. A committed
-	// delivery stamps the activity clock in the same Lua transition: between the
-	// signal being consumed and the resume lease being acquired nothing else
-	// refreshes it, and the orphan sweep would otherwise see an idle execution.
-	keys = append(keys, activityAtKey(t, id))
+	fingerprint := ""
+	idemKey := execKey(t, id, "sig_idem:_none")
+	if idempotencyKey != "" {
+		fingerprint = engine.SignalIdempotencyFingerprint(signalName, data)
+		idemKey = signalIdemKey(t, id, idempotencyKey)
+	}
+	// Appended in this order, from the end: idem key, idem index, activity key.
+	// Appending after the multi waiter keys keeps the legacy key order intact;
+	// the script derives the multi range from the total count.
+	keys = append(keys, idemKey, signalIdemIndexKey(t, id), activityAtKey(t, id))
 	args := []any{
 		string(dataJSON), int(ttl), intent.NodeName,
 		"", entryBody, nowMs, multi, quorum, signalName, timeoutMemberStr,
 		string(id), intent.NodeName, signalName, // ARGV[11..13]: entryID components for Lua
-		nowMs, // ARGV[#ARGV]: activity stamp
+		fingerprint, // ARGV[14]: signal idempotency fingerprint ("" disables the claim)
+		nowMs,       // ARGV[#ARGV]: activity stamp
 	}
 
 	result, err := deliverSignalWithOutboxLua.Run(ctx, s.rdb, keys, args...).Result()
 	if err != nil && err != redis.Nil {
-		return "", nil, false, fmt.Errorf("deliver signal with outbox %q/%q: %w", id, signalName, err)
+		return signalDeliveryResult{}, fmt.Errorf("deliver signal with outbox %q/%q: %w", id, signalName, err)
 	}
-	nodeName, _ := result.(string)
-	if nodeName == "" {
-		// No waiter consumed the signal, so no resume intent was written.
-		return "", nil, false, nil
+	parts, _ := result.([]interface{})
+	if len(parts) == 0 {
+		return signalDeliveryResult{}, fmt.Errorf("deliver signal with outbox %q/%q: unexpected empty result", id, signalName)
 	}
-	s.markOutboxReadyIndex(ctx, t, id)
-	return nodeName, nil, true, nil
+	kind, _ := parts[0].(string)
+	switch kind {
+	case "conflict":
+		return signalDeliveryResult{}, engine.ErrSignalIdempotencyConflict
+	case "duplicate":
+		outcome, _ := parts[1].(string)
+		node, _ := parts[2].(string)
+		return signalDeliveryResult{node: node, outcome: engine.SignalOutcome(outcome), duplicate: true}, nil
+	case "resumed":
+		node, _ := parts[1].(string)
+		if node == "" {
+			return signalDeliveryResult{}, nil
+		}
+		s.markOutboxReadyIndex(ctx, t, id)
+		return signalDeliveryResult{node: node, outcome: engine.SignalOutcomeResumed}, nil
+	case "buffered":
+		return signalDeliveryResult{outcome: engine.SignalOutcomeBuffered}, nil
+	case "inactive":
+		return signalDeliveryResult{outcome: engine.SignalOutcomeInactive}, nil
+	default:
+		return signalDeliveryResult{}, fmt.Errorf("deliver signal with outbox %q/%q: unexpected result %q", id, signalName, kind)
+	}
 }
 
 func (s *Store) AcquireResumeLock(ctx context.Context, id types.ExecutionID, name string) (bool, error) {

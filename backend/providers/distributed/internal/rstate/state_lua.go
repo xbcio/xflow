@@ -95,21 +95,30 @@ return collected
 //
 // Multi-signal: HSET the signal into the batch; if quorum reached, build the All
 // payload into the entry body, clean up waiters/spec/batch, and write the entry.
-// If quorum not yet reached, return "" (stored in batch).
+// If quorum not yet reached, return buffered.
+//
+// Optional signal idempotency: when ARGV[#ARGV-1] is non-empty, a dedicated
+// per-key claim is checked and written in the same transition. An exact retry
+// returns the cached outcome with a "duplicate" result; a different fingerprint
+// returns "conflict" without touching any state.
 //
 // KEYS[1] = signal key, KEYS[2] = waiter key, KEYS[3] = suspended_nodes SET,
 // KEYS[4] = signal batch hash (multi), KEYS[5] = waiter spec key,
 // KEYS[6] = resume lock key, KEYS[7] = outbox ready ZSET, KEYS[8] = outbox body hash,
 // KEYS[9] = timeout ZSET, KEYS[10] = node meta hash (live activation source),
-// KEYS[11..(#KEYS-1)] = multi waiter keys (cleanup on quorum),
-// KEYS[#KEYS] = execution activity_at_ms key (appended last; same {id} hash tag).
+// KEYS[11] = execution status key (buffered vs inactive classification),
+// KEYS[12..(#KEYS-3)] = multi waiter keys (cleanup on quorum),
+// KEYS[#KEYS-2] = signal idempotency key, KEYS[#KEYS-1] = idempotency index SET,
+// KEYS[#KEYS] = execution activity_at_ms key. All share the {id} hash tag.
 // ARGV[1] = signal data JSON, ARGV[2] = ttl seconds, ARGV[3] = node name,
 // ARGV[4] = (unused, empty), ARGV[5] = outbox entry body JSON (activation_id absent),
 // ARGV[6] = now ms, ARGV[7] = multi flag, ARGV[8] = quorum,
 // ARGV[9] = signal name, ARGV[10] = timeout member,
 // ARGV[11] = execution id, ARGV[12] = node name, ARGV[13] = signal name (for entryID),
+// ARGV[#ARGV-1] = signal idempotency fingerprint ("" disables the claim),
 // ARGV[#ARGV] = now (unix milliseconds), the activity stamp of a committed resume.
-// Returns nodeName (committed) or "" (stored / quorum not reached).
+// Returns {'resumed', node} | {'buffered', ”} | {'inactive', ”} |
+// {'duplicate', outcome, node} | {'conflict'}.
 var deliverSignalWithOutboxLua = redis.NewScript(`
 local signalKey = KEYS[1]
 local waiterKey = KEYS[2]
@@ -121,6 +130,7 @@ local outboxReady = KEYS[7]
 local outboxBody = KEYS[8]
 local timeoutKey = KEYS[9]
 local nodeMetaKey = KEYS[10]
+local statusKey = KEYS[11]
 local dataJSON = ARGV[1]
 local ttl = tonumber(ARGV[2])
 local nodeName = ARGV[3]
@@ -133,11 +143,47 @@ local timeoutMember = ARGV[10]
 local execID = ARGV[11]
 local nodeNameForID = ARGV[12]
 local signalNameForID = ARGV[13]
+local idemFingerprint = ARGV[#ARGV - 1]
+local idemKey = KEYS[#KEYS - 2]
+local idemIndex = KEYS[#KEYS - 1]
+local activityKey = KEYS[#KEYS]
+
+local classify = function()
+    local status = redis.call('GET', statusKey)
+    if not status then
+        return 'inactive'
+    end
+    if status == 'success' or status == 'failed' or status == 'canceled' or status == 'timeout' then
+        return 'inactive'
+    end
+    return 'buffered'
+end
+
+local cache = function(outcome, node)
+    if idemFingerprint ~= '' then
+        redis.call('SET', idemKey, cjson.encode({fingerprint = idemFingerprint, outcome = outcome, node = node}), 'EX', ttl)
+        redis.call('SADD', idemIndex, idemKey)
+        redis.call('EXPIRE', idemIndex, ttl)
+    end
+end
+
+if idemFingerprint ~= '' then
+    local cachedRaw = redis.call('GET', idemKey)
+    if cachedRaw then
+        local cached = cjson.decode(cachedRaw)
+        if cached.fingerprint ~= idemFingerprint then
+            return {'conflict'}
+        end
+        return {'duplicate', cached.outcome, cached.node or ''}
+    end
+end
 
 local waiter = redis.call('GET', waiterKey)
 if not waiter then
     redis.call('SET', signalKey, dataJSON, 'EX', ttl)
-    return ''
+    local outcome = classify()
+    cache(outcome, '')
+    return {outcome, ''}
 end
 
 -- Read LIVE activation_id from node meta inside the transaction, closing the
@@ -184,7 +230,7 @@ local writeOutbox = function(body)
     -- member, so a graph-lost execution with an already-durable resume would be
     -- converged as an orphan. The key is appended last and carries the same {id}
     -- hash tag, so the legacy key/arg order and cluster safety are unchanged.
-    redis.call('SET', KEYS[#KEYS], ARGV[#ARGV], 'EX', ttl)
+    redis.call('SET', activityKey, ARGV[#ARGV], 'EX', ttl)
 end
 
 if multi then
@@ -192,7 +238,8 @@ if multi then
     redis.call('EXPIRE', batchKey, ttl)
     local values = redis.call('HGETALL', batchKey)
     if #values / 2 < quorum then
-        return ''
+        cache('buffered', '')
+        return {'buffered', ''}
     end
     -- Build the All map as a raw JSON object from batch values WITHOUT decoding
     -- individual signal payloads through cjson, preserving exact data fidelity
@@ -223,7 +270,7 @@ if multi then
     -- Patch ID and stamp activation into the final body after All splice.
     finalBody = patchID(finalBody)
     finalBody = stampActivation(finalBody)
-    for i = 11, #KEYS - 1 do
+    for i = 12, #KEYS - 3 do
         redis.call('DEL', KEYS[i])
     end
     redis.call('DEL', waiterSpecKey, batchKey, resumeLockKey)
@@ -232,7 +279,8 @@ if multi then
         redis.call('ZREM', timeoutKey, timeoutMember)
     end
     writeOutbox(finalBody)
-    return nodeName
+    cache('resumed', nodeName)
+    return {'resumed', nodeName}
 end
 
 -- Guard FIRST, before tearing down any waiter state: if the Go-side pre-peek
@@ -246,7 +294,9 @@ end
 -- timeout drives the resume. Do NOT remove the timeout member here.
 if entryBody == '' then
     redis.call('SET', signalKey, dataJSON, 'EX', ttl)
-    return ''
+    local outcome = classify()
+    cache(outcome, '')
+    return {outcome, ''}
 end
 -- Committing the resume: consume the waiter/signal state atomically with the
 -- outbox write. Only reached when we have a valid entry body to deliver.
@@ -258,7 +308,8 @@ end
 local finalBody = patchID(entryBody)
 finalBody = stampActivation(finalBody)
 writeOutbox(finalBody)
-return nodeName
+cache('resumed', nodeName)
+return {'resumed', nodeName}
 `)
 
 // updateExecutionStatusLua atomically compares-and-sets the execution status

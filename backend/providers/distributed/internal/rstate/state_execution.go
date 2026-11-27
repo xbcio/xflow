@@ -461,6 +461,10 @@ func (s *Store) cleanupCreatedExecution(ctx context.Context, e *engine.Execution
 			)
 		}
 	}
+	// Signal idempotency keys are dynamic; the index set enumerates them.
+	if members, err := s.rdb.SMembers(ctx, signalIdemIndexKey(t, e.ID)).Result(); err == nil {
+		keys = append(keys, members...)
+	}
 	pipe := s.rdb.Pipeline()
 	pipe.Del(ctx, keys...)
 	_, _ = pipe.Exec(ctx)

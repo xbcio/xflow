@@ -34,6 +34,9 @@ func TestDeliverSignalWithOutboxEmptyBodyPreservesWaiterState(t *testing.T) {
 	ttl := 300
 
 	// Seed the full waiter/suspend state that a parked node holds.
+	if err := rdb.Set(ctx, execKey(tns, id, "status"), string(types.ExecutionStatusRunning), 0).Err(); err != nil {
+		t.Fatal(err)
+	}
 	if err := rdb.Set(ctx, waiterKey(tns, id, sig), "1", 0).Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -62,19 +65,28 @@ func TestDeliverSignalWithOutboxEmptyBodyPreservesWaiterState(t *testing.T) {
 		outboxBodyKey(tns, id),
 		timeoutZSetKey(tns, id),
 		nodeMetaKey(tns, id, node),
+		execKey(tns, id, "status"),
+		// Signal idempotency is disabled in this direct Lua call, but the key
+		// layout still carries its two keys plus the activity key.
+		execKey(tns, id, "sig_idem:_none"),
+		signalIdemIndexKey(tns, id),
+		activityAtKey(tns, id),
 	}
 	// ARGV[5] (entryBody) is empty: no resume entry can be constructed.
 	args := []any{
 		`{"v":1}`, ttl, node,
 		"", "", time.Now().UTC().UnixMilli(), 0, 1, sig, tmember,
 		string(id), node, sig,
+		"", // no signal idempotency fingerprint
+		time.Now().UTC().UnixMilli(),
 	}
 	res, err := deliverSignalWithOutboxLua.Run(ctx, rdb, keys, args...).Result()
 	if err != nil && err != redis.Nil {
 		t.Fatalf("deliverSignalWithOutboxLua error = %v", err)
 	}
-	if s, _ := res.(string); s != "" {
-		t.Fatalf("empty-body delivery returned %q, want '' (no resume committed)", s)
+	parts, _ := res.([]interface{})
+	if len(parts) == 0 || parts[0] != "buffered" {
+		t.Fatalf("empty-body delivery returned %#v, want ['buffered' ''] (no resume committed)", res)
 	}
 
 	// The signal is stored so a later successful-peek delivery / timeout resumes.

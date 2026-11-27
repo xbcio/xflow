@@ -44,6 +44,21 @@ func execKey(t namespace.Namespace, id types.ExecutionID, suffix string) string 
 	return fmt.Sprintf("xflow:ns:%s:exec:{%s}:%s", t, id, suffix)
 }
 
+// signalIdemKey is one signal Idempotency-Key's claim on an execution. It is
+// deliberately its own key, not the submission claim: a signal is not a
+// submission, and the submission claim answers "duplicate" whenever the
+// execution status already exists.
+func signalIdemKey(t namespace.Namespace, id types.ExecutionID, key string) string {
+	return execKey(t, id, "sig_idem:"+key)
+}
+
+// signalIdemIndexKey lists the signal idempotency keys written for an
+// execution. The dynamic per-key keys cannot be enumerated from the graph, so
+// cleanup and completion-TTL shortening read this index instead.
+func signalIdemIndexKey(t namespace.Namespace, id types.ExecutionID) string {
+	return execKey(t, id, "sig_idem_keys")
+}
+
 // activityAtKey is the execution's activity clock: the wall time of the newest
 // node lease acquisition, lease renewal, or accepted node commit. It is the
 // second half of the orphan-reclaim age anchor (see engine.DefaultOrphanReclaimGrace):
