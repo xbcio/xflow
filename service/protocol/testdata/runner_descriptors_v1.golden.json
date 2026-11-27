@@ -20,7 +20,8 @@
         "Examples": null,
         "Docs": "",
         "OneOf": null,
-        "DynamicOutputsFrom": ""
+        "DynamicOutputsFrom": "",
+        "AdditionalProperties": false
       }
     },
     {
@@ -144,7 +145,8 @@
             "Group": "advanced",
             "Order": 3,
             "Widget": "slider",
-            "Deprecated": "use rows"
+            "Deprecated": "use rows",
+            "AdditionalProperties": false
           },
           {
             "Name": "routes",
@@ -173,7 +175,8 @@
               "Group": "",
               "Order": 0,
               "Widget": "",
-              "Deprecated": ""
+              "Deprecated": "",
+              "AdditionalProperties": false
             },
             "Fields": null,
             "Secret": false,
@@ -183,7 +186,8 @@
             "Group": "",
             "Order": 0,
             "Widget": "",
-            "Deprecated": ""
+            "Deprecated": "",
+            "AdditionalProperties": false
           },
           {
             "Name": "options",
@@ -214,7 +218,8 @@
                 "Group": "",
                 "Order": 0,
                 "Widget": "",
-                "Deprecated": ""
+                "Deprecated": "",
+                "AdditionalProperties": false
               }
             ],
             "Secret": false,
@@ -224,7 +229,8 @@
             "Group": "",
             "Order": 0,
             "Widget": "",
-            "Deprecated": ""
+            "Deprecated": "",
+            "AdditionalProperties": false
           }
         ],
         "Inputs": [
@@ -266,7 +272,17 @@
             "Mode": "at_most"
           }
         ],
-        "DynamicOutputsFrom": "routes"
+        "DynamicOutputsFrom": "routes",
+        "AdditionalProperties": false,
+        "output_schema": {
+          "properties": {
+            "rows": {
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "deprecated": "use acme.analyseV2"
       }
     }
   ]

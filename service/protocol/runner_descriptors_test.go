@@ -29,14 +29,21 @@ func fullRunnerDescriptor() types.Descriptor {
 	i := func(v int) *int { return &v }
 	yes, no := true, false
 	return types.Descriptor{
-		Type:               "acme.analyse",
-		Kind:               types.NodeKindAction,
-		DisplayName:        "Analyse",
-		Category:           "action",
-		CardSummary:        []string{"query+script", "limit"},
-		Credentials:        []string{"acme-api"},
-		Capabilities:       []string{"acme.experimental"},
-		Docs:               "# Analyse\nRuns the analysis.",
+		Type:         "acme.analyse",
+		Kind:         types.NodeKindAction,
+		DisplayName:  "Analyse",
+		Category:     "action",
+		CardSummary:  []string{"query+script", "limit"},
+		Credentials:  []string{"acme-api"},
+		Capabilities: []string{"acme.experimental"},
+		Docs:         "# Analyse\nRuns the analysis.",
+		OutputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"rows": map[string]any{"type": "array"},
+			},
+		},
+		Deprecated:         "use acme.analyseV2",
 		Inputs:             []types.PortSpec{{Name: "main", DisplayName: "Input"}},
 		Outputs:            []types.PortSpec{{Name: "main", DisplayName: "Output"}, {Name: "error", DisplayName: "Error"}},
 		Groups:             []types.GroupSpec{{Key: "advanced", DisplayName: "Advanced", Description: "Tuning", Collapsed: true}},
@@ -215,6 +222,15 @@ func TestRunnerDescriptorEnvelopeRoundTrip(t *testing.T) {
 		}
 		if got, want := strings.Join(d.CardSummary, "|"), "query+script|limit"; got != want {
 			t.Errorf("CardSummary = %q, want %q", got, want)
+		}
+	})
+	t.Run("OutputSchemaAndDeprecatedSurvive", func(t *testing.T) {
+		if d.Deprecated != "use acme.analyseV2" {
+			t.Errorf("Deprecated = %q", d.Deprecated)
+		}
+		props, _ := d.OutputSchema["properties"].(map[string]any)
+		if _, ok := props["rows"]; !ok {
+			t.Errorf("OutputSchema = %#v, want a rows property", d.OutputSchema)
 		}
 	})
 }
