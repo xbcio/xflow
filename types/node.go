@@ -294,6 +294,12 @@ type Descriptor struct {
 	// editor metadata: the engine routes by whatever port a handler returns
 	// and does not read it.
 	DynamicOutputsFrom string
+	// AdditionalProperties marks the descriptor's top-level parameter map as
+	// open: unknown parameter names are accepted rather than reported by
+	// graph.ValidateParamsStrict. It is false by default so a closed builtin
+	// catches typos; only a node whose handler genuinely accepts arbitrary
+	// parameters (xflow.script) sets it.
+	AdditionalProperties bool
 }
 
 // DescriptorExample is one minimal, valid parameter set for a node type. The
@@ -354,6 +360,13 @@ type ParamSpec struct {
 	// Deprecated, when non-empty, marks the param deprecated and explains the
 	// replacement.
 	Deprecated string
+	// AdditionalProperties marks a ParamObject value as open: keys not listed
+	// in Fields are accepted rather than reported by
+	// graph.ValidateParamsStrict. A ParamObject with no Fields is always open
+	// (there is no field list to be closed against), so setting this is only
+	// meaningful for an object that declares some Fields and also accepts
+	// extensions.
+	AdditionalProperties bool
 }
 
 // EnumOption is one allowed value of a ParamSpec.
@@ -431,6 +444,11 @@ const (
 	ParamBool   ParamType = "bool"
 	ParamArray  ParamType = "array"
 	ParamObject ParamType = "object"
+	// ParamAny accepts any JSON value. It is for a parameter whose handler
+	// genuinely accepts a polymorphic value (xflow.http.body may be an object,
+	// array or primitive), so strict validation reports neither an unknown
+	// field nor a type mismatch.
+	ParamAny ParamType = "any"
 )
 
 // PortSpec defines the schema for a single node input or output port.

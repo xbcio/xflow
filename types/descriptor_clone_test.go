@@ -91,9 +91,9 @@ func TestDescriptorClonePreservesNilSlices(t *testing.T) {
 // extending the matching clone (and routing any any-typed field through
 // cloneParamValue).
 var cloneFieldCounts = map[reflect.Type]int{
-	reflect.TypeOf(Descriptor{}):        16,
+	reflect.TypeOf(Descriptor{}):        17,
 	reflect.TypeOf(DescriptorExample{}): 3,
-	reflect.TypeOf(ParamSpec{}):         18,
+	reflect.TypeOf(ParamSpec{}):         19,
 	reflect.TypeOf(PortSpec{}):          2,
 	reflect.TypeOf(EnumOption{}):        3,
 	reflect.TypeOf(ConditionalEnum{}):   2,
