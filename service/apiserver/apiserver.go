@@ -243,6 +243,10 @@ type Config struct {
 	// content on GET /v1/supplies/{name} for runners that request it via the
 	// Accept: application/x-xflow-encrypted header. Wired from ControlPlane.
 	SupplyEncryptor SupplyContentEncryptor
+	// RequireEncryptedSupplyAccept refuses a supply GET that does not ask for
+	// encrypted content. It is fail-closed when enabled: there is no plaintext
+	// fallback. Requires a configured SupplyEncryptor/EnableSupplyEncryption.
+	RequireEncryptedSupplyAccept bool
 	// EnableSupplyEncryption turns on AES-256-GCM encryption of supply content
 	// on the wire. The key is resolved through Redis when a distributed backend
 	// is configured, so every replica encrypts with the same key.
@@ -478,6 +482,7 @@ func New(cfg Config, opts ...Option) (*APIServer, error) {
 		sup.authorizer = cfg.Authorizer
 		sup.audit = cfg.AuditSink
 		sup.encryptor = supplyEncryptorFor(cfg, s.cp)
+		sup.RequireEncryptedAccept = cfg.RequireEncryptedSupplyAccept
 		s.modules = append(s.modules, sup)
 	}
 	// The artifact module registers under the same conditions and for the same

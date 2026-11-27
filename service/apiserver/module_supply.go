@@ -29,6 +29,11 @@ type supplyModule struct {
 	authzHolder
 	supplies  store.Supplies
 	encryptor SupplyContentEncryptor
+	// RequireEncryptedAccept makes GET /v1/supplies/{name} refuse any request
+	// that does not ask for encrypted content. When encryption is enabled this
+	// is an operator's guarantee that a runner never receives plaintext; there
+	// is deliberately no fallback path.
+	RequireEncryptedAccept bool
 }
 
 // SupplyContentEncryptor is the interface the supply module uses to encrypt
@@ -82,6 +87,18 @@ func supplyNameFromPath(path string) string {
 	return name
 }
 
+// acceptsEncrypted reports whether an Accept header asks for the encrypted
+// representation. A comma-separated list is accepted, and matching is exact on
+// the media type so "application/x-xflow-encrypted-ish" does not qualify.
+func acceptsEncrypted(accept string) bool {
+	for _, part := range strings.Split(accept, ",") {
+		if strings.TrimSpace(part) == AcceptEncrypted {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *supplyModule) handleSupply(w http.ResponseWriter, r *http.Request) {
 	name := supplyNameFromPath(r.URL.Path)
 	ns := string(namespace.FromContext(r.Context()))
@@ -94,6 +111,21 @@ func (m *supplyModule) handleSupply(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *supplyModule) handleGet(w http.ResponseWriter, r *http.Request, ns, name string) {
+	if m.RequireEncryptedAccept {
+		if m.encryptor == nil {
+			// The operator required ciphertext but this process has no key. Fail
+			// closed rather than silently downgrading to the plaintext path.
+			writeFail(w, r, http.StatusInternalServerError, "supply_encryption_unavailable",
+				"supply encryption is required but not configured")
+			return
+		}
+		if !acceptsEncrypted(r.Header.Get("Accept")) {
+			writeFail(w, r, http.StatusNotAcceptable, "supply_encryption_required",
+				"this deployment requires Accept: "+AcceptEncrypted)
+			return
+		}
+	}
+
 	rec, err := m.supplies.GetSupply(r.Context(), ns, name)
 	if errors.Is(err, store.ErrNotFound) {
 		// 404 for a name owned by another namespace too: the read is
@@ -113,7 +145,7 @@ func (m *supplyModule) handleGet(w http.ResponseWriter, r *http.Request, ns, nam
 	}
 
 	// Encrypt if the runner requests it and an encryptor is configured.
-	if m.encryptor != nil && r.Header.Get("Accept") == AcceptEncrypted {
+	if m.encryptor != nil && acceptsEncrypted(r.Header.Get("Accept")) {
 		ciphertext, encErr := m.encryptor.Encrypt(rec.Content)
 		if encErr != nil {
 			writeFail(w, r, http.StatusInternalServerError, "internal_error", "internal server error")

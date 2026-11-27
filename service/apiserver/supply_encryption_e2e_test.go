@@ -81,6 +81,54 @@ func TestSupplyGETReturnsCiphertextWhenRequested(t *testing.T) {
 	}
 }
 
+// RequireEncryptedAccept is the operator's no-plaintext guarantee: a request
+// that does not ask for ciphertext is refused before content is read, rather
+// than silently served in the clear.
+func TestSupplyGETRequiresEncryptedAcceptWhenConfigured(t *testing.T) {
+	key, err := supplyenc.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	st := memstore.New()
+	m := newSupplyModule(st)
+	m.principalAuth = staticPrincipalAuth{principal: Principal{
+		Subject: "test-user", Namespace: "ns1", Scopes: []string{"supply.read"},
+	}}
+	m.authorizer = ScopeAuthorizer{}
+	m.audit = NewInMemoryAuditSink()
+	m.encryptor = fixedEncryptor{key: key}
+	m.RequireEncryptedAccept = true
+	mux := http.NewServeMux()
+	m.RegisterHTTP(mux)
+
+	plain := []byte(`{"secret":"must-not-leak"}`)
+	if _, err := st.PutSupply(context.Background(), &store.SupplyResource{
+		Namespace: "ns1", Name: "rules", Content: plain, ContentType: "application/json",
+	}, nil); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	without := httptest.NewRecorder()
+	mux.ServeHTTP(without, httptest.NewRequest(http.MethodGet, "/v1/supplies/rules", nil))
+	if without.Code != http.StatusNotAcceptable {
+		t.Fatalf("GET without Accept = %d, want 406", without.Code)
+	}
+	if bytes.Contains(without.Body.Bytes(), plain) {
+		t.Fatal("refused request still returned plaintext")
+	}
+
+	with := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/supplies/rules", nil)
+	req.Header.Set("Accept", AcceptEncrypted)
+	mux.ServeHTTP(with, req)
+	if with.Code != http.StatusOK {
+		t.Fatalf("GET with Accept = %d, want 200", with.Code)
+	}
+	if bytes.Contains(with.Body.Bytes(), plain) {
+		t.Fatal("encrypted response carried plaintext")
+	}
+}
+
 // 不带 Accept 的调用方必须继续拿到明文，否则老 runner 在升级瞬间全部失效。
 func TestSupplyGETStaysPlaintextWithoutAcceptHeader(t *testing.T) {
 	key, err := supplyenc.GenerateKey()
