@@ -1,0 +1,472 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/xbcio/xflow/sdk/xflow"
+	"github.com/xbcio/xflow/types"
+)
+
+func newRunCommand(a *app) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "run",
+		Short: "Inspect and control execution instances",
+		Long: `Inspect and control execution instances by execution ID.
+
+Use "xflow workflow run <wf-id>" to create an execution; every command here
+addresses an existing <run-id>.`,
+	}
+	cmd.AddCommand(newRunListCommand(a))
+	cmd.AddCommand(newRunGetCommand(a))
+	cmd.AddCommand(newRunStatsCommand(a))
+	cmd.AddCommand(newRunWaitCommand(a))
+	cmd.AddCommand(newRunSignalCommand(a))
+	cmd.AddCommand(newRunRevokeCommand(a))
+	cmd.AddCommand(newRunCancelCommand(a))
+	cmd.AddCommand(newRunPauseCommand(a))
+	cmd.AddCommand(newRunResumeCommand(a))
+	cmd.AddCommand(newRunRerunCommand(a))
+	return cmd
+}
+
+func newRunListCommand(a *app) *cobra.Command {
+	var workflow string
+	var statuses []string
+	var limit, page int
+	cmd := &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List executions",
+		Args:    noArgs(),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			client, err := a.api()
+			if err != nil {
+				return err
+			}
+			q := url.Values{}
+			if workflow != "" {
+				q.Set("workflow_id", workflow)
+			}
+			for _, status := range statuses {
+				for _, part := range strings.Split(status, ",") {
+					part = strings.TrimSpace(part)
+					if part != "" {
+						q.Add("status", part)
+					}
+				}
+			}
+			if limit > 0 {
+				q.Set("page_size", fmt.Sprint(limit))
+			}
+			if page > 0 {
+				q.Set("page", fmt.Sprint(page))
+			}
+			out, err := client.get(cmd.Context(), "/v1/executions", q)
+			if err != nil {
+				return err
+			}
+			return a.emit(out)
+		},
+	}
+	cmd.Flags().StringVar(&workflow, "workflow", "", "Filter by workflow ID")
+	cmd.Flags().StringArrayVar(&statuses, "status", nil, "Filter by lifecycle status (repeatable or comma-separated)")
+	cmd.Flags().IntVar(&limit, "limit", 0, "Page size")
+	cmd.Flags().IntVar(&page, "page", 0, "1-based page number")
+	return cmd
+}
+
+func newRunGetCommand(a *app) *cobra.Command {
+	var nodes, include string
+	var onlyFailed bool
+	cmd := &cobra.Command{
+		Use:   "get <run-id>",
+		Short: "Inspect one execution and its nodes",
+		Args:  exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := a.api()
+			if err != nil {
+				return err
+			}
+			q := url.Values{}
+			if nodes != "" {
+				q.Set("nodes", nodes)
+			}
+			if include != "" {
+				q.Set("include", include)
+			}
+			out, err := client.get(cmd.Context(), "/v1/executions/"+url.PathEscape(args[0]), q)
+			if err != nil {
+				return err
+			}
+			if onlyFailed {
+				out = filterFailedNodes(out)
+			}
+			return a.emit(out)
+		},
+	}
+	cmd.Flags().StringVar(&nodes, "nodes", "", "Comma-separated node names to include")
+	cmd.Flags().StringVar(&include, "include", "", "Extra projections (comma-separated, e.g. inputs,history)")
+	cmd.Flags().BoolVar(&onlyFailed, "only-failed", false, "Keep only failed node rows")
+	return cmd
+}
+
+func filterFailedNodes(value any) any {
+	m, ok := value.(map[string]any)
+	if !ok {
+		return value
+	}
+	nodes, ok := m["nodes"].([]any)
+	if !ok {
+		return value
+	}
+	filtered := make([]any, 0, len(nodes))
+	for _, item := range nodes {
+		n, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		status, _ := n["status"].(string)
+		if status == string(types.NodeStatusFailed) || status == string(types.NodeStatusCanceled) {
+			filtered = append(filtered, item)
+		}
+	}
+	m["nodes"] = filtered
+	return m
+}
+
+func newRunStatsCommand(a *app) *cobra.Command {
+	var since, until, bucket, workflow string
+	cmd := &cobra.Command{
+		Use:   "stats",
+		Short: "Aggregate executions by status over a time window",
+		Args:  noArgs(),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			now := time.Now().UTC()
+			start := now.Add(-24 * time.Hour)
+			end := now
+			var err error
+			if since != "" {
+				start, err = time.Parse(time.RFC3339, since)
+				if err != nil {
+					return usageError("--since must be RFC3339", "Example: 2026-11-26T00:00:00Z")
+				}
+			}
+			if until != "" {
+				end, err = time.Parse(time.RFC3339, until)
+				if err != nil {
+					return usageError("--until must be RFC3339", "Example: 2026-11-27T00:00:00Z")
+				}
+			}
+			remote, err := a.remote()
+			if err != nil {
+				return err
+			}
+			defer remote.Stop()
+			stats, err := remote.GetExecutionStats(cmd.Context(), xflow.RemoteExecutionStatsQuery{
+				CreatedAfter: start, CreatedBefore: end,
+				WorkflowID: types.WorkflowID(workflow), Bucket: bucket,
+			})
+			if err != nil {
+				return fromRemoteError(err)
+			}
+			return a.emit(stats)
+		},
+	}
+	cmd.Flags().StringVar(&since, "since", "", "RFC3339 lower bound (default: 24h ago)")
+	cmd.Flags().StringVar(&until, "until", "", "RFC3339 upper bound (default: now)")
+	cmd.Flags().StringVar(&bucket, "bucket", "", "Histogram bucket: 5m, 1h or 1d")
+	cmd.Flags().StringVar(&workflow, "workflow", "", "Filter by workflow ID")
+	return cmd
+}
+
+func newRunWaitCommand(a *app) *cobra.Command {
+	var timeout time.Duration
+	var until string
+	var exitStatus bool
+	cmd := &cobra.Command{
+		Use:   "wait <run-id>",
+		Short: "Wait for a terminal or suspended state",
+		Long: `Wait for an execution to reach a terminal state, or any node to suspend.
+
+The HTTP client timeout is raised automatically above the wait duration and
+long waits are chunked into server holds of at most 10 minutes. A timeout
+still prints the execution id and exits 6.`,
+		Args: exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if timeout <= 0 {
+				return usageError("--timeout must be positive", "Example: --timeout 60s")
+			}
+			if until == "" {
+				until = "terminal"
+			}
+			if until != "terminal" && until != "suspended" {
+				return usageError("--until must be terminal or suspended", "")
+			}
+			detail, timedOut, err := a.waitForRun(cmd, args[0], timeout, until)
+			if err != nil {
+				return err
+			}
+			if timedOut {
+				if err := a.emit(map[string]any{"execution_id": args[0], "timed_out": true}); err != nil {
+					return err
+				}
+				return exitErrorf(exitWaitTimeout, "wait_timeout", "execution %s did not reach %s within %s", args[0], until, timeout)
+			}
+			if err := a.emit(detail); err != nil {
+				return err
+			}
+			if exitStatus {
+				if m, ok := detail.(map[string]any); ok {
+					if status, _ := m["status"].(string); status != "" && status != string(types.ExecutionStatusSuccess) {
+						return exitErrorf(exitServer, "execution_not_successful", "execution %s finished with status %s", args[0], status)
+					}
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().DurationVar(&timeout, "timeout", 60*time.Second, "Total wait budget")
+	cmd.Flags().StringVar(&until, "until", "terminal", "Return condition: terminal or suspended")
+	cmd.Flags().BoolVar(&exitStatus, "exit-status", false, "Exit non-zero when the execution did not succeed")
+	return cmd
+}
+
+// waitForRun long-polls the wait route. Each request is bounded by the
+// remaining budget and at most the server's 10-minute hold cap.
+func (a *app) waitForRun(cmd *cobra.Command, runID string, timeout time.Duration, until string) (any, bool, error) {
+	client, err := a.api()
+	if err != nil {
+		return nil, false, err
+	}
+	client.requestTimeout = 0 // this helper owns the budget
+	deadline := time.Now().Add(timeout)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, true, nil
+		}
+		hold := remaining
+		if hold > 10*time.Minute {
+			hold = 10 * time.Minute
+		}
+		reqCtx, cancel := context.WithTimeout(cmd.Context(), hold+10*time.Second)
+		q := url.Values{}
+		q.Set("timeout", hold.Round(time.Second).String())
+		q.Set("until", until)
+		raw, status, err := client.callRaw(reqCtx, "GET", "/v1/executions/"+url.PathEscape(runID)+"/wait", q, nil, nil)
+		cancel()
+		if err != nil {
+			if cmd.Context().Err() != nil {
+				return nil, false, fromRemoteError(cmd.Context().Err())
+			}
+			if time.Now().After(deadline) {
+				return nil, true, nil
+			}
+			return nil, false, err
+		}
+		if status == 202 {
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.UseNumber()
+		var detail any
+		if err := dec.Decode(&detail); err != nil {
+			return nil, false, &cliError{Code: exitServer, Kind: "decode_error", Message: "decode wait response: " + err.Error()}
+		}
+		return detail, false, nil
+	}
+}
+
+func newRunSignalCommand(a *app) *cobra.Command {
+	var dataFlags []string
+	var dataFile, idempotencyKey string
+	cmd := &cobra.Command{
+		Use:   "signal <run-id> <name>",
+		Short: "Deliver a named signal to a suspended execution",
+		Args:  exactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			data := map[string]any{}
+			if dataFile != "" {
+				source := dataFile
+				if source != "-" {
+					source = "@" + source
+				}
+				doc, err := a.readDocumentArg("--data-file", source)
+				if err != nil {
+					return err
+				}
+				for k, v := range doc {
+					data[k] = v
+				}
+			}
+			inline, err := parseAssignments(dataFlags)
+			if err != nil {
+				return err
+			}
+			for k, v := range inline {
+				data[k] = v
+			}
+			remote, err := a.remote()
+			if err != nil {
+				return err
+			}
+			defer remote.Stop()
+			res, err := remote.SignalWithIdempotencyKey(cmd.Context(), types.ExecutionID(args[0]), args[1], data, idempotencyKey)
+			if err != nil {
+				return fromRemoteError(err)
+			}
+			if a.outputFormat == "quiet" {
+				return nil
+			}
+			return a.emit(res)
+		},
+	}
+	cmd.Flags().StringArrayVarP(&dataFlags, "data", "d", nil, "Signal data k=v or k:=<json> (repeatable)")
+	cmd.Flags().StringVar(&dataFile, "data-file", "", "Signal data object file, or '-' for stdin")
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Idempotency key for safe retries")
+	return cmd
+}
+
+func newRunRevokeCommand(a *app) *cobra.Command {
+	return &cobra.Command{
+		Use:   "revoke <run-id> <name>",
+		Short: "Revoke a buffered signal that has not been consumed",
+		Args:  exactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			remote, err := a.remote()
+			if err != nil {
+				return err
+			}
+			defer remote.Stop()
+			if err := remote.RevokeSignal(cmd.Context(), types.ExecutionID(args[0]), args[1]); err != nil {
+				return fromRemoteError(err)
+			}
+			if a.outputFormat == "quiet" {
+				return nil
+			}
+			return a.emit(map[string]any{"execution_id": args[0], "signal": args[1], "revoked": true})
+		},
+	}
+}
+
+func newRunCancelCommand(a *app) *cobra.Command {
+	return newRunControlCommand(a, "cancel", "canceled")
+}
+
+func newRunPauseCommand(a *app) *cobra.Command {
+	return newRunControlCommand(a, "pause", "paused")
+}
+
+func newRunResumeCommand(a *app) *cobra.Command {
+	return newRunControlCommand(a, "resume", "resumed")
+}
+
+func newRunControlCommand(a *app, verb, resultStatus string) *cobra.Command {
+	return &cobra.Command{
+		Use:   verb + " <run-id>",
+		Short: capitalize(verb) + " one execution",
+		Args:  exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			remote, err := a.remote()
+			if err != nil {
+				return err
+			}
+			defer remote.Stop()
+			var runErr error
+			id := types.ExecutionID(args[0])
+			switch verb {
+			case "cancel":
+				runErr = remote.Cancel(cmd.Context(), id)
+			case "pause":
+				runErr = remote.Pause(cmd.Context(), id)
+			case "resume":
+				runErr = remote.Resume(cmd.Context(), id)
+			}
+			if runErr != nil {
+				return fromRemoteError(runErr)
+			}
+			if a.outputFormat == "quiet" {
+				return nil
+			}
+			return a.emit(map[string]any{"execution_id": args[0], "status": resultStatus})
+		},
+	}
+}
+
+func newRunRerunCommand(a *app) *cobra.Command {
+	var from, idempotencyKey string
+	var includeSuccess bool
+	cmd := &cobra.Command{
+		Use:   "rerun <run-id> --from <node>",
+		Short: "Derive a new execution starting at a node",
+		Args:  exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if from == "" {
+				return usageError("--from is required", "Pass the node the new execution starts at, e.g. --from call_payment.")
+			}
+			remote, err := a.remote()
+			if err != nil {
+				return err
+			}
+			defer remote.Stop()
+			var opts []xflow.RerunOption
+			if includeSuccess {
+				opts = append(opts, xflow.RerunIncludeSuccess())
+			}
+			if idempotencyKey != "" {
+				opts = append(opts, xflow.RerunIdempotencyKey(idempotencyKey))
+			}
+			res, err := remote.Rerun(cmd.Context(), types.ExecutionID(args[0]), from, opts...)
+			if err != nil {
+				return fromRemoteError(err)
+			}
+			return a.emit(map[string]any{
+				"execution_id":   res.ExecutionID,
+				"queued":         res.Queued,
+				"queue_position": res.QueuePosition,
+				"duplicate":      res.Duplicate,
+			})
+		},
+	}
+	cmd.Flags().StringVar(&from, "from", "", "Node the new execution starts at (required)")
+	cmd.Flags().BoolVar(&includeSuccess, "include-success", false, "Accept a successful execution as the rerun source")
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Idempotency key for safe retries")
+	return cmd
+}
+
+func newOverviewCommand(a *app) *cobra.Command {
+	var window string
+	cmd := &cobra.Command{
+		Use:   "overview",
+		Short: "Show the tenant dashboard KPI overview",
+		Args:  noArgs(),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			remote, err := a.remote()
+			if err != nil {
+				return err
+			}
+			defer remote.Stop()
+			raw, err := remote.GetOverview(cmd.Context(), window)
+			if err != nil {
+				return fromRemoteError(err)
+			}
+			return a.emit(raw)
+		},
+	}
+	cmd.Flags().StringVar(&window, "window", "", "Window: 24h (default) or 7d")
+	return cmd
+}
+
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
