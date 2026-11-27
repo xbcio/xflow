@@ -110,6 +110,16 @@ func TestSchemasMatchHandlerTypes(t *testing.T) {
 			},
 		},
 		{
+			name:   "current user",
+			schema: "CurrentUserResponse",
+			value:  apiserver.ExampleCurrentUser(),
+		},
+		{
+			name:   "current user (unrestricted)",
+			schema: "CurrentUserResponse",
+			value:  apiserver.ExampleCurrentUserUnrestricted(),
+		},
+		{
 			name:   "register workflow response",
 			schema: "RegisterWorkflowResponse",
 			value:  apiserver.ExampleRegisterWorkflowResponse("wf-01H8XG", []string{"node \"Fetch\" references unknown output \"missing\""}),

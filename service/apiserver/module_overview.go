@@ -124,6 +124,18 @@ func (m *workflowControlModule) handleOverview(w http.ResponseWriter, r *http.Re
 	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
+	// The dashboard is an aggregate over every execution in the namespace, and
+	// its cache is partitioned by namespace rather than by principal. An
+	// AllowedWorkflows principal cannot be served a filtered answer without
+	// either leaking the rest of the namespace through the cached payload or
+	// partitioning the cache on the allow-list. The route is refused instead:
+	// it is an operator view, and a restricted agent token has no need for it.
+	// Refusing here (before the cache is consulted) also keeps one principal's
+	// cached response from ever reaching another.
+	if _, restricted := restrictedPrincipal(r); restricted {
+		writeFail(w, r, http.StatusForbidden, "forbidden", "forbidden")
+		return
+	}
 	st := m.executions
 	if st == nil {
 		if m.log != nil {

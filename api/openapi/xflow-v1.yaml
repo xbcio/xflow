@@ -7942,6 +7942,20 @@ components:
           items:
             type: string
           example: ["workflow", "execution"]
+        allowed_workflows:
+          type: array
+          description: |
+            The workflow ids this credential is confined to, when the server
+            issued a restriction. The field is OMITTED for an unrestricted
+            credential — its absence means "no restriction", which is why it is
+            not in the required list and is never emitted as `[]`. A restricted
+            credential may address only these workflows: workflow and execution
+            reads are filtered to them, and address-by-id requests for anything
+            else answer as not found. It may not register a new workflow or run
+            an inline definition, which would mint an id outside the list.
+          items:
+            type: string
+          example: ["wf-01H8XG"]
 
     NodeTypesResponse:
       type: object

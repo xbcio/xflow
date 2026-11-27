@@ -200,7 +200,10 @@ func scheduleNodeResolver() func(*http.Request) (string, string, string, string)
 	return func(r *http.Request) (string, string, string, string) {
 		id := r.PathValue("id")
 		node := r.PathValue("node")
-		return "workflow/" + id + "/schedule/" + node, "", id, ""
+		// Slots are (resource, workflowID, executionID, resourceNamespace).
+		// The workflow id belongs in the workflowID slot; the executionID slot
+		// is meaningful only to the engine-submission injection in authzWrap.
+		return "workflow/" + id + "/schedule/" + node, id, "", ""
 	}
 }
 

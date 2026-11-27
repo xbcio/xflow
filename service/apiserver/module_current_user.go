@@ -19,6 +19,12 @@ type currentUserResponse struct {
 	Subject   string   `json:"subject"`
 	Namespace string   `json:"namespace"`
 	Scopes    []string `json:"scopes"`
+	// AllowedWorkflows is the server-issued workflow allow-list, present only
+	// when the credential carries one. Omitted (rather than an empty array) for
+	// an unrestricted credential: the field's absence means "no restriction",
+	// while an empty array would mean "restricted to nothing" and is never a
+	// valid server-issued state.
+	AllowedWorkflows []string `json:"allowed_workflows,omitempty"`
 }
 
 // handleCurrentUser serves GET /v1/current-user: who the presented credential
@@ -53,9 +59,13 @@ func (m *workflowControlModule) handleCurrentUser(w http.ResponseWriter, r *http
 		// consumer can iterate without a null guard.
 		scopes = []string{}
 	}
-	writeData(w, r, http.StatusOK, currentUserResponse{
+	resp := currentUserResponse{
 		Subject:   principal.Subject,
 		Namespace: principal.Namespace,
 		Scopes:    scopes,
-	})
+	}
+	if len(principal.AllowedWorkflows) > 0 {
+		resp.AllowedWorkflows = principal.AllowedWorkflows
+	}
+	writeData(w, r, http.StatusOK, resp)
 }

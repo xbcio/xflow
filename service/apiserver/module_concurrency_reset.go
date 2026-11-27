@@ -236,11 +236,19 @@ func writeConcurrencyResetFail(w http.ResponseWriter, r *http.Request, err error
 // name inspects nothing.
 func workflowNameResolver(suffix string) func(*http.Request) (string, string, string, string) {
 	return func(r *http.Request) (string, string, string, string) {
-		resource := "workflow/" + r.PathValue("name")
+		name := r.PathValue("name")
+		resource := "workflow/" + name
 		if suffix != "" {
 			resource += "/" + suffix
 		}
-		return resource, "", "", ""
+		// Slots are (resource, workflowID, executionID, resourceNamespace).
+		// The concurrency key is namespace+name rather than a registry id, but
+		// it is still the workflow this request addresses, so it belongs in the
+		// workflowID slot: leaving it empty made a restricted principal's
+		// AllowedWorkflows check unable to see the target. A restricted token's
+		// list must therefore name the workflow by name to reset its
+		// concurrency.
+		return resource, name, "", ""
 	}
 }
 

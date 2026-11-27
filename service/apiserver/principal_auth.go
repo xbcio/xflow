@@ -259,6 +259,7 @@ func issuedIdentityNamespace(r *http.Request, policy control.RunnerPolicy) (name
 
 func copyPrincipal(principal Principal) Principal {
 	principal.Scopes = append([]string(nil), principal.Scopes...)
+	principal.AllowedWorkflows = append([]string(nil), principal.AllowedWorkflows...)
 	return principal
 }
 
@@ -277,6 +278,9 @@ func normalizedPrincipal(principal Principal) (Principal, bool) {
 	}
 	for i := range principal.Scopes {
 		principal.Scopes[i] = strings.TrimSpace(principal.Scopes[i])
+	}
+	for i := range principal.AllowedWorkflows {
+		principal.AllowedWorkflows[i] = strings.TrimSpace(principal.AllowedWorkflows[i])
 	}
 	return principal, true
 }

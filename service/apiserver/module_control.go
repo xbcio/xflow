@@ -451,7 +451,11 @@ func execSignalResolver() func(*http.Request) (string, string, string, string) {
 func workflowIDResolver() func(*http.Request) (string, string, string, string) {
 	return func(r *http.Request) (string, string, string, string) {
 		id := r.PathValue("id")
-		return "workflow/" + id, "", id, ""
+		// Slots are (resource, workflowID, executionID, resourceNamespace). The
+		// path's {id} is a WORKFLOW id: putting it in the executionID slot (as
+		// this resolver once did) left req.WorkflowID empty, so a restricted
+		// principal's AllowedWorkflows check could never see the target.
+		return "workflow/" + id, id, "", ""
 	}
 }
 
@@ -502,6 +506,61 @@ func (m *workflowControlModule) handleRerunByID(w http.ResponseWriter, r *http.R
 
 func (m *workflowControlModule) handleRevokeSignalByID(w http.ResponseWriter, r *http.Request) {
 	m.handleRevokeSignal(w, r, types.ExecutionID(r.PathValue("id")))
+}
+
+// restrictedPrincipal returns the caller's principal when it carries an
+// AllowedWorkflows restriction. The bool is false for the legacy bare branch
+// (no principal at all) and for unrestricted principals, so callers add no
+// extra store read on the common path.
+func restrictedPrincipal(r *http.Request) (Principal, bool) {
+	p, ok := principalFromRequest(r)
+	if !ok || !p.restrictedToWorkflows() {
+		return Principal{}, false
+	}
+	return p, true
+}
+
+// executionAllowedByRequest reports whether the workflow identity of an
+// already-loaded execution is permitted for the caller. An unrestricted
+// principal (or the legacy bare branch) sees every execution. A restricted
+// principal sees only its AllowedWorkflows, and an execution whose workflow id
+// is empty is refused (fail-closed).
+func executionAllowedByRequest(r *http.Request, workflowID string) bool {
+	p, ok := principalFromRequest(r)
+	if !ok {
+		return true
+	}
+	return p.AllowsWorkflow(workflowID)
+}
+
+// writeExecutionNotAllowed answers a request for an execution outside the
+// caller's AllowedWorkflows. It is deliberately the same 404 an absent
+// execution gets: a restricted caller must not be able to tell "this execution
+// exists but belongs to another workflow" from "this execution does not exist".
+func writeExecutionNotAllowed(w http.ResponseWriter, r *http.Request) {
+	writeFail(w, r, http.StatusNotFound, "execution_not_found", "execution not found")
+}
+
+// restrictExecution loads the execution's status-only snapshot and enforces
+// AllowedWorkflows before a mutation runs. It is a no-op for unrestricted
+// callers (no extra read). For a restricted caller it answers the failure itself
+// and returns false: a missing execution keeps the engine's 404, and a
+// disallowed workflow is collapsed to the same 404 (IDOR defense).
+func (m *workflowControlModule) restrictExecution(w http.ResponseWriter, r *http.Request, id types.ExecutionID) bool {
+	p, restricted := restrictedPrincipal(r)
+	if !restricted {
+		return true
+	}
+	detail, err := m.eng.InspectStatus(r.Context(), id)
+	if err != nil {
+		writeExecEngineFail(w, r, err)
+		return false
+	}
+	if !p.AllowsWorkflow(string(detail.WorkflowID)) {
+		writeExecutionNotAllowed(w, r)
+		return false
+	}
+	return true
 }
 
 // newExecutionIDResolver is the resource resolver for the entry-seed route
@@ -905,6 +964,15 @@ func (m *workflowControlModule) handleExecuteWorkflow(w http.ResponseWriter, r *
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	// A restricted principal may not compile an inline definition: the
+	// definition is not on its AllowedWorkflows list, and accepting it would
+	// let it mint a fresh execution under a workflow identity it never had to
+	// name. The authorizer already refuses OpWorkflowCreate; this is the
+	// handler half of the defense-in-depth requirement.
+	if _, restricted := restrictedPrincipal(r); restricted {
+		writeFail(w, r, http.StatusForbidden, "forbidden", "forbidden")
+		return
+	}
 	if req.Workflow == nil {
 		writeFail(w, r, http.StatusBadRequest, "workflow_invalid", "workflow is required")
 		return
@@ -931,7 +999,7 @@ func (m *workflowControlModule) handleExecuteWorkflow(w http.ResponseWriter, r *
 	// Compiled in the caller's namespace (server-issued by the authz wrapper,
 	// never the body): an inline definition carrying an xflow.subworkflow node
 	// pins its reference against the same registry the register path uses.
-	g, err := graph.CompileWithResolver(r.Context(), req.Workflow, m.subWorkflowResolver(namespace.FromContext(r.Context())))
+	g, err := graph.CompileWithResolver(r.Context(), req.Workflow, m.subWorkflowResolver(r.Context(), namespace.FromContext(r.Context())))
 	if err != nil {
 		writeFail(w, r, http.StatusBadRequest, "workflow_compile_failed", err.Error())
 		return
@@ -1038,6 +1106,14 @@ type registerWorkflowResponse struct {
 // only node names / referenced node names / parameter names (spec §3.5).
 func (m *workflowControlModule) handleRegisterWorkflow(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	// A workflow registration mints a new server-assigned id, which a restricted
+	// principal must not be able to do: the new id would not be on its
+	// AllowedWorkflows list. The authorizer refuses OpWorkflowRegister as well;
+	// this check keeps the rule true for a custom Authorizer implementation.
+	if _, restricted := restrictedPrincipal(r); restricted {
+		writeFail(w, r, http.StatusForbidden, "forbidden", "forbidden")
 		return
 	}
 	def, metadata, ok := decodeWorkflowDefinitionWithMetadata(w, r)
@@ -1283,7 +1359,7 @@ func (m *workflowControlModule) buildWorkflowRecord(ctx context.Context, ns name
 		// identity rather than an untrusted body value.
 		def.Namespace = string(ns)
 	}
-	g, err := graph.CompileWithResolver(ctx, def, m.subWorkflowResolver(ns))
+	g, err := graph.CompileWithResolver(ctx, def, m.subWorkflowResolver(ctx, ns))
 	if err != nil {
 		return backend.WorkflowRecord{}, registrationDiagnostics{}, &WorkflowCompileError{err: err}
 	}
@@ -1566,6 +1642,19 @@ func (m *workflowControlModule) handleListWorkflows(w http.ResponseWriter, r *ht
 	if !ok {
 		return
 	}
+	// An AllowedWorkflows principal sees only its own workflows, and total must
+	// describe the filtered collection exactly. The allow-list is applied
+	// before pagination so offset/page_size and total agree.
+	if p, restricted := restrictedPrincipal(r); restricted {
+		items, total, err := m.workflowListItemsAllowed(r.Context(), registry, ns, p, q, page, pageSize)
+		if err != nil {
+			fail("list_workflows_allowed_failed", err)
+			return
+		}
+		attachExecutionProjections(items)
+		writeList(w, r, items, total)
+		return
+	}
 	if q != "" {
 		// Filtering needs the whole namespace enumeration, so it cannot reuse
 		// the registry-sliced page read below. It reads each record exactly
@@ -1758,6 +1847,51 @@ func (m *workflowControlModule) workflowListItemsFiltered(ctx context.Context, r
 	}
 	pageItems := matched[offset:end]
 	return pageItems, total, nil
+}
+
+// workflowListItemsAllowed is the AllowedWorkflows-filtered collection read. It
+// enumerates the namespace (the registry exposes no id-set filter), drops every
+// record outside the principal's list, applies the optional q name filter, and
+// then paginates the survivors. Filtering before pagination is what keeps total
+// and the page consistent: a page built first and filtered after would report a
+// total that includes rows the caller may not see.
+func (m *workflowControlModule) workflowListItemsAllowed(ctx context.Context, registry backend.WorkflowRegistry, ns namespace.Namespace, principal Principal, q string, page, pageSize int) ([]workflowListItem, int, error) {
+	ids, err := registry.ListWorkflows(ctx, ns, backend.WorkflowListOptions{})
+	if err != nil {
+		return nil, 0, err
+	}
+	needle := strings.ToLower(q)
+	matched := make([]workflowListItem, 0, len(ids))
+	for _, id := range ids {
+		if !principal.AllowsWorkflow(string(id)) {
+			continue
+		}
+		rec, err := registry.GetWorkflow(ctx, id)
+		if err != nil {
+			if errors.Is(err, backend.ErrWorkflowNotFound) {
+				continue
+			}
+			return nil, 0, err
+		}
+		if rec.Namespace != "" && ns != "" && rec.Namespace != string(ns) {
+			continue
+		}
+		if needle != "" && !workflowNameMatches(rec.Name, needle) {
+			continue
+		}
+		matched = append(matched, workflowListItemFrom(rec))
+	}
+
+	total := len(matched)
+	offset := pageOffset(page, pageSize)
+	if offset >= total {
+		return []workflowListItem{}, total, nil
+	}
+	end := offset + pageSize
+	if end > total {
+		end = total
+	}
+	return matched[offset:end], total, nil
 }
 
 // workflowNameMatches reports whether name contains needle, case-insensitively.
@@ -2285,18 +2419,33 @@ func (m *workflowControlModule) handleListExecutions(w http.ResponseWriter, r *h
 	// One page, sliced by the store itself (ListOptions is passed through and
 	// normalized there), so the handler never re-implements paging over an
 	// unbounded slice.
-	recs, err := st.ListExecutions(r.Context(), ns, filter, store.ListOptions{
-		Offset: pageOffset(page, pageSize),
-		Limit:  pageSize,
-	})
-	if err != nil {
-		fail("list_executions_failed", err)
-		return
-	}
-	total, err := st.CountExecutions(r.Context(), ns, filter)
-	if err != nil {
-		fail("count_executions_failed", err)
-		return
+	var recs []*store.ExecutionRecord
+	var total int64
+	var err error
+	if principal, restricted := restrictedPrincipal(r); restricted {
+		// The store cannot filter by a SET of workflow ids, so a restricted
+		// principal's page is built from the namespace-filtered collection and
+		// then narrowed to its AllowedWorkflows. Applying the allow-list before
+		// pagination keeps total honest.
+		recs, total, err = allowedExecutionPage(r.Context(), st, ns, filter, principal, page, pageSize)
+		if err != nil {
+			fail("list_executions_allowed_failed", err)
+			return
+		}
+	} else {
+		recs, err = st.ListExecutions(r.Context(), ns, filter, store.ListOptions{
+			Offset: pageOffset(page, pageSize),
+			Limit:  pageSize,
+		})
+		if err != nil {
+			fail("list_executions_failed", err)
+			return
+		}
+		total, err = st.CountExecutions(r.Context(), ns, filter)
+		if err != nil {
+			fail("count_executions_failed", err)
+			return
+		}
 	}
 	items := make([]executionListItem, 0, len(recs))
 	// pageRecs carries the record each item was built from, so the node
@@ -2363,6 +2512,41 @@ func (m *workflowControlModule) handleListExecutions(w http.ResponseWriter, r *h
 	}
 	m.attachExecutionNodeProgress(r.Context(), ns, items, pageRecs)
 	writeList(w, r, items, executionListTotal(total))
+}
+
+// allowedExecutionPage returns one page of executions narrowed to the
+// principal's AllowedWorkflows, plus the filtered total. The store's unbounded
+// list is used on purpose: an allow-list is a set, which the ExecutionFilter
+// vocabulary does not express, and filtering after a stored page would make
+// total (and later pages) count rows the caller may not see.
+func allowedExecutionPage(ctx context.Context, st store.Executions, ns namespace.Namespace, filter store.ExecutionFilter, principal Principal, page, pageSize int) ([]*store.ExecutionRecord, int64, error) {
+	if filter.WorkflowID != "" && !principal.AllowsWorkflow(string(filter.WorkflowID)) {
+		return []*store.ExecutionRecord{}, 0, nil
+	}
+	all, err := st.ListExecutions(ctx, ns, filter, store.ListOptions{})
+	if err != nil {
+		return nil, 0, err
+	}
+	matched := make([]*store.ExecutionRecord, 0, len(all))
+	for _, rec := range all {
+		if rec.Namespace != string(ns) {
+			continue
+		}
+		if !principal.AllowsWorkflow(string(rec.WorkflowID)) {
+			continue
+		}
+		matched = append(matched, rec)
+	}
+	total := int64(len(matched))
+	offset := pageOffset(page, pageSize)
+	if int64(offset) >= total {
+		return []*store.ExecutionRecord{}, total, nil
+	}
+	end := offset + pageSize
+	if int64(end) > total {
+		end = int(total)
+	}
+	return matched[offset:end], total, nil
 }
 
 // attachExecutionNodeProgress fills the per-row retries / node_progress
@@ -2838,6 +3022,24 @@ func (m *workflowControlModule) handleExecuteWorkflowByID(w http.ResponseWriter,
 	} else {
 		_ = r.Body.Close()
 	}
+	_, restricted := restrictedPrincipal(r)
+	// Restricted agent tokens get safe defaults on invocation. Running an
+	// arbitrary retired version or a test (pin-data) execution is not part of
+	// "invoke this workflow", and both change what actually runs rather than
+	// just starting the current definition. Requiring an explicit grant for
+	// them keeps the default call surface narrow.
+	if restricted {
+		if req.Version != "" {
+			writeFail(w, r, http.StatusForbidden, "workflow_version_not_allowed",
+				"restricted credentials may only run the current workflow version")
+			return
+		}
+		if req.Test {
+			writeFail(w, r, http.StatusForbidden, "test_run_not_allowed",
+				"restricted credentials may not start a test execution")
+			return
+		}
+	}
 	registry := m.registry()
 	if registry == nil {
 		writeFail(w, r, http.StatusInternalServerError, "internal_error", "internal server error")
@@ -2856,6 +3058,21 @@ func (m *workflowControlModule) handleExecuteWorkflowByID(w http.ResponseWriter,
 	if rec.Namespace != "" && ns != "" && rec.Namespace != string(ns) {
 		writeFail(w, r, http.StatusNotFound, "workflow_not_found", "workflow not found")
 		return
+	}
+	// A restricted caller may not name an arbitrary node as the entry: that
+	// would skip the workflow's declared start and run a sub-path with no
+	// upstream results. Only a real entry node (xflow.start or a trigger) is
+	// accepted, which is the same set the compiler records in entryIndexes.
+	if restricted && req.Entry != "" {
+		entryOK := false
+		if rec.Graph != nil {
+			_, entryOK = rec.Graph.EntryIndex(req.Entry)
+		}
+		if !entryOK {
+			writeFail(w, r, http.StatusForbidden, "entry_not_allowed",
+				"restricted credentials may only start at the workflow's declared entry node")
+			return
+		}
 	}
 	// An archived version runs from its history payload instead of the live
 	// record (versioning design §2.3). req.Version empty or equal to the
@@ -3359,12 +3576,42 @@ func (m *workflowControlModule) registry() backend.WorkflowRegistry {
 // definition with such a node then compiles unresolved and the engine refuses
 // to run it — but with no registry there is nothing to resolve against, which
 // is the same posture every other registry-dependent registration step takes.
-func (m *workflowControlModule) subWorkflowResolver(ns namespace.Namespace) graph.SubWorkflowResolver {
+func (m *workflowControlModule) subWorkflowResolver(ctx context.Context, ns namespace.Namespace) graph.SubWorkflowResolver {
 	registry := m.registry()
 	if registry == nil {
 		return nil
 	}
-	return control.NewSubWorkflowResolver(registry).BoundToNamespace(ns)
+	resolver := control.NewSubWorkflowResolver(registry).BoundToNamespace(ns)
+	// An AllowedWorkflows principal must not reach a workflow through
+	// xflow.subworkflow that it could not address directly. The wrapper checks
+	// the RESOLVED target's id: the reference names a workflow by name and
+	// version, so only the registry read can establish which id it is.
+	if principal, ok := principalFromContext(ctx); ok && principal.restrictedToWorkflows() {
+		return allowedWorkflowResolver{inner: resolver, principal: principal}
+	}
+	return resolver
+}
+
+// allowedWorkflowResolver confines a compile-time sub-workflow resolver to the
+// principal's AllowedWorkflows. It is a wrapper rather than a change to
+// service/control because the restriction is an authorization decision that
+// belongs to this process, not a property of the registry.
+type allowedWorkflowResolver struct {
+	inner     graph.SubWorkflowResolver
+	principal Principal
+}
+
+func (r allowedWorkflowResolver) ResolveSubWorkflow(ctx context.Context, ref graph.SubWorkflowRef) (graph.SubWorkflowTarget, error) {
+	target, err := r.inner.ResolveSubWorkflow(ctx, ref)
+	if err != nil {
+		return graph.SubWorkflowTarget{}, err
+	}
+	if !r.principal.AllowsWorkflow(string(target.WorkflowID)) {
+		// Deliberately shaped like "not found": a restricted caller learns
+		// nothing about whether the referenced workflow exists.
+		return graph.SubWorkflowTarget{}, fmt.Errorf("sub-workflow %q: %w", ref.Name, backend.ErrWorkflowNotFound)
+	}
+	return target, nil
 }
 
 // entryActivationManager returns the control plane's node-generic
@@ -3524,6 +3771,13 @@ func inspectExecution(w http.ResponseWriter, r *http.Request, eng control.Engine
 		writeExecEngineFail(w, r, err)
 		return
 	}
+	// AllowedWorkflows is enforced after the snapshot is loaded, because the
+	// workflow identity lives on the execution, not in the request path. A
+	// disallowed (or unattributed) execution is reported exactly as absent.
+	if !executionAllowedByRequest(r, string(detail.WorkflowID)) {
+		writeExecutionNotAllowed(w, r)
+		return
+	}
 	writeData(w, r, http.StatusOK, detail)
 }
 
@@ -3546,6 +3800,9 @@ func inspectExecution(w http.ResponseWriter, r *http.Request, eng control.Engine
 // 400 signal_invalid.
 func (m *workflowControlModule) handleSignal(w http.ResponseWriter, r *http.Request, id types.ExecutionID) {
 	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	if !m.restrictExecution(w, r, id) {
 		return
 	}
 	var req signalRequest
@@ -3606,6 +3863,9 @@ func (m *workflowControlModule) handleCancel(w http.ResponseWriter, r *http.Requ
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
+	if !m.restrictExecution(w, r, id) {
+		return
+	}
 	if err := m.eng.Cancel(r.Context(), id); err != nil {
 		writeExecEngineFail(w, r, err)
 		return
@@ -3658,6 +3918,9 @@ func (m *workflowControlModule) handlePause(w http.ResponseWriter, r *http.Reque
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
+	if !m.restrictExecution(w, r, id) {
+		return
+	}
 	ctrl, err := m.executionControl()
 	if err != nil {
 		writeExecutionControlFail(w, r, err)
@@ -3679,6 +3942,9 @@ func (m *workflowControlModule) handlePause(w http.ResponseWriter, r *http.Reque
 // execution that is moving.
 func (m *workflowControlModule) handleResume(w http.ResponseWriter, r *http.Request, id types.ExecutionID) {
 	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	if !m.restrictExecution(w, r, id) {
 		return
 	}
 	ctrl, err := m.executionControl()
@@ -3784,6 +4050,9 @@ func (m *workflowControlModule) withParentWorkflowDef(ctx context.Context, id ty
 // acts on next is an execution id, not this endpoint's URL.
 func (m *workflowControlModule) handleRerun(w http.ResponseWriter, r *http.Request, id types.ExecutionID) {
 	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	if !m.restrictExecution(w, r, id) {
 		return
 	}
 	// The body is required: without a from_node there is no rerun point, and
@@ -3941,6 +4210,9 @@ func (m *workflowControlModule) handleRevokeSignal(w http.ResponseWriter, r *htt
 	if !requireMethod(w, r, http.MethodDelete) {
 		return
 	}
+	if !m.restrictExecution(w, r, id) {
+		return
+	}
 	// The {name} segment is read from the path the mux matched. A path with an
 	// empty name (/signals/) does not match this method-qualified pattern and
 	// falls to the /v1/executions/{id}/ 404 catch, so name is non-empty here;
@@ -3981,6 +4253,10 @@ func (m *workflowControlModule) handleWait(w http.ResponseWriter, r *http.Reques
 		detail, err := m.eng.Inspect(ctx, id)
 		if err != nil {
 			writeExecEngineFail(w, r, err)
+			return
+		}
+		if !executionAllowedByRequest(r, string(detail.WorkflowID)) {
+			writeExecutionNotAllowed(w, r)
 			return
 		}
 		if types.IsTerminalExecutionStatus(detail.Status) {

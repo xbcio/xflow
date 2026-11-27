@@ -52,6 +52,30 @@ func ExampleErrorEnvelope() any {
 	}
 }
 
+// ExampleCurrentUser builds the GET /v1/current-user payload with an
+// AllowedWorkflows restriction, so the contract validates the optional field's
+// real wire shape (its omission for unrestricted credentials is covered by
+// ExampleCurrentUserUnrestricted).
+func ExampleCurrentUser() any {
+	return currentUserResponse{
+		Subject:          "dev-operator",
+		Namespace:        "default",
+		Scopes:           []string{ScopeWorkflowRead, ScopeExecutionRead},
+		AllowedWorkflows: []string{"wf-01H8XG"},
+	}
+}
+
+// ExampleCurrentUserUnrestricted builds the same payload without the optional
+// AllowedWorkflows field, pinning that absence is the valid "no restriction"
+// encoding.
+func ExampleCurrentUserUnrestricted() any {
+	return currentUserResponse{
+		Subject:   "dev-operator",
+		Namespace: "default",
+		Scopes:    []string{ScopeWorkflow, "execution"},
+	}
+}
+
 // ExampleRegisterWorkflowResponse builds a registerWorkflowResponse (POST/PUT
 // /v1/workflows, /v1/workflows/{id}).
 func ExampleRegisterWorkflowResponse(id string, warnings []string) any {

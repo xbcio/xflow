@@ -164,7 +164,13 @@ func (m *workflowControlModule) handleExecutionStats(w http.ResponseWriter, r *h
 		return
 	}
 
-	counts, err := reader.CountExecutionsByStatus(r.Context(), ns, filter)
+	var counts map[types.ExecutionStatus]int64
+	var err error
+	if principal, restricted := restrictedPrincipal(r); restricted {
+		counts, err = countExecutionsForAllowed(r.Context(), reader, ns, filter, principal)
+	} else {
+		counts, err = reader.CountExecutionsByStatus(r.Context(), ns, filter)
+	}
 	if err != nil {
 		m.failExecutionStats(w, r, "execution_stats_counts_failed", err)
 		return
@@ -180,7 +186,12 @@ func (m *workflowControlModule) handleExecutionStats(w http.ResponseWriter, r *h
 		CountsByStatus: counts,
 	}
 	if bucket > 0 {
-		buckets, err := reader.ExecutionHistogram(r.Context(), ns, filter, bucket)
+		var buckets []store.StatusBucket
+		if principal, restricted := restrictedPrincipal(r); restricted {
+			buckets, err = histogramForAllowed(r.Context(), reader, ns, filter, bucket, principal)
+		} else {
+			buckets, err = reader.ExecutionHistogram(r.Context(), ns, filter, bucket)
+		}
 		if err != nil {
 			m.failExecutionStats(w, r, "execution_stats_histogram_failed", err)
 			return
@@ -191,6 +202,78 @@ func (m *workflowControlModule) handleExecutionStats(w http.ResponseWriter, r *h
 		}
 	}
 	writeData(w, r, http.StatusOK, resp)
+}
+
+// allowedStatsWorkflowIDs returns the workflow ids an AllowedWorkflows principal
+// may aggregate. When the request itself names a workflow, that id is the only
+// candidate and an id outside the list yields no ids (an empty, not widened,
+// answer).
+func allowedStatsWorkflowIDs(principal Principal, filter store.ExecutionFilter) []types.WorkflowID {
+	if filter.WorkflowID != "" {
+		if !principal.AllowsWorkflow(string(filter.WorkflowID)) {
+			return nil
+		}
+		return []types.WorkflowID{filter.WorkflowID}
+	}
+	ids := make([]types.WorkflowID, 0, len(principal.AllowedWorkflows))
+	for _, id := range principal.AllowedWorkflows {
+		if id != "" {
+			ids = append(ids, types.WorkflowID(id))
+		}
+	}
+	return ids
+}
+
+// countExecutionsForAllowed aggregates counts over each allowed workflow id.
+// The store's filter vocabulary names one workflow at a time, so summing the
+// per-id answers is the exact filtered aggregate; every call starts from the
+// same zero-filled status map, so the response still carries all known keys.
+func countExecutionsForAllowed(ctx context.Context, reader store.ExecutionStatsReader, ns namespace.Namespace, filter store.ExecutionFilter, principal Principal) (map[types.ExecutionStatus]int64, error) {
+	out := store.ZeroedExecutionStatusCounts()
+	for _, id := range allowedStatsWorkflowIDs(principal, filter) {
+		scoped := filter
+		scoped.WorkflowID = id
+		counts, err := reader.CountExecutionsByStatus(ctx, ns, scoped)
+		if err != nil {
+			return nil, err
+		}
+		for status, n := range counts {
+			out[status] += n
+		}
+	}
+	return out, nil
+}
+
+// histogramForAllowed merges the per-workflow histograms into one aligned
+// series. Every call uses the same window and bucket width, so the bucket starts
+// are identical; iterating the allowed ids in any order therefore adds each
+// count to the right bucket.
+func histogramForAllowed(ctx context.Context, reader store.ExecutionStatsReader, ns namespace.Namespace, filter store.ExecutionFilter, bucket time.Duration, principal Principal) ([]store.StatusBucket, error) {
+	starts, err := store.ExecutionHistogramBuckets(filter, bucket)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]store.StatusBucket, len(starts))
+	for i, start := range starts {
+		out[i] = store.StatusBucket{Start: start, Counts: store.ZeroedExecutionStatusCounts()}
+	}
+	for _, id := range allowedStatsWorkflowIDs(principal, filter) {
+		scoped := filter
+		scoped.WorkflowID = id
+		buckets, err := reader.ExecutionHistogram(ctx, ns, scoped, bucket)
+		if err != nil {
+			return nil, err
+		}
+		for i := range buckets {
+			if i >= len(out) {
+				break
+			}
+			for status, n := range buckets[i].Counts {
+				out[i].Counts[status] += n
+			}
+		}
+	}
+	return out, nil
 }
 
 // executionStatsQueryFrom parses and validates the statistics filters.

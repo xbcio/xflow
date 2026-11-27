@@ -22,12 +22,43 @@ type Principal struct {
 	Subject   string
 	Namespace string
 	Scopes    []string
+	// AllowedWorkflows, when non-empty, narrows the principal to a fixed set of
+	// workflow IDs. It is a server-issued restriction (never read from a
+	// request): a restricted principal may address only those workflows, may not
+	// create a new one to escape the list, and sees collection reads filtered to
+	// it. An empty slice means unrestricted, which is what every token issued
+	// before this field existed carries.
+	AllowedWorkflows []string
 }
 
 // HasScope reports whether the principal holds a scope.
 func (p Principal) HasScope(scope string) bool {
 	for _, s := range p.Scopes {
 		if s == scope {
+			return true
+		}
+	}
+	return false
+}
+
+// restrictedToWorkflows reports whether the principal carries an
+// AllowedWorkflows restriction.
+func (p Principal) restrictedToWorkflows() bool { return len(p.AllowedWorkflows) > 0 }
+
+// AllowsWorkflow reports whether the principal may address workflowID. An
+// unrestricted principal may address any workflow. A restricted principal may
+// address only an exact member of its list; an empty workflow id is never
+// allowed for a restricted principal, which is the fail-closed answer for an
+// execution whose workflow identity is unknown.
+func (p Principal) AllowsWorkflow(workflowID string) bool {
+	if !p.restrictedToWorkflows() {
+		return true
+	}
+	if workflowID == "" {
+		return false
+	}
+	for _, allowed := range p.AllowedWorkflows {
+		if allowed == workflowID {
 			return true
 		}
 	}
@@ -84,9 +115,9 @@ const (
 	// half (policy in principalAllowsOperation).
 	OpWorkflowRead = "workflow.read"
 	// OpWorkflowRegister is the mutation that persists a compiled workflow graph
-	// into the server-side registry via POST /v1/workflows/register, and its
-	// deregister counterpart via DELETE /v1/workflows/register/{id}. It maps to
-	// the "workflow" scope like the other workflow operations.
+	// into the server-side registry via POST /v1/workflows, and its deregister
+	// counterpart via DELETE /v1/workflows/{id}. It requires workflow.write,
+	// which the legacy "workflow" scope implies.
 	OpWorkflowRegister         = "workflow.register"
 	OpWorkflowDefinitionUpdate = "workflowdefinition.update" // draft; consumed by PUT /v1/workflows/{id}
 	OpExecutionRead            = "execution.read"
@@ -108,8 +139,9 @@ const (
 	OpExecutionPause  = "execution.pause"
 	OpExecutionResume = "execution.resume"
 	// OpExecutionSeed is the mutation that seeds an execution from an entry unit
-	// (single node or group node) result via POST /v1/executions. It maps to the
-	// "execution" scope like the other execution operations.
+	// (single node or group node) result via POST /v1/executions. It requires
+	// execution.seed, which the legacy "execution" scope implies; the
+	// enrollment-issued runner.resource scope keeps its explicit grant too.
 	OpExecutionSeed = "execution.seed"
 	// OpExecutionRerun derives a new execution from a terminal one, starting at
 	// a node. It is a creation operation, not a control on the execution it
@@ -119,10 +151,11 @@ const (
 	// owns the definition already has — not "may stop what is running".
 	OpExecutionRerun = "execution.rerun"
 	// OpConcurrencyReset gates POST /v1/workflows/{name}/concurrency/reset. It
-	// maps to the same "execution" scope as cancel/read/signal: the reset
-	// terminates executions the caller's namespace already owns, so it is a
-	// control on this tenant's work, not a definition mutation. It is its own
-	// operation, though, because a denial has to name what was attempted — an
+	// requires execution.concurrency.reset, which the legacy "execution" scope
+	// implies: the reset terminates executions the caller's namespace already
+	// owns, so it is a control on this tenant's work, not a definition
+	// mutation. It is its own operation, though, because a denial has to name
+	// what was attempted — an
 	// operator reset that terminates live work on purpose (include_live) is
 	// auditable as itself, not as a cancel.
 	OpConcurrencyReset = "concurrency.reset"
@@ -237,16 +270,50 @@ const (
 	ScopeManagementRunnerControlGlobal = "management.runner.control_global"
 )
 
-// Scope vocabulary for the workflow read/write split (B5). A definition read
-// requires ScopeWorkflowRead; every mutation (create, register, update,
-// rollback, invoke) still requires ScopeWorkflow. The write scope implies the
-// read scope in principalAllowsOperation, so carving the read half out never
-// takes a read away from a token issued before the split: a read-only
-// credential holds ScopeWorkflowRead alone and is refused every mutation.
+// Scope vocabulary for the workflow read/write split (B5) and the fine-grained
+// agent grants layered on top of it. The legacy scopes are ScopeWorkflow
+// ("workflow") and ScopeExecution ("execution"); every granular scope below is
+// implied by its legacy parent (see impliedScopes), so a token issued before the
+// split keeps exactly the access it always had. A token issued with only a
+// granular scope gains only that operation.
+//
+// Deliberately NOT implied, preserved as separate grants:
+//   - execution.rerun   — starting derived work is not "address an execution".
+//   - execution.control — pausing/resuming dispatch is not signal/cancel/read.
+//   - runner.resource   — the enrollment-issued runner surface, with its own
+//     explicit operation list in principalAllowsOperation.
 const (
-	ScopeWorkflow     = "workflow"
-	ScopeWorkflowRead = "workflow.read"
+	ScopeWorkflow              = "workflow"
+	ScopeWorkflowRead          = "workflow.read"
+	ScopeWorkflowInvoke        = "workflow.invoke"
+	ScopeWorkflowWrite         = "workflow.write"
+	ScopeWorkflowExecuteInline = "workflow.execute_inline"
+
+	ScopeExecution                 = "execution"
+	ScopeExecutionRead             = "execution.read"
+	ScopeExecutionSignal           = "execution.signal"
+	ScopeExecutionCancel           = "execution.cancel"
+	ScopeExecutionSeed             = "execution.seed"
+	ScopeExecutionConcurrencyReset = "execution.concurrency.reset"
+	ScopeExecutionRerun            = "execution.rerun"
+	ScopeExecutionControl          = "execution.control"
 )
+
+// impliedScopes maps a granular scope to the legacy scopes that imply it. It is
+// the 100% backward-compatibility half of the fine-grained split: a principal
+// holding "workflow" or "execution" is treated as holding every granular scope
+// that legacy scope used to grant, and nothing more.
+var impliedScopes = map[string][]string{
+	ScopeWorkflowRead:              {ScopeWorkflow, ScopeWorkflowWrite},
+	ScopeWorkflowInvoke:            {ScopeWorkflow},
+	ScopeWorkflowWrite:             {ScopeWorkflow},
+	ScopeWorkflowExecuteInline:     {ScopeWorkflow},
+	ScopeExecutionRead:             {ScopeExecution},
+	ScopeExecutionSignal:           {ScopeExecution},
+	ScopeExecutionCancel:           {ScopeExecution},
+	ScopeExecutionSeed:             {ScopeExecution},
+	ScopeExecutionConcurrencyReset: {ScopeExecution},
+}
 
 // ScopeAuthenticatedOnly is the pseudo-scope for an operation that requires a
 // verified principal but no grant. Authentication happens in the authz wrapper
@@ -265,24 +332,35 @@ func scopeForOperation(op string) string {
 	switch op {
 	case OpWorkflowRead:
 		return ScopeWorkflowRead
-	case OpWorkflowCreate, OpWorkflowInvoke,
-		OpWorkflowRegister, OpWorkflowDefinitionUpdate:
-		return ScopeWorkflow
-	case OpExecutionRead, OpExecutionSignal, OpExecutionRevoke, OpExecutionCancel, OpExecutionSeed, OpConcurrencyReset:
-		return "execution"
+	case OpWorkflowInvoke:
+		return ScopeWorkflowInvoke
+	case OpWorkflowCreate:
+		return ScopeWorkflowExecuteInline
+	case OpWorkflowRegister, OpWorkflowDefinitionUpdate:
+		return ScopeWorkflowWrite
+	case OpExecutionRead:
+		return ScopeExecutionRead
 	case OpOverviewRead:
 		// The dashboard is an aggregate over the same rows execution.read
 		// already exposes; a separate scope would silently remove it from every
-		// token issued before today. In this codebase "execution.read" is
-		// spelled "execution" (see the case above).
-		return "execution"
+		// token issued before today. It maps to the same granular read.
+		return ScopeExecutionRead
+	case OpExecutionSignal, OpExecutionRevoke:
+		return ScopeExecutionSignal
+	case OpExecutionCancel:
+		return ScopeExecutionCancel
+	case OpExecutionSeed:
+		return ScopeExecutionSeed
+	case OpConcurrencyReset:
+		return ScopeExecutionConcurrencyReset
 	case OpExecutionRerun:
 		// A scope of its own: starting a new execution from a terminal one is
 		// not the same trust as suspending a running pipeline (execution.control)
 		// nor as signaling one (execution). It is a creation, so it rides the
 		// narrower grant a deployment can hand to the population allowed to
-		// re-run work without letting it stop anything.
-		return "execution.rerun"
+		// re-run work without letting it stop anything. It is intentionally NOT
+		// implied by "execution".
+		return ScopeExecutionRerun
 	case OpExecutionPause, OpExecutionResume:
 		// Deliberately NOT the "execution" scope that signal/cancel/read ride.
 		// Suspending a running execution is a dispatch-level control, not just
@@ -291,8 +369,9 @@ func scopeForOperation(op string) string {
 		// population trusted with "look at and signal an execution" is not
 		// automatically the population trusted to stop the pipeline. The scope
 		// is a new grant, and a token that predates it is refused (403) rather
-		// than silently granted the control.
-		return "execution.control"
+		// than silently granted the control. It is intentionally NOT implied by
+		// "execution".
+		return ScopeExecutionControl
 	case OpCurrentUserRead:
 		// Authentication is the whole grant. The response is the caller's own
 		// credential, so a scope here could never protect anything — it could
@@ -357,6 +436,9 @@ func (ScopeAuthorizer) Authorize(_ context.Context, req AuthorizationRequest) (D
 	if !principalAllowsOperation(req.Principal, req.Operation, scope) {
 		return DecisionDeny, nil
 	}
+	if !principalAllowsWorkflow(req) {
+		return DecisionDeny, nil
+	}
 	return DecisionAllow, nil
 }
 
@@ -395,10 +477,52 @@ func (NamespaceAwareAuthorizer) Authorize(_ context.Context, req AuthorizationRe
 	if !principalAllowsOperation(req.Principal, req.Operation, scope) {
 		return DecisionDeny, nil
 	}
+	if !principalAllowsWorkflow(req) {
+		return DecisionDeny, nil
+	}
 	if req.ResourceNamespace != "" && req.ResourceNamespace != req.Principal.Namespace {
 		return DecisionDeny, nil
 	}
 	return DecisionAllow, nil
+}
+
+// principalAllowsWorkflow enforces Principal.AllowedWorkflows for the
+// operations the route layer can decide before a handler runs. It is shared by
+// both shipped authorizers so the restriction cannot drift between them.
+//
+// Two rules apply to a restricted principal:
+//
+//  1. Creating a workflow or compiling an inline definition is refused outright.
+//     Without this, a restricted token could mint a new workflow ID and then
+//     address it, escaping the allow-list entirely.
+//  2. A request that names a workflow (the route resolver's WorkflowID) must
+//     name one on the list. The resolver for execution routes deliberately
+//     leaves WorkflowID empty, so their enforcement happens in the handler
+//     after the execution is loaded (fail-closed 404, matching IDOR defense).
+func principalAllowsWorkflow(req AuthorizationRequest) bool {
+	if !req.Principal.restrictedToWorkflows() {
+		return true
+	}
+	switch req.Operation {
+	case OpWorkflowRegister, OpWorkflowCreate:
+		return false
+	}
+	if req.WorkflowID != "" && !req.Principal.AllowsWorkflow(req.WorkflowID) {
+		return false
+	}
+	return true
+}
+
+// scopeImpliedBy reports whether one of principal's legacy scopes grants
+// requiredScope. The table is intentionally one-way: a granular scope never
+// grants its legacy parent, so a token issued read-only cannot mutate.
+func scopeImpliedBy(principal Principal, requiredScope string) bool {
+	for _, legacy := range impliedScopes[requiredScope] {
+		if principal.HasScope(legacy) {
+			return true
+		}
+	}
+	return false
 }
 
 func principalAllowsOperation(principal Principal, operation, requiredScope string) bool {
@@ -408,16 +532,10 @@ func principalAllowsOperation(principal Principal, operation, requiredScope stri
 	if requiredScope == ScopeAuthenticatedOnly {
 		return true
 	}
-	if !principal.HasScope(requiredScope) {
-		// Write implies read: a principal that may define, publish, roll back, or
-		// start a workflow may read it. This is what keeps tokens issued before
-		// the read/write split (which carry only ScopeWorkflow) reading, and it
-		// matches the console's view gate, which accepts either scope. The
-		// implication does not run the other way — no mutation maps to
-		// ScopeWorkflowRead — so a read-only credential cannot write.
-		if requiredScope == ScopeWorkflowRead && principal.HasScope(ScopeWorkflow) {
-			return true
-		}
+	if !principal.HasScope(requiredScope) && !scopeImpliedBy(principal, requiredScope) {
+		// The enrollment-issued runner surface keeps its own explicit operation
+		// list. It is deliberately not part of impliedScopes: runner.resource
+		// must never widen into a general execution grant.
 		if !principal.HasScope(ScopeRunnerResource) {
 			return false
 		}
@@ -454,9 +572,10 @@ type PrincipalAuthenticator interface {
 // (see BearerPrincipalAuth). The namespace is server-issued and authoritative —
 // callers cannot self-report namespace.
 type principalEntry struct {
-	subject     string
-	namespaceID string
-	scopes      []string
+	subject          string
+	namespaceID      string
+	scopes           []string
+	allowedWorkflows []string
 }
 
 // TokenPrincipalMapping binds one static bearer token to a server-issued
@@ -468,6 +587,10 @@ type TokenPrincipalMapping struct {
 	Subject   string
 	Namespace string
 	Scopes    []string
+	// AllowedWorkflows optionally confines this token to a fixed set of
+	// workflow IDs. It is server-issued configuration, never caller input. An
+	// empty list means unrestricted, preserving every existing token's access.
+	AllowedWorkflows []string
 }
 
 // BearerPrincipalAuth maps static bearer tokens to verified principals. It
@@ -511,7 +634,12 @@ func NewBearerPrincipalAuthMulti(mappings []TokenPrincipalMapping) *BearerPrinci
 		if t == "" {
 			t = string(namespace.Default)
 		}
-		entry := principalEntry{subject: m.Subject, namespaceID: t, scopes: m.Scopes}
+		entry := principalEntry{
+			subject:          m.Subject,
+			namespaceID:      t,
+			scopes:           m.Scopes,
+			allowedWorkflows: m.AllowedWorkflows,
+		}
 		h := sha256.Sum256([]byte(m.Token))
 		// Reject duplicate tokens at construction rather than silently shadowing
 		// one principal with another.
@@ -541,7 +669,12 @@ func (a *BearerPrincipalAuth) Authenticate(r *http.Request) (Principal, error) {
 	if !ok {
 		return Principal{}, ErrWorkflowUnauthenticated
 	}
-	return Principal{Subject: entry.subject, Namespace: entry.namespaceID, Scopes: entry.scopes}, nil
+	return copyPrincipal(Principal{
+		Subject:          entry.subject,
+		Namespace:        entry.namespaceID,
+		Scopes:           entry.scopes,
+		AllowedWorkflows: entry.allowedWorkflows,
+	}), nil
 }
 
 // AuthenticateRequest implements WorkflowAuthenticator so the same multi-token
@@ -642,7 +775,18 @@ type authzContextKey struct{}
 
 // principalFromRequest returns the Principal stored by the authz middleware.
 func principalFromRequest(r *http.Request) (Principal, bool) {
-	p, ok := r.Context().Value(authzContextKey{}).(Principal)
+	return principalFromContext(r.Context())
+}
+
+// principalFromContext is principalFromRequest for a handler that carries the
+// request context but not the request itself (e.g. a helper invoked after the
+// handler has handed ctx onward). The value is only ever written by the authz
+// wrapper after it authenticated the caller.
+func principalFromContext(ctx context.Context) (Principal, bool) {
+	if ctx == nil {
+		return Principal{}, false
+	}
+	p, ok := ctx.Value(authzContextKey{}).(Principal)
 	return p, ok
 }
 

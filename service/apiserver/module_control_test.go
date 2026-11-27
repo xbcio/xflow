@@ -46,6 +46,10 @@ type fakeControlFacade struct {
 	rerunReq engine.RerunRequest
 	rerunRes engine.RerunResult
 	rerunErr error
+
+	// inspectByID lets a test give different executions different workflow
+	// identities (the AllowedWorkflows matrix). Nil falls back to inspect.
+	inspectByID map[types.ExecutionID]engine.ExecutionDetail
 }
 
 // Rerun supplies the optional execution-rerun capability, so the module's
@@ -86,13 +90,25 @@ func (f *fakeControlFacade) Invoke(ctx context.Context, _ *graph.Graph, entry st
 	return f.invokeID, nil
 }
 
-func (f *fakeControlFacade) Inspect(context.Context, types.ExecutionID, ...string) (engine.ExecutionDetail, error) {
+func (f *fakeControlFacade) Inspect(_ context.Context, id types.ExecutionID, _ ...string) (engine.ExecutionDetail, error) {
+	if f.inspectByID != nil {
+		if detail, ok := f.inspectByID[id]; ok {
+			return detail, nil
+		}
+		return engine.ExecutionDetail{}, engine.ErrExecutionNotFound
+	}
 	return f.inspect, f.inspectErr
 }
 
 // InspectStatus answers from the same fixture as Inspect, so a test that sets
 // one detail cannot get a different status through the other call.
-func (f *fakeControlFacade) InspectStatus(context.Context, types.ExecutionID) (engine.ExecutionDetail, error) {
+func (f *fakeControlFacade) InspectStatus(_ context.Context, id types.ExecutionID) (engine.ExecutionDetail, error) {
+	if f.inspectByID != nil {
+		if detail, ok := f.inspectByID[id]; ok {
+			return detail, nil
+		}
+		return engine.ExecutionDetail{}, engine.ErrExecutionNotFound
+	}
 	return f.inspect, f.inspectErr
 }
 
