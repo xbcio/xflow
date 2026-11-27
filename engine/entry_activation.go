@@ -181,6 +181,11 @@ type SupplyRequirement struct {
 	// the DSL) means it declines instead — traffic stays in Kafka, the offset does
 	// not advance, and consumer-group lag is the operator-visible signal.
 	RequireReady bool `json:"require_ready"`
+	// Secret marks content that must never be exposed through the $supplies
+	// expression root (webhook HMAC keys, broker credentials, …). A secret
+	// supply is still cached and still delivered to registered consumers such
+	// as wasm modules; it is only removed from the expression view.
+	Secret bool `json:"secret,omitempty"`
 	// PullSource, when non-nil, says this content is fetched by the RUNNER from
 	// an external HTTPS source rather than read from the control plane's store.
 	// It is the parsed xflow.supply.http declaration (see

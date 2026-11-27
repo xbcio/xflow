@@ -223,7 +223,11 @@ func compile(ctx context.Context, def *types.WorkflowDef, resolver SubWorkflowRe
 	if err := validateWorkflowRunnerSelector(def.RunnerSelector); err != nil {
 		return nil, err
 	}
-	if err := validateCredentialRefs(def); err != nil {
+	agentSafe := false
+	if policy, active := effectiveNodeTypePolicy(options); active && policy.AgentSafe {
+		agentSafe = true
+	}
+	if err := validateCredentialRefs(def, agentSafe); err != nil {
 		return nil, err
 	}
 	if def.Settings != nil {

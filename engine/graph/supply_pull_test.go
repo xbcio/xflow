@@ -47,7 +47,13 @@ func TestCompile_AcceptsWellFormedSupplyPullNode(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := Compile(supplyPullDef(tc.params)); err != nil {
+			def := supplyPullDef(tc.params)
+			// xflow.supply.http's authentication is a credential reference now,
+			// so the declared name must exist in the workflow credentials.
+			def.Credentials = map[string]types.CredentialDef{
+				"rules_token": {Name: "rules_token"},
+			}
+			if _, err := Compile(def); err != nil {
 				t.Fatalf("Compile rejected a well-formed pull supply: %v", err)
 			}
 		})

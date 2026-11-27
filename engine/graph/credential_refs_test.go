@@ -39,6 +39,34 @@ func TestCredentialRefUndeclaredRejected(t *testing.T) {
 	}
 }
 
+// Under AgentSafe a templated credential name is a bypass: the static check
+// sees only the template text, so the actual credential is chosen at runtime.
+func TestCredentialRefAgentSafeRejectsTemplates(t *testing.T) {
+	cases := []*types.WorkflowDef{
+		credDef("xflow.database", "credential", "${{ $vars.cred }}"),
+		credDef("xflow.http", "authentication", "${{ $vars.cred }}"),
+		credDef("xflow.http", "authentication", "{{ $vars.cred }}"),
+		credDef("xflow.script", "credentials", []any{"${{ $vars.cred }}"}),
+		credDef("xflow.supply.http", "authentication", "${{ $vars.cred }}"),
+	}
+	for _, def := range cases {
+		if err := validateCredentialRefs(def, true); err == nil {
+			t.Fatalf("%s %v: AgentSafe accepted a templated credential reference", def.Nodes[1].Type, def.Nodes[1].Parameters)
+		}
+	}
+}
+
+func TestCredentialRefSupplyPullIsValidated(t *testing.T) {
+	def := credDef("xflow.supply.http", "authentication", "missing", "other")
+	if err := validateCredentialRefs(def, false); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("xflow.supply.http credential not validated: %v", err)
+	}
+	def = credDef("xflow.supply.http", "authentication", "present", "present")
+	if err := validateCredentialRefs(def, false); err != nil {
+		t.Fatalf("declared supply credential rejected: %v", err)
+	}
+}
+
 func TestCredentialRefDeclaredAndDynamicCompile(t *testing.T) {
 	cases := []*types.WorkflowDef{
 		credDef("xflow.database", "credential", "db", "db"),
