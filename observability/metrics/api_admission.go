@@ -15,8 +15,9 @@ const (
 // Labels are closed enums chosen by the caller:
 //
 //   - route is the route class the gate protected: "execute" (the two execute
-//     routes), "execution" (signal, revoke, cancel, pause, resume, rerun) or
-//     "webhook" (the server-hosted webhook entry).
+//     routes), "execution" (signal, revoke, cancel, pause, resume, rerun),
+//     "workflow_write" (register, replace, deregister, rollback) or "webhook"
+//     (the server-hosted webhook entry).
 //   - reason is "rate" (the namespace's token bucket was empty, answered 429) or
 //     "inflight" (the replica was at its inflight bound, answered 503).
 //
