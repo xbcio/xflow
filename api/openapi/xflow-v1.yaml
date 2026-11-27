@@ -352,14 +352,33 @@ paths:
     get:
       operationId: getWorkflow
       summary: Read a workflow definition
-      description: Returns the stored definition for one workflow id. A cross-namespace id resolves to not-found → 404.
+      description: |
+        Returns the stored definition for one workflow id. A cross-namespace id
+        resolves to not-found → 404.
+
+        `view` selects the response projection:
+        - `full` (the default, and also the meaning of an empty value): the
+          definition plus `editor_metadata`;
+        - `summary`: the lightweight call contract — identity, entry nodes,
+          and the workflow's `params` projected as JSON Schema, with no
+          `editor_metadata` and no raw `nodes`/`connections`;
+        - `def`: the raw `WorkflowDef` without `editor_metadata`.
+        Any other value is 400 `workflow_view_invalid`.
       tags: [Workflows]
       parameters:
         - $ref: "#/components/parameters/WorkflowId"
+        - name: view
+          in: query
+          required: false
+          description: |
+            Response projection. Omitted or empty means `full`.
+          schema:
+            type: string
+            enum: [full, summary, def]
         - $ref: "#/components/parameters/XRequestId"
       responses:
         "200":
-          description: The workflow definition.
+          description: The workflow definition, summary, or raw definition.
           headers:
             X-Request-Id:
               $ref: "#/components/headers/XRequestId"
@@ -371,7 +390,27 @@ paths:
                   - type: object
                     properties:
                       data:
-                        $ref: "#/components/schemas/WorkflowDefWithEditorMetadata"
+                        anyOf:
+                          - $ref: "#/components/schemas/WorkflowDefWithEditorMetadata"
+                          - $ref: "#/components/schemas/WorkflowSummary"
+        "400":
+          description: The `view` query value is not one of `full`, `summary`, `def`.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+              examples:
+                workflowViewInvalid:
+                  summary: Unknown view projection.
+                  value:
+                    success: false
+                    code: workflow_view_invalid
+                    message: "view must be one of: full, summary, def"
+                    retryable: false
+                    trace_id: 0123456789abcdef0123456789abcdef
         default:
           $ref: "#/components/responses/DefaultError"
     put:
@@ -2821,10 +2860,24 @@ paths:
     get:
       operationId: getExecution
       summary: Inspect an execution
-      description: Returns the current execution detail (audit snapshot of status + per-node state).
+      description: |
+        Returns the current execution detail (audit snapshot of status +
+        per-node state). `nodes`, when present, limits the per-node rows to the
+        named nodes (comma-separated), so a large DAG does not have to fit the
+        caller's context window. The execution-level fields and the final
+        `output` projection are unaffected by the filter.
       tags: [Executions]
       parameters:
         - $ref: "#/components/parameters/ExecutionId"
+        - name: nodes
+          in: query
+          required: false
+          description: |
+            Comma-separated node names to return. Omitted or empty returns
+            every node. Unknown names produce a pending row, matching the
+            embedded Engine.Inspect contract.
+          schema:
+            type: string
         - $ref: "#/components/parameters/XRequestId"
       responses:
         "200":
@@ -4986,6 +5039,21 @@ components:
           type: string
           description: Human-readable text. May change; clients must branch on code.
           example: workflow not found
+        retryable:
+          type: boolean
+          description: |
+            Machine-decidable retry hint. Present on every failure response.
+            `true` means retrying the same request later may succeed (for
+            example `server_overloaded`, HTTP 429, or a transient 5xx).
+            `false` means the failure is deterministic for this request and a
+            blind retry cannot fix it (`workflow_concurrency_unavailable`,
+            `idempotency_unsupported`, and 4xx client errors).
+          example: false
+        details:
+          description: |
+            Optional structured diagnostics. Reserved for stable, future
+            error shapes; absent when the failure has no machine-readable
+            detail beyond `code`. The value is unconstrained JSON.
         trace_id:
           type: string
           description: Server-authoritative W3C trace id (32 hex).
@@ -5074,6 +5142,15 @@ components:
               description: Every finding, warnings included.
               items:
                 $ref: "#/components/schemas/ParamIssue"
+        retryable:
+          type: boolean
+          description: |
+            Always false for `workflow_param_invalid`: the same definition and
+            parameters are rejected deterministically until the caller fixes
+            them.
+          example: false
+        details:
+          description: Optional structured diagnostics (absent for this shape today). Unconstrained JSON.
         trace_id:
           type: string
           description: Server-authoritative W3C trace id (32 hex).
@@ -5516,6 +5593,24 @@ components:
             and for stores that cannot report a position. It is a snapshot of a
             line that moves, so it can be stale by the time it is read; it is
             never a promise of when the execution will start.
+        output:
+          description: |
+            Deterministic final output, present only for a `success` execution.
+            It comes from the completed `xflow.end` node:
+            - exactly one completed `xflow.end`: that node's output;
+            - several completed `xflow.end` nodes: an object keyed by node
+              name, one entry per public terminal branch;
+            - no completed `xflow.end`: a single completed leaf node's output.
+            A node whose output policy marks it private, or whose output has
+            expired, fails closed: the value is absent and is never replaced by
+            another node's output. Failed, canceled, timed-out, running and
+            suspended executions omit it entirely.
+        terminal_node:
+          type: string
+          description: |
+            The node `output` came from when the projection resolves to exactly
+            one node. Absent for an aggregate of several terminal branches and
+            whenever `output` is absent.
         nodes:
           type: array
           items:
@@ -7323,6 +7418,42 @@ components:
           properties:
             editor_metadata:
               $ref: "#/components/schemas/WorkflowEditorMetadata"
+
+    WorkflowSummary:
+      type: object
+      description: |
+        The lightweight call contract returned by
+        `GET /v1/workflows/{id}?view=summary`. It deliberately omits
+        `editor_metadata` and the raw `nodes`/`connections`, so an agent can
+        discover how to invoke a workflow without loading its whole graph.
+        `entry_nodes` lists the nodes accepted as an explicit call entry
+        (`xflow.start` and trigger nodes). `params_schema` projects the
+        definition's `params` into a standard JSON Schema object.
+      required: [id, name, version, description, entry_nodes, params_schema]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        version:
+          type: string
+        description:
+          type: string
+        entry_nodes:
+          type: array
+          items:
+            type: string
+          description: |
+            Callable entry nodes in definition order. Empty for a DAG invoked
+            without an explicit entry.
+        params_schema:
+          type: object
+          description: |
+            Workflow input schema: `{type: "object", properties, required?}`.
+            Each property carries the declared `type`, optional `default` and
+            `title`, and `minimum`/`maximum` when the definition declares those
+            numeric validation bounds.
+          additionalProperties: true
 
     PortDecl:
       type: object

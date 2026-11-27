@@ -78,6 +78,11 @@ func TestSchemasMatchHandlerTypes(t *testing.T) {
 			value:  apiserver.ExampleErrorEnvelope(),
 		},
 		{
+			name:   "workflow summary view",
+			schema: "WorkflowSummary",
+			value:  apiserver.ExampleWorkflowSummary(),
+		},
+		{
 			name:   "execution detail",
 			schema: "ExecutionDetail",
 			value: engine.ExecutionDetail{
@@ -107,6 +112,19 @@ func TestSchemasMatchHandlerTypes(t *testing.T) {
 				ParentID:    "exec-parent",
 				RerunFrom:   "Fetch",
 				Nodes:       []engine.NodeDetail{{Name: "Fetch", Status: types.NodeStatusRunning}},
+			},
+		},
+		{
+			// The final-output shape: both new fields are omitempty, so without
+			// this case a renamed tag or a dropped schema property would not be
+			// exercised by TestSchemasMatchHandlerTypes.
+			name:   "execution detail with final output",
+			schema: "ExecutionDetail",
+			value: engine.ExecutionDetail{
+				ExecutionID:  execID,
+				Status:       types.ExecutionStatusSuccess,
+				Output:       map[string]any{"order_id": "o-1"},
+				TerminalNode: "finish",
 			},
 		},
 		{
@@ -1312,4 +1330,108 @@ func TestScheduleContract(t *testing.T) {
 		t.Fatal("ScheduleBackfillSkip schema is missing")
 	}
 	assertStringEnum(t, skip.Value.Properties["reason"], "duplicate", "refused", "failed")
+}
+
+// TestWorkflowViewAndExecutionFilterContract pins the S1.2 discovery surface:
+// the workflow read's view projection, the execution read's node filter, the
+// final-output fields, and the retryable/details error hints. These are wire
+// contracts JSON Schema cannot infer from the Go types alone.
+func TestWorkflowViewAndExecutionFilterContract(t *testing.T) {
+	spec := loadSpec(t)
+	findParam := func(params openapi3.Parameters, name string) *openapi3.Parameter {
+		for _, ref := range params {
+			if ref != nil && ref.Value != nil && ref.Value.Name == name {
+				return ref.Value
+			}
+		}
+		return nil
+	}
+
+	workflowGet := spec.Paths.Value("/v1/workflows/{id}")
+	if workflowGet == nil || workflowGet.Get == nil {
+		t.Fatal("GET /v1/workflows/{id} is missing")
+	}
+	view := findParam(workflowGet.Get.Parameters, "view")
+	if view == nil || view.Schema == nil || view.Schema.Value == nil {
+		t.Fatal("GET /v1/workflows/{id} does not declare the view query parameter")
+	}
+	gotViews := make(map[string]bool, len(view.Schema.Value.Enum))
+	for _, value := range view.Schema.Value.Enum {
+		if s, ok := value.(string); ok {
+			gotViews[s] = true
+		}
+	}
+	for _, want := range []string{"full", "summary", "def"} {
+		if !gotViews[want] {
+			t.Errorf("view enum is missing %q: %v", want, view.Schema.Value.Enum)
+		}
+	}
+	if workflowGet.Get.Responses.Value("400") == nil {
+		t.Error("GET /v1/workflows/{id} does not declare the 400 for an unknown view")
+	}
+	data := workflowGet.Get.Responses.Value("200").Value.Content.Get("application/json").Schema.Value.AllOf[1].Value.Properties["data"]
+	if data == nil || data.Value == nil || len(data.Value.AnyOf) != 2 {
+		t.Fatalf("workflow read data schema is not the full/summary anyOf: %#v", data)
+	}
+	refs := map[string]bool{}
+	for _, ref := range data.Value.AnyOf {
+		refs[ref.Ref] = true
+	}
+	for _, want := range []string{"#/components/schemas/WorkflowDefWithEditorMetadata", "#/components/schemas/WorkflowSummary"} {
+		if !refs[want] {
+			t.Errorf("workflow read data anyOf is missing %s: %v", want, refs)
+		}
+	}
+
+	summary := spec.Components.Schemas["WorkflowSummary"]
+	if summary == nil || summary.Value == nil {
+		t.Fatal("WorkflowSummary schema is missing")
+	}
+	required := make(map[string]bool, len(summary.Value.Required))
+	for _, name := range summary.Value.Required {
+		required[name] = true
+	}
+	for _, name := range []string{"id", "name", "version", "description", "entry_nodes", "params_schema"} {
+		if !required[name] {
+			t.Errorf("WorkflowSummary must require %q", name)
+		}
+		if summary.Value.Properties[name] == nil {
+			t.Errorf("WorkflowSummary is missing property %q", name)
+		}
+	}
+
+	executionGet := spec.Paths.Value("/v1/executions/{id}")
+	if executionGet == nil || executionGet.Get == nil {
+		t.Fatal("GET /v1/executions/{id} is missing")
+	}
+	if findParam(executionGet.Get.Parameters, "nodes") == nil {
+		t.Error("GET /v1/executions/{id} does not declare the nodes query parameter")
+	}
+
+	detail := spec.Components.Schemas["ExecutionDetail"]
+	for _, name := range []string{"output", "terminal_node"} {
+		if detail == nil || detail.Value == nil || detail.Value.Properties[name] == nil {
+			t.Errorf("ExecutionDetail is missing the %q final-output property", name)
+		}
+	}
+	for _, name := range []string{"output", "terminal_node"} {
+		for _, requiredField := range detail.Value.Required {
+			if requiredField == name {
+				t.Errorf("ExecutionDetail.%s must stay optional", name)
+			}
+		}
+	}
+
+	for _, schemaName := range []string{"ErrorEnvelope", "ParamInvalidErrorEnvelope"} {
+		schema := spec.Components.Schemas[schemaName]
+		if schema == nil || schema.Value == nil {
+			t.Fatalf("%s schema is missing", schemaName)
+		}
+		if schema.Value.Properties["retryable"] == nil {
+			t.Errorf("%s is missing the retryable property", schemaName)
+		}
+		if schema.Value.Properties["details"] == nil {
+			t.Errorf("%s is missing the details property", schemaName)
+		}
+	}
 }

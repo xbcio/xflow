@@ -23,6 +23,14 @@ type envelope struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Data    any    `json:"data,omitempty"`
+	// Retryable is a machine-decidable retry hint, always populated on failure
+	// by writeFail/writeParamInvalid and never set on success. Nil means the
+	// field is absent (a success response) rather than "unknown".
+	Retryable *bool `json:"retryable,omitempty"`
+	// Details carries optional structured diagnostics. No handler produces it
+	// today; the field exists so a future stable error shape can attach
+	// machine-readable context without breaking the envelope contract.
+	Details any    `json:"details,omitempty"`
 	TraceID string `json:"trace_id"`
 }
 
@@ -57,10 +65,36 @@ func writeData(w http.ResponseWriter, r *http.Request, status int, data any) {
 // paths — see the security constraints in API-SPECIFICATION.md §3.5.
 func writeFail(w http.ResponseWriter, r *http.Request, status int, code, message string) {
 	writeEnvelope(w, r, status, envelope{
-		Success: false,
-		Code:    code,
-		Message: message,
+		Success:   false,
+		Code:      code,
+		Message:   message,
+		Retryable: retryableForFailure(status, code),
 	})
+}
+
+// retryableForFailure classifies a failure for machine clients. The code table
+// wins over the status table because the same HTTP status can mean opposite
+// things: a 503 workflow_concurrency_unavailable is a permanent refusal for
+// this submission (the workflow's slot policy is exhausted), while a 503
+// server_overloaded is a transient capacity problem worth retrying.
+//
+// Keep every branch stable: clients branch on this value, not on prose.
+func retryableForFailure(status int, code string) *bool {
+	retryable := false
+	switch code {
+	case "server_overloaded":
+		retryable = true
+	case "workflow_concurrency_unavailable", "idempotency_unsupported":
+		retryable = false
+	default:
+		switch status {
+		case http.StatusRequestTimeout, http.StatusTooManyRequests,
+			http.StatusInternalServerError, http.StatusBadGateway,
+			http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			retryable = true
+		}
+	}
+	return &retryable
 }
 
 // writeList sends a collection response. A nil or empty list serializes as []

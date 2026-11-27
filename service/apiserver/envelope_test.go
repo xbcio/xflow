@@ -225,3 +225,62 @@ func TestXRequestID_AbsenceIsFine(t *testing.T) {
 		t.Fatalf("X-Request-Id response header = %q, want empty when the client sent none", got)
 	}
 }
+
+func TestEnvelopeFailureRetryableClassification(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    int
+		code      string
+		retryable bool
+	}{
+		{"not found is deterministic", http.StatusNotFound, "workflow_not_found", false},
+		{"bad request is deterministic", http.StatusBadRequest, "workflow_invalid", false},
+		{"conflict is deterministic", http.StatusConflict, "workflow_conflict", false},
+		{"unavailable concurrency is deterministic", http.StatusServiceUnavailable, "workflow_concurrency_unavailable", false},
+		{"unsupported idempotency is deterministic", http.StatusServiceUnavailable, "idempotency_unsupported", false},
+		{"overload is retryable", http.StatusServiceUnavailable, "server_overloaded", true},
+		{"rate limit is retryable", http.StatusTooManyRequests, "rate_limited", true},
+		{"internal error is retryable", http.StatusInternalServerError, "internal_error", true},
+		{"gateway timeout is retryable", http.StatusGatewayTimeout, "upstream_timeout", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/v1/workflows/wf-1", nil)
+			writeFail(rec, req, tc.status, tc.code, "failure")
+
+			var got struct {
+				Retryable *bool `json:"retryable"`
+				Details   any   `json:"details"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if got.Retryable == nil {
+				t.Fatalf("retryable is absent, want %t", tc.retryable)
+			}
+			if *got.Retryable != tc.retryable {
+				t.Fatalf("retryable = %t, want %t for %d %s", *got.Retryable, tc.retryable, tc.status, tc.code)
+			}
+			if got.Details != nil {
+				t.Fatalf("details = %#v, want absent", got.Details)
+			}
+		})
+	}
+}
+
+func TestEnvelopeSuccessOmitsRetryableAndDetails(t *testing.T) {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/workflows/wf-1", nil)
+	writeData(rec, req, http.StatusOK, map[string]any{"workflow_id": "wf-1"})
+
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	for _, key := range []string{"retryable", "details"} {
+		if _, ok := got[key]; ok {
+			t.Errorf("%s is present on a success envelope (= %v), want it omitted", key, got[key])
+		}
+	}
+}

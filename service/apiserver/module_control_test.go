@@ -50,6 +50,8 @@ type fakeControlFacade struct {
 	// inspectByID lets a test give different executions different workflow
 	// identities (the AllowedWorkflows matrix). Nil falls back to inspect.
 	inspectByID map[types.ExecutionID]engine.ExecutionDetail
+	// lastInspectNodes records the node filter the handler passed to Inspect.
+	lastInspectNodes []string
 }
 
 // Rerun supplies the optional execution-rerun capability, so the module's
@@ -90,14 +92,38 @@ func (f *fakeControlFacade) Invoke(ctx context.Context, _ *graph.Graph, entry st
 	return f.invokeID, nil
 }
 
-func (f *fakeControlFacade) Inspect(_ context.Context, id types.ExecutionID, _ ...string) (engine.ExecutionDetail, error) {
+func (f *fakeControlFacade) Inspect(_ context.Context, id types.ExecutionID, nodeNames ...string) (engine.ExecutionDetail, error) {
+	f.lastInspectNodes = append([]string(nil), nodeNames...)
+	var detail engine.ExecutionDetail
 	if f.inspectByID != nil {
-		if detail, ok := f.inspectByID[id]; ok {
-			return detail, nil
+		if found, ok := f.inspectByID[id]; ok {
+			detail = found
+		} else {
+			return engine.ExecutionDetail{}, engine.ErrExecutionNotFound
 		}
-		return engine.ExecutionDetail{}, engine.ErrExecutionNotFound
+	} else {
+		if f.inspectErr != nil {
+			return engine.ExecutionDetail{}, f.inspectErr
+		}
+		detail = f.inspect
 	}
-	return f.inspect, f.inspectErr
+	if len(nodeNames) == 0 {
+		return detail, nil
+	}
+	byName := make(map[string]engine.NodeDetail, len(detail.Nodes))
+	for _, node := range detail.Nodes {
+		byName[node.Name] = node
+	}
+	filtered := make([]engine.NodeDetail, 0, len(nodeNames))
+	for _, name := range nodeNames {
+		if node, ok := byName[name]; ok {
+			filtered = append(filtered, node)
+			continue
+		}
+		filtered = append(filtered, engine.NodeDetail{Name: name, Status: types.NodeStatusPending})
+	}
+	detail.Nodes = filtered
+	return detail, nil
 }
 
 // InspectStatus answers from the same fixture as Inspect, so a test that sets

@@ -2632,7 +2632,19 @@ func (m *workflowControlModule) handleGetWorkflow(w http.ResponseWriter, r *http
 		writeFail(w, r, http.StatusNotFound, "workflow_not_found", "workflow not found")
 		return
 	}
-	writeData(w, r, http.StatusOK, workflowResponseBody(rec))
+	view, ok := parseWorkflowView(r)
+	if !ok {
+		writeFail(w, r, http.StatusBadRequest, "workflow_view_invalid", "view must be one of: full, summary, def")
+		return
+	}
+	switch view {
+	case WorkflowViewSummary:
+		writeData(w, r, http.StatusOK, workflowSummaryBody(rec))
+	case WorkflowViewDef:
+		writeData(w, r, http.StatusOK, rec.Definition)
+	default:
+		writeData(w, r, http.StatusOK, workflowResponseBody(rec))
+	}
 }
 
 // rollbackWorkflowRequest is the body of POST /v1/workflows/{id}/rollback
@@ -3766,7 +3778,7 @@ func (m *workflowControlModule) handleInspect(w http.ResponseWriter, r *http.Req
 // an unclassified error collapses to 500 internal_error — never leaking Redis
 // text, internal paths, or node output (spec §3.5).
 func inspectExecution(w http.ResponseWriter, r *http.Request, eng control.EngineFacade, id types.ExecutionID) {
-	detail, err := eng.Inspect(r.Context(), id)
+	detail, err := eng.Inspect(r.Context(), id, inspectNodeFilter(r)...)
 	if err != nil {
 		writeExecEngineFail(w, r, err)
 		return
@@ -3779,6 +3791,30 @@ func inspectExecution(w http.ResponseWriter, r *http.Request, eng control.Engine
 		return
 	}
 	writeData(w, r, http.StatusOK, detail)
+}
+
+// inspectNodeFilter parses ?nodes=a,b on the inspect route. Empty names are
+// ignored and duplicates are collapsed, preserving request order. An absent or
+// blank parameter returns nil, which asks the engine for every node.
+func inspectNodeFilter(r *http.Request) []string {
+	raw := strings.TrimSpace(r.URL.Query().Get("nodes"))
+	if raw == "" {
+		return nil
+	}
+	names := make([]string, 0, strings.Count(raw, ",")+1)
+	seen := make(map[string]bool, cap(names))
+	for _, part := range strings.Split(raw, ",") {
+		name := strings.TrimSpace(part)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return names
 }
 
 // handleSignal serves POST /v1/executions/{id}/signals (spec §7). A request

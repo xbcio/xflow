@@ -160,10 +160,11 @@ func writeParamInvalid(w http.ResponseWriter, r *http.Request, err error) bool {
 		issues = []graph.ParamIssue{}
 	}
 	writeEnvelope(w, r, http.StatusBadRequest, envelope{
-		Success: false,
-		Code:    workflowParamInvalidCode,
-		Message: paramErr.Error(),
-		Data:    paramInvalidData{ParamIssues: issues},
+		Success:   false,
+		Code:      workflowParamInvalidCode,
+		Message:   paramErr.Error(),
+		Data:      paramInvalidData{ParamIssues: issues},
+		Retryable: retryableForFailure(http.StatusBadRequest, workflowParamInvalidCode),
 	})
 	return true
 }

@@ -45,10 +45,32 @@ func ExampleEnvelope() any {
 // ExampleEnvelope could not catch that regression.
 func ExampleErrorEnvelope() any {
 	return envelope{
-		Success: false,
-		Code:    "workflow_not_found",
-		Message: "workflow not found",
-		TraceID: "4bf92f3577b34da6a3ce929d0e0e4736",
+		Success:   false,
+		Code:      "workflow_not_found",
+		Message:   "workflow not found",
+		Retryable: retryableForFailure(404, "workflow_not_found"),
+		TraceID:   "4bf92f3577b34da6a3ce929d0e0e4736",
+	}
+}
+
+// ExampleWorkflowSummary builds the GET /v1/workflows/{id}?view=summary data
+// payload, so the contract's WorkflowSummary schema is validated against the
+// real projector output.
+func ExampleWorkflowSummary() any {
+	return workflowSummaryView{
+		ID:          "wf-01H8XG",
+		Name:        "orders",
+		Version:     "v7",
+		Description: "Order enrichment",
+		EntryNodes:  []string{"start", "nightly"},
+		ParamsSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"order_id": map[string]any{"type": "string", "title": "Order ID"},
+				"amount":   map[string]any{"type": "number", "default": 10.0, "minimum": 0.0},
+			},
+			"required": []string{"order_id"},
+		},
 	}
 }
 
@@ -135,11 +157,12 @@ func ExampleExecuteWorkflowResponseWithParamIssues(id types.ExecutionID) any {
 // failure envelope writeParamInvalid serializes.
 func ExampleParamInvalidErrorEnvelope() any {
 	return envelope{
-		Success: false,
-		Code:    workflowParamInvalidCode,
-		Message: `workflow "orders": 1 invalid parameter(s): node "pause": duration is required`,
-		Data:    paramInvalidData{ParamIssues: exampleParamIssues()},
-		TraceID: "4bf92f3577b34da6a3ce929d0e0e4736",
+		Success:   false,
+		Code:      workflowParamInvalidCode,
+		Message:   `workflow "orders": 1 invalid parameter(s): node "pause": duration is required`,
+		Data:      paramInvalidData{ParamIssues: exampleParamIssues()},
+		Retryable: retryableForFailure(400, workflowParamInvalidCode),
+		TraceID:   "4bf92f3577b34da6a3ce929d0e0e4736",
 	}
 }
 

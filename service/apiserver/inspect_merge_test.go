@@ -107,3 +107,54 @@ func stripTraceID(body []byte) []byte {
 	}
 	return out
 }
+
+// TestInspectExecutionNodeFilter pins the ?nodes=a,b server-side projection:
+// the handler passes the parsed names to the engine and returns only those
+// rows, while the execution-level fields stay intact.
+func TestInspectExecutionNodeFilter(t *testing.T) {
+	detail := engine.ExecutionDetail{
+		ExecutionID: "exec-1",
+		Status:      types.ExecutionStatusRunning,
+		Nodes: []engine.NodeDetail{
+			{Name: "alpha", Status: types.NodeStatusSuccess},
+			{Name: "beta", Status: types.NodeStatusRunning},
+			{Name: "gamma", Status: types.NodeStatusPending},
+		},
+	}
+	f := &fakeControlFacade{inspect: detail}
+	ctrl := &workflowControlModule{eng: f}
+	mux := http.NewServeMux()
+	ctrl.RegisterHTTP(mux)
+
+	body := inspectRoute(t, mux, "/v1/executions/exec-1?nodes=beta,alpha,beta", http.StatusOK)
+	var got struct {
+		Data engine.ExecutionDetail `json:"data"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("decode: %v (%s)", err, body)
+	}
+	if len(got.Data.Nodes) != 2 || got.Data.Nodes[0].Name != "beta" || got.Data.Nodes[1].Name != "alpha" {
+		t.Fatalf("Nodes = %#v, want beta then alpha", got.Data.Nodes)
+	}
+	if got.Data.ExecutionID != "exec-1" || got.Data.Status != types.ExecutionStatusRunning {
+		t.Fatalf("execution fields = %#v", got.Data)
+	}
+	if len(f.lastInspectNodes) != 2 || f.lastInspectNodes[0] != "beta" || f.lastInspectNodes[1] != "alpha" {
+		t.Fatalf("engine node filter = %v, want [beta alpha]", f.lastInspectNodes)
+	}
+
+	// An absent or blank filter keeps the historical full response.
+	for _, path := range []string{"/v1/executions/exec-1", "/v1/executions/exec-1?nodes=", "/v1/executions/exec-1?nodes=,,"} {
+		f.lastInspectNodes = nil
+		body := inspectRoute(t, mux, path, http.StatusOK)
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatalf("%s decode: %v", path, err)
+		}
+		if len(got.Data.Nodes) != 3 {
+			t.Errorf("%s returned %d nodes, want all 3", path, len(got.Data.Nodes))
+		}
+		if len(f.lastInspectNodes) != 0 {
+			t.Errorf("%s passed node filter %v, want none", path, f.lastInspectNodes)
+		}
+	}
+}
