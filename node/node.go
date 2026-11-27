@@ -15,6 +15,7 @@ import (
 	"github.com/xbcio/xflow/node/internal/group"
 	supplypkg "github.com/xbcio/xflow/node/internal/supply"
 	"github.com/xbcio/xflow/node/internal/transform"
+	"github.com/xbcio/xflow/types"
 
 	// Blank import: linking node/trigger runs the five trigger subpackages'
 	// init() self-registration against node/registry. Without this line the
@@ -153,6 +154,18 @@ func SupplyPull(url string) *SupplyPullNode { return supplypkg.Pull(url) }
 // SetScriptObserver installs the global observer for xflow.script executions.
 func SetScriptObserver(o scriptpkg.Observer) {
 	scriptpkg.SetObserver(o)
+}
+
+// ScriptPolicy bounds what an xflow.script node may execute. See
+// types.ScriptPolicy. Under AgentSafe, unset fields take secure defaults: no
+// js/goja, no inline code, a 60s timeout ceiling and a 256-message batch
+// ceiling.
+type ScriptPolicy = types.ScriptPolicy
+
+// SetScriptPolicy installs the process-wide script policy. It is the public
+// forwarder for the internal script package; call it at startup.
+func SetScriptPolicy(p ScriptPolicy) {
+	scriptpkg.SetPolicy(p)
 }
 
 // WasmObserver receives wasm reactor pool observations (config swaps,

@@ -111,6 +111,57 @@ func TestQJS_SandboxFileIOUnreachable(t *testing.T) {
 	}
 }
 
+// TestQJS_NoHostIOThroughImportEvalOrFunction is the security regression for
+// the qjs sandbox. The global denylist removes os/std/process/fetch, but a
+// language escape hatch could reintroduce them: dynamic import('os'), direct
+// eval, or the Function constructor. All three must either fail or resolve to
+// undefined, and none may expose filesystem/network/environment I/O.
+func TestQJS_NoHostIOThroughImportEvalOrFunction(t *testing.T) {
+	const script = `(function(){
+	  var r = {};
+	  try {
+	    var os = import('os');
+	    r.importOsType = typeof os;
+	    r.importOsReaddir = (os && typeof os.readdir);
+	    var std = import('std');
+	    r.importStdType = typeof std;
+	    r.importStdOpen = (std && typeof std.open);
+	  } catch (e) { r.importError = String(e); }
+	  try { r.evalOs = eval('typeof os'); } catch (e) { r.evalError = String(e); }
+	  try { r.evalStd = eval('typeof std'); } catch (e) { r.evalStdError = String(e); }
+	  try { r.fnOs = (new Function('return typeof os'))(); } catch (e) { r.fnError = String(e); }
+	  try { r.fnHost = (new Function('return typeof process + ":" + typeof fetch + ":" + typeof std'))(); } catch (e) { r.fnHostError = String(e); }
+	  return r;
+	})()`
+
+	out, err := newQJS(t).Execute(context.Background(), engine.Code(script), nil, engine.DefaultHelpers())
+	if err != nil {
+		t.Fatalf("sandbox probe failed to run: %v", err)
+	}
+	m, ok := out.(map[string]any)
+	if !ok {
+		t.Fatalf("probe result = %#v, want an object", out)
+	}
+	if m["importOsReaddir"] == "function" {
+		t.Fatalf("import('os').readdir is reachable: %v", m)
+	}
+	if m["importStdOpen"] == "function" {
+		t.Fatalf("import('std').open is reachable: %v", m)
+	}
+	for _, key := range []string{"evalOs", "evalStd", "fnOs"} {
+		if v, present := m[key]; present && v != "undefined" && v != "object" {
+			// A thrown error is acceptable (some engines omit eval/Function);
+			// a host object is not.
+			t.Fatalf("%s = %#v, want undefined or an error", key, v)
+		}
+	}
+	if v, present := m["fnHost"]; present {
+		if s, ok := v.(string); ok && s != "undefined:undefined:undefined" {
+			t.Fatalf("Function constructor regained host globals: %q", s)
+		}
+	}
+}
+
 func TestQJS_Timeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()

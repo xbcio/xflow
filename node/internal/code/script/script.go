@@ -238,6 +238,21 @@ func (n *ScriptNode) Execute(ctx context.Context, input *types.Input) (*types.Ou
 	// ~9 MB base64 string on every message; see engine.Source. It stays empty on
 	// the inline-code path, where there is no digest to carry.
 	digest, _ := input.Params["artifact_digest"].(string)
+
+	policy, policyActive, agentSafe := effectivePolicy()
+	if policyActive {
+		if !policy.AllowInlineCode && code != "" {
+			observeExecute(ctx, language, runtime, "config", time.Since(start))
+			return nil, types.NewPermanentError("script.inline_code_disabled",
+				"xflow.script: inline code is disabled by the active script policy; use a vetted artifact_digest")
+		}
+		if language != "" && runtime != "" && !runtimeAllowed(policy, language, runtime, agentSafe) {
+			observeExecute(ctx, language, runtime, "config", time.Since(start))
+			return nil, types.NewPermanentError("script.runtime_not_allowed",
+				fmt.Sprintf("xflow.script: runtime %q is not allowed by the active script policy", language+"/"+runtime))
+		}
+	}
+
 	if code == "" {
 		// artifact_digest path: resolve code bytes from the artifact store.
 		// Resolution is memoised by (namespace, digest, language) — a digest names
@@ -300,6 +315,14 @@ func (n *ScriptNode) Execute(ctx context.Context, input *types.Input) (*types.Ou
 	})
 
 	declared := readNameList(input.Params["credentials"])
+	// A Turing-complete script can always encode a credential (base64, hex, …)
+	// before returning it, so no byte-level scrubbing can make script credential
+	// injection safe. AgentSafe therefore refuses it structurally.
+	if agentSafe && len(declared) > 0 {
+		observeExecute(ctx, language, runtime, "config", time.Since(start))
+		return nil, types.NewPermanentError("script.credentials_disabled_by_agent_safe",
+			"xflow.script: credential injection is disabled by AgentSafe; a script must not receive $credentials/$credential")
+	}
 	// Input.Credential has no error return; a nil value means "not found", which
 	// ResolveCredentials turns into a config error for a declared-but-absent name.
 	creds, first, err := engine.ResolveCredentials(declared, func(name string) (map[string]any, error) {
@@ -311,12 +334,18 @@ func (n *ScriptNode) Execute(ctx context.Context, input *types.Input) (*types.Ou
 	}
 
 	globals := buildScriptGlobals(input, creds, first)
+	if agentSafe {
+		// Do not even publish the empty roots: a script that sees $credentials as
+		// a map will be tempted to rely on credential injection later.
+		delete(globals, "$credentials")
+		delete(globals, "$credential")
+	}
 
 	// Enforce a per-execution timeout so runtimes that honour ctx cancellation
 	// (js/qjs, wasm/wazero) terminate a runaway script at the deadline. Without
 	// this, memory-backend dispatch (context.Background()) leaves the script
 	// with no deadline, so `while(true){}` blocks the worker forever.
-	timeout := readScriptTimeout(input.Params)
+	timeout := clampScriptTimeout(policy, readScriptTimeout(input.Params))
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -368,6 +397,12 @@ func (n *ScriptNode) Execute(ctx context.Context, input *types.Input) (*types.Ou
 	// Detected by shape rather than a parameter so the same script node works on
 	// both the batch and single-message trigger paths without reconfiguration.
 	if records, ok := batchRecords(input.Data); ok {
+		if policy.MaxBatchMessages > 0 && len(records) > policy.MaxBatchMessages {
+			observeExecute(ctx, language, runtime, "config", time.Since(start))
+			return nil, types.NewPermanentError("script.batch_too_large",
+				fmt.Sprintf("xflow.script: batch contains %d messages, exceeding the %d-message policy ceiling",
+					len(records), policy.MaxBatchMessages))
+		}
 		var results []any
 		var batchErr error
 		if be, hasBatch := eng.(engine.BatchEngine); hasBatch {
