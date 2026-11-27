@@ -1,6 +1,9 @@
 package types
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // GroupDef 声明一组连通节点作为 co-location 单元（spec §3.1）。
 // 成员关系只存于 Members（单一真相源）；节点本身不重复记 group。
@@ -32,7 +35,8 @@ type GroupDef struct {
 	ErrorOutputs []Connection `json:"error_outputs,omitempty"`
 	// Retry 是组级重试；组级 retry = 从入口整组重跑。
 	Retry *RetrySettings `json:"retry,omitempty"`
-	// Timeout 是组的业务 deadline（非 lease TTL）。
+	// Timeout 是组的业务 deadline（非 lease TTL）。接受整数纳秒（MarshalJSON
+	// 的规范形式）或 Go duration 字符串（"30s"）。
 	Timeout time.Duration `json:"timeout,omitempty"`
 	// Mode 空值=durable（Redis 权威 + outbox，可 inspect）；
 	// "transient"=ExecutionModeTransient（短 TTL fence，不做 SQL projection）。
@@ -42,6 +46,27 @@ type GroupDef struct {
 	// one is therefore equivalent to zero. Sibling replicas are placed on
 	// different runners and join the same source-level consumer group.
 	ActivationReplicas uint32 `json:"activation_replicas,omitempty"`
+}
+
+// UnmarshalJSON 接受组超时的两种线格式：整数纳秒（MarshalJSON 的规范形式）
+// 与 Go duration 字符串。见 flexDuration。
+func (g *GroupDef) UnmarshalJSON(data []byte) error {
+	if isJSONNull(data) {
+		return nil
+	}
+	type alias GroupDef
+	raw := struct {
+		alias
+		Timeout *flexDuration `json:"timeout,omitempty"`
+	}{alias: alias(*g)}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*g = GroupDef(raw.alias)
+	if raw.Timeout != nil {
+		g.Timeout = time.Duration(*raw.Timeout)
+	}
+	return nil
 }
 
 // GroupMode 常量。

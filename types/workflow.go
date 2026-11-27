@@ -90,6 +90,33 @@ type WorkflowOptions struct {
 	FAF bool `json:"faf,omitempty"`
 }
 
+// UnmarshalJSON accepts both wire forms of the two duration options: the
+// integer-nanosecond form MarshalJSON emits and the Go duration string form a
+// hand-written definition may use. The exported fields stay time.Duration so
+// every Go caller is unaffected.
+func (o *WorkflowOptions) UnmarshalJSON(data []byte) error {
+	if isJSONNull(data) {
+		return nil
+	}
+	type alias WorkflowOptions
+	raw := struct {
+		alias
+		TransientTTL           *flexDuration `json:"transient_ttl,omitempty"`
+		TransientCompletionTTL *flexDuration `json:"transient_completion_ttl,omitempty"`
+	}{alias: alias(*o)}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*o = WorkflowOptions(raw.alias)
+	if raw.TransientTTL != nil {
+		o.TransientTTL = time.Duration(*raw.TransientTTL)
+	}
+	if raw.TransientCompletionTTL != nil {
+		o.TransientCompletionTTL = time.Duration(*raw.TransientCompletionTTL)
+	}
+	return nil
+}
+
 // NodeOutputPolicy controls how a node's runtime output is exposed.
 // Private output remains available to runtime consumers but is redacted from
 // public representations.
@@ -131,6 +158,27 @@ type NodeDef struct {
 	// partitioned sources such as Kafka, where every activation joins the same
 	// consumer group. Group members must configure this on GroupDef instead.
 	ActivationReplicas uint32 `json:"activation_replicas,omitempty"`
+}
+
+// UnmarshalJSON accepts both wire forms of node timeout: integer nanoseconds
+// (the canonical MarshalJSON form) and a Go duration string. See flexDuration.
+func (n *NodeDef) UnmarshalJSON(data []byte) error {
+	if isJSONNull(data) {
+		return nil
+	}
+	type alias NodeDef
+	raw := struct {
+		alias
+		Timeout *flexDuration `json:"timeout,omitempty"`
+	}{alias: alias(*n)}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*n = NodeDef(raw.alias)
+	if raw.Timeout != nil {
+		n.Timeout = time.Duration(*raw.Timeout)
+	}
+	return nil
 }
 
 type RunnerSelectorMode string
@@ -245,8 +293,31 @@ type WorkflowSettings struct {
 	// which is also the spelling of "unset". Negative values are rejected at
 	// compile time, as is a non-zero value on a FAF workflow (which persists no
 	// execution to expire). The wire form is the same integer nanoseconds as
-	// ConcurrencySettings.QueueTimeout.
+	// ConcurrencySettings.QueueTimeout; a Go duration string is also accepted
+	// on input and is always emitted as integer nanoseconds.
 	Timeout time.Duration `json:"timeout,omitempty"`
+}
+
+// UnmarshalJSON accepts both wire forms of settings.timeout: integer
+// nanoseconds (the canonical MarshalJSON form) and a Go duration string such as
+// "30m". See flexDuration.
+func (s *WorkflowSettings) UnmarshalJSON(data []byte) error {
+	if isJSONNull(data) {
+		return nil
+	}
+	type alias WorkflowSettings
+	raw := struct {
+		alias
+		Timeout *flexDuration `json:"timeout,omitempty"`
+	}{alias: alias(*s)}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*s = WorkflowSettings(raw.alias)
+	if raw.Timeout != nil {
+		s.Timeout = time.Duration(*raw.Timeout)
+	}
+	return nil
 }
 
 // Values of ConcurrencySettings.Mode.
@@ -282,7 +353,9 @@ type ConcurrencySettings struct {
 	MaxQueued int `json:"max_queued,omitempty"`
 	// QueueTimeout bounds how long a queued execution may wait for a slot. The
 	// clock starts at admission (it is not an execution budget — see the design
-	// note on promotion). Ignored outside queue mode.
+	// note on promotion). Ignored outside queue mode. It accepts an integer
+	// count of nanoseconds or a Go duration string on input, and is emitted as
+	// integer nanoseconds.
 	QueueTimeout time.Duration `json:"queue_timeout,omitempty"`
 
 	// modeSet records that the wire form carried an explicit mode, so a
@@ -315,6 +388,9 @@ func (c *ConcurrencySettings) EffectiveLimit() int {
 // field value would give that value two meanings and make a later parse error
 // indistinguishable from legacy input.
 func (c *ConcurrencySettings) UnmarshalJSON(data []byte) error {
+	if isJSONNull(data) {
+		return nil
+	}
 	trimmed := bytes.TrimLeft(data, " \t\r\n")
 	if len(trimmed) == 0 {
 		return fmt.Errorf("concurrency settings: empty value")
@@ -328,11 +404,17 @@ func (c *ConcurrencySettings) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	type alias ConcurrencySettings
-	var a alias
-	if err := json.Unmarshal(data, &a); err != nil {
+	raw := struct {
+		alias
+		QueueTimeout *flexDuration `json:"queue_timeout,omitempty"`
+	}{alias: alias(*c)}
+	if err := json.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("concurrency settings (object form): %w", err)
 	}
-	*c = ConcurrencySettings(a)
+	*c = ConcurrencySettings(raw.alias)
+	if raw.QueueTimeout != nil {
+		c.QueueTimeout = time.Duration(*raw.QueueTimeout)
+	}
 	c.modeSet = true
 	return nil
 }
