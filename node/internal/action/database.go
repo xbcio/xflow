@@ -3,17 +3,30 @@ package action
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
-
-	"github.com/xbcio/xflow/types"
-
 	"strings"
+
+	"github.com/xbcio/xflow/internal/netguard"
+	"github.com/xbcio/xflow/types"
 
 	nodeinternal "github.com/xbcio/xflow/node/internal"
 	"github.com/xbcio/xflow/node/registry"
 
 	_ "github.com/go-sql-driver/mysql"
 	"github.com/spf13/cast"
+)
+
+// Select result bounds. A query is capped whether or not the workflow supplied
+// a limit, and the cap is below the hard ceiling so an operator can lower it but
+// no DSL author can raise it. MaxSelectResultBytes bounds the accumulated row
+// payload as rows are scanned, which is what stops a wide LONGBLOB/LONGTEXT
+// column from exhausting runner memory.
+const (
+	DefaultMaxSelectRows     = 1000
+	MaxSelectRows            = 10000
+	MaxSelectResultBytes     = 4 << 20
+	defaultDatabaseOperation = "select"
 )
 
 // DatabaseNode implements xflow.database — runs a database operation via a named credential.
@@ -136,12 +149,6 @@ func (n *DatabaseNode) Execute(ctx context.Context, input *types.Input) (*types.
 		driver = "mysql"
 	}
 
-	db, release, err := acquireSQL(ctx, driver, dsn)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
 	operation := cast.ToString(input.Params["operation"])
 	table := cast.ToString(input.Params["table"])
 	if table == "" {
@@ -152,13 +159,42 @@ func (n *DatabaseNode) Execute(ctx context.Context, input *types.Input) (*types.
 		return nil, types.NewPermanentError("database.invalid_table", fmt.Sprintf("xflow.database: invalid table name %q", table))
 	}
 
+	policy := databasePolicy(input, credName)
+	if !policy.AllowsOperation(operation) {
+		return nil, types.NewPermanentError("database.operation_not_allowed",
+			fmt.Sprintf("xflow.database: operation %q is not allowed by credential policy", operation))
+	}
+	if !policy.AllowsTable(table) {
+		return nil, types.NewPermanentError("database.table_not_allowed",
+			fmt.Sprintf("xflow.database: table %q is not allowed by credential policy", table))
+	}
+	if operation == "insert_many" {
+		if data, ok := input.Params["data"].([]any); ok {
+			if limit := policy.InsertRowLimit(); limit > 0 && len(data) > limit {
+				return nil, types.NewPermanentError("database.too_many_rows",
+					fmt.Sprintf("xflow.database: insert_many received %d rows, exceeding the credential policy limit of %d", len(data), limit))
+			}
+		}
+	}
+	if timeout := policy.QueryTimeout(); timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
+	db, release, err := acquireSQL(ctx, driver, dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	switch operation {
 	case "select":
 		return n.execSelect(ctx, db, table, input)
 	case "insert":
 		return n.execInsert(ctx, db, table, input)
 	case "insert_many":
-		return n.execInsertMany(ctx, db, table, input)
+		return n.execInsertMany(ctx, db, table, input, policy)
 	case "update":
 		return n.execUpdate(ctx, db, table, input)
 	case "delete":
@@ -166,6 +202,27 @@ func (n *DatabaseNode) Execute(ctx context.Context, input *types.Input) (*types.
 	default:
 		return nil, types.NewPermanentError("database.unknown_operation", fmt.Sprintf("xflow.database: unknown operation %q", operation))
 	}
+}
+
+// databasePolicy resolves the credential policy, applying AgentSafe's read-only
+// default when the credential has no explicit operation list. The returned
+// pointer is never shared with the resolver, so clamping the operation list here
+// cannot mutate a policy another request is reading.
+func databasePolicy(input *types.Input, credName string) *types.CredentialPolicy {
+	policy := input.CredentialPolicy(credName)
+	agentSafe := netguard.AgentSafeEnabled()
+	if policy == nil {
+		if agentSafe {
+			return &types.CredentialPolicy{AllowedOperations: []string{defaultDatabaseOperation}}
+		}
+		return nil
+	}
+	if agentSafe && len(policy.AllowedOperations) == 0 {
+		cp := *policy
+		cp.AllowedOperations = []string{defaultDatabaseOperation}
+		return &cp
+	}
+	return policy
 }
 
 func (n *DatabaseNode) execSelect(ctx context.Context, db *sql.DB, table string, input *types.Input) (*types.Output, error) {
@@ -195,9 +252,17 @@ func (n *DatabaseNode) execSelect(ctx context.Context, db *sql.DB, table string,
 		args = append(args, whereArgs...)
 	}
 
-	if limit, err := cast.ToIntE(input.Params["limit"]); err == nil && limit > 0 {
-		query += fmt.Sprintf(" LIMIT %d", limit)
+	// A select without a limit is capped at DefaultMaxSelectRows; a requested
+	// limit above the hard ceiling is clamped rather than trusted. Both bounds
+	// are server-side policy and cannot be raised by the definition.
+	limit := DefaultMaxSelectRows
+	if requested, err := cast.ToIntE(input.Params["limit"]); err == nil && requested > 0 {
+		limit = requested
 	}
+	if limit > MaxSelectRows {
+		limit = MaxSelectRows
+	}
+	query += fmt.Sprintf(" LIMIT %d", limit)
 
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -211,6 +276,7 @@ func (n *DatabaseNode) execSelect(ctx context.Context, db *sql.DB, table string,
 	}
 
 	var results []map[string]any
+	totalBytes := 0
 	for rows.Next() {
 		values := make([]any, len(columns))
 		ptrs := make([]any, len(columns))
@@ -221,13 +287,23 @@ func (n *DatabaseNode) execSelect(ctx context.Context, db *sql.DB, table string,
 			return nil, classifyDBError(err)
 		}
 		row := make(map[string]any, len(columns))
+		rowBytes := 0
 		for i, col := range columns {
 			val := values[i]
 			if b, ok := val.([]byte); ok {
 				val = string(b)
 			}
 			row[col] = val
+			rowBytes += len(col) + valueBytes(val)
 		}
+		// Check before retaining the row: once the accumulated payload crosses
+		// the cap the answer is already too large to hand downstream, and
+		// continuing to append would turn a wide column into runner OOM.
+		if totalBytes+rowBytes > MaxSelectResultBytes {
+			return nil, types.NewPermanentError("database.result_too_large",
+				fmt.Sprintf("xflow.database: result exceeds the %d-byte cap", MaxSelectResultBytes))
+		}
+		totalBytes += rowBytes
 		results = append(results, row)
 	}
 
@@ -240,6 +316,29 @@ func (n *DatabaseNode) execSelect(ctx context.Context, db *sql.DB, table string,
 	}
 
 	return &types.Output{Data: map[string]any{"rows": results, "count": len(results)}}, nil
+}
+
+// valueBytes estimates one scanned value's contribution to the result payload
+// without allocating a full JSON encoding for the common large cases (strings
+// and byte slices). Other scalars fall back to their JSON length.
+func valueBytes(v any) int {
+	switch value := v.(type) {
+	case nil:
+		return 4
+	case string:
+		return len(value)
+	case []byte:
+		return len(value)
+	case bool:
+		return 5
+	case float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return 8
+	default:
+		if b, err := json.Marshal(value); err == nil {
+			return len(b)
+		}
+		return 0
+	}
 }
 
 func (n *DatabaseNode) execInsert(ctx context.Context, db *sql.DB, table string, input *types.Input) (*types.Output, error) {
@@ -273,10 +372,14 @@ func (n *DatabaseNode) execInsert(ctx context.Context, db *sql.DB, table string,
 	return &types.Output{Data: map[string]any{"last_insert_id": lastID, "rows_affected": affected}}, nil
 }
 
-func (n *DatabaseNode) execInsertMany(ctx context.Context, db *sql.DB, table string, input *types.Input) (*types.Output, error) {
+func (n *DatabaseNode) execInsertMany(ctx context.Context, db *sql.DB, table string, input *types.Input, policy *types.CredentialPolicy) (*types.Output, error) {
 	rows, ok := input.Params["data"].([]any)
 	if !ok || len(rows) == 0 {
 		return nil, types.NewPermanentError("database.missing_data", "xflow.database: data parameter must be a non-empty array for insert_many")
+	}
+	if limit := policy.InsertRowLimit(); limit > 0 && len(rows) > limit {
+		return nil, types.NewPermanentError("database.too_many_rows",
+			fmt.Sprintf("xflow.database: insert_many received %d rows, exceeding the credential policy limit of %d", len(rows), limit))
 	}
 
 	firstRow, ok := rows[0].(map[string]any)

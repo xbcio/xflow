@@ -124,7 +124,7 @@ func parseHTTPOptions(input *types.Input) httpOptions {
 // https->http downgrade is refused outright, and every credential header is
 // stripped when the origin changes. The second rule covers custom API-key
 // headers (X-API-Key and anything a credential names), not only Authorization.
-func configureRedirects(client *http.Client, opts httpOptions, policy HostPolicy, guardPolicy netguard.DialPolicy, guardActive bool, authHeaders []string) {
+func configureRedirects(client *http.Client, opts httpOptions, policy HostPolicy, guardPolicy netguard.DialPolicy, guardActive bool, authHeaders []string, credentialPolicy *types.CredentialPolicy) {
 	if opts.disableRedirect {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -132,7 +132,7 @@ func configureRedirects(client *http.Client, opts httpOptions, policy HostPolicy
 		return
 	}
 	hasAuth := len(authHeaders) > 0
-	if policy == nil && !guardActive && !hasAuth {
+	if policy == nil && !guardActive && !hasAuth && credentialPolicy == nil {
 		return
 	}
 	// Re-check every redirect hop with the same host policies; otherwise a
@@ -153,6 +153,15 @@ func configureRedirects(client *http.Client, opts httpOptions, policy HostPolicy
 			}
 			if err := netguard.CheckHost(guardPolicy, req.URL.Hostname()); err != nil {
 				return types.NewPermanentError("http.host_not_allowed", err.Error())
+			}
+		}
+		if credentialPolicy != nil {
+			// A host-bound credential must never follow a redirect to a host
+			// (or URL prefix) the policy did not authorize. Refusing the hop is
+			// stronger than stripping the header: the request itself would
+			// otherwise reach a destination the operator never vetted.
+			if err := credentialPolicy.CheckURL(req.URL); err != nil {
+				return types.NewPermanentError("http.credential_redirect_not_allowed", err.Error())
 			}
 		}
 		if hasAuth && len(via) > 0 {

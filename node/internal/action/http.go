@@ -371,7 +371,19 @@ func (n *HTTPNode) Execute(ctx context.Context, input *types.Input) (*types.Outp
 	}
 
 	var authHeaders []string
-	if authName := cast.ToString(input.Params["authentication"]); authName != "" {
+	var credentialPolicy *types.CredentialPolicy
+	authName := cast.ToString(input.Params["authentication"])
+	if authName != "" {
+		credentialPolicy = input.CredentialPolicy(authName)
+		if credentialPolicy != nil && !credentialPolicy.AllowsNodeType(n.NodeType()) {
+			return nil, types.NewPermanentError("http.credential_not_allowed",
+				fmt.Sprintf("credential policy does not allow node type %q", n.NodeType()))
+		}
+		if credentialPolicy != nil {
+			if err := credentialPolicy.CheckURL(parsedURL); err != nil {
+				return nil, types.NewPermanentError("http.credential_host_not_allowed", err.Error())
+			}
+		}
 		cred := input.Credential(authName)
 		authHeaders = applyHTTPAuth(req, cred)
 	}
@@ -393,7 +405,7 @@ func (n *HTTPNode) Execute(ctx context.Context, input *types.Input) (*types.Outp
 	// Credentials must never be replayed to a destination reached with
 	// certificate verification disabled: an on-path attacker could then read
 	// the credential. This is unconditional (not only under AgentSafe).
-	if authName := cast.ToString(input.Params["authentication"]); authName != "" && opts.insecureSkipVerify {
+	if authName != "" && opts.insecureSkipVerify {
 		return nil, types.NewPermanentError("http.invalid_config",
 			"authentication cannot be combined with options.insecure_skip_verify: a credential must never be sent to an unverified peer")
 	}
@@ -414,7 +426,7 @@ func (n *HTTPNode) Execute(ctx context.Context, input *types.Input) (*types.Outp
 		}
 	}
 	authHeaderNames := authHeaders
-	if cast.ToString(input.Params["authentication"]) != "" {
+	if authName != "" {
 		authHeaderNames = append(authHeaderNames, defaultAuthHeaderNames...)
 	}
 
@@ -447,7 +459,7 @@ func (n *HTTPNode) Execute(ctx context.Context, input *types.Input) (*types.Outp
 			return nil, types.NewPermanentError("http.host_not_allowed", err.Error())
 		}
 	}
-	configureRedirects(&client, opts, HTTPHostPolicy, guardPolicy, guardActive, authHeaderNames)
+	configureRedirects(&client, opts, HTTPHostPolicy, guardPolicy, guardActive, authHeaderNames, credentialPolicy)
 
 	startedAt := time.Now()
 	resp, err := client.Do(req)
