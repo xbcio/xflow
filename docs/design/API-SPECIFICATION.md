@@ -266,12 +266,16 @@ GET /v1/workflows?page=1&page_size=20
 立即拒绝，不排队。
 
 覆盖范围：execute、execute-by-id、signals、revoke-signal、cancel、pause、resume、
-rerun、schedule backfill（backfill 会发起执行）、dead-letter replay（replay 会重投），
-以及 webhook 入口。**不覆盖**：`POST /v1/executions`（entry-seed，trigger 已有
+rerun、schedule backfill（backfill 会发起执行）、dead-letter replay（replay 会重投）、
+工作流定义写（`POST /v1/workflows`、`PUT /v1/workflows/{id}`、rollback、deregister，
+独立 `workflow_write` 类，不与 execute/execution 共用计数），以及 webhook 入口。
+**不覆盖**：`POST /v1/executions`（entry-seed，trigger 已有
 自己的 429 与重投，再限会叠加退避）、`GET .../wait`（长轮询会占满 inflight）、读接口、
-注册与 schedule 管理。覆盖集合不是手写清单：`admission_routes_test.go` 枚举生产 mux
+schedule 管理。覆盖集合不是手写清单：`admission_routes_test.go` 枚举生产 mux
 上每个 POST/PUT/PATCH/DELETE 可达的路由，要求逐条要么归入覆盖（并驱动到拒绝），
-要么豁免并给出理由；新路由未归类会让该守卫直接失败。webhook 只对**签名正确**的请求
+要么豁免并给出理由；新路由未归类会让该守卫直接失败。未来若加入
+`POST /v1/workflows/validate`，同样归入 `workflow_write` 类（它是同一种昂贵编译输入），
+无需新增指标基数。webhook 只对**签名正确**的请求
 计费，否则知道路径的人就能花掉
 合法发送方的额度；未签名洪峰在签名校验**之前**就占 inflight 槽，所以 webhook 类另有
 1/4 上限（派生，至少 1）：unsigned 洪峰被子上限削掉，认证过的 execute 仍拿得到容量。

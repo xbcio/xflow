@@ -90,6 +90,10 @@ const (
 	// definition that sets no max_body_bytes gets the same 1 MiB the local
 	// runtime would have enforced.
 	defaultWebhookMaxBodyBytes = int64(1 << 20)
+	// maxWebhookBodyBytesCeiling is the server-enforced hard cap, matching
+	// node/trigger/webhook's own. A definition may lower max_body_bytes but
+	// never raise it above this value.
+	maxWebhookBodyBytesCeiling = int64(4 << 20)
 	// webhookBodyOverhead is the extra byte read past the limit so "exactly at
 	// the limit" is distinguishable from "over it".
 	webhookBodyOverhead = 1
@@ -351,6 +355,9 @@ func readWebhookBody(w http.ResponseWriter, r *http.Request, max int64) ([]byte,
 	if max <= 0 {
 		max = defaultWebhookMaxBodyBytes
 	}
+	if max > maxWebhookBodyBytesCeiling {
+		max = maxWebhookBodyBytesCeiling
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, max+webhookBodyOverhead))
 	_ = r.Body.Close()
 	if err != nil {
@@ -368,6 +375,9 @@ func readWebhookBody(w http.ResponseWriter, r *http.Request, max int64) ([]byte,
 // same default the local webhook runtime applies.
 func webhookMaxBodyBytes(params map[string]any) int64 {
 	if n, ok := paramInt64(params, webhookMaxBodyBytesParam); ok && n > 0 {
+		if n > maxWebhookBodyBytesCeiling {
+			return maxWebhookBodyBytesCeiling
+		}
 		return n
 	}
 	return defaultWebhookMaxBodyBytes

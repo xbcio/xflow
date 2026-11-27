@@ -134,22 +134,25 @@ var admissionRoutes = append([]admissionRouteRow{
 		class: routeClassWebhook, provedBy: "TestAPIAdmissionWebhookEntry",
 	},
 
-	// ---- exempt: registration ----
+	// ---- covered: the workflow-write class ----
+	// Definition writes compile and persist a graph. They are charged on their
+	// own class so a registration burst cannot consume an execution quota (or
+	// vice versa), and so the two metric families keep their existing labels.
 	{
 		name: "register", method: http.MethodPost, pattern: PathWorkflows,
-		reason: "definition write: registering a workflow starts no execution",
+		class: routeClassWorkflowWrite, sample: "POST /v1/workflows", bare: true,
 	},
 	{
 		name: "replace", method: http.MethodPut, pattern: PathWorkflowByID,
-		reason: "definition write: replacing a version starts no execution",
+		class: routeClassWorkflowWrite, sample: "PUT /v1/workflows/wf-missing", bare: true,
 	},
 	{
 		name: "deregister", method: http.MethodDelete, pattern: PathWorkflowByID,
-		reason: "definition write: deregistering starts no execution",
+		class: routeClassWorkflowWrite, sample: "DELETE /v1/workflows/wf-missing", bare: true,
 	},
 	{
 		name: "rollback", method: http.MethodPost, pattern: PathWorkflowRollback,
-		reason: "definition write: installing an archived version starts no execution",
+		class: routeClassWorkflowWrite, sample: "POST /v1/workflows/wf-missing/rollback", bare: true,
 	},
 
 	// ---- exempt: runner admission and fallbacks ----

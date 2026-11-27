@@ -77,9 +77,10 @@ func (l APILimits) burst() int {
 
 // Route classes: the label values the admission metrics carry. Closed set.
 const (
-	routeClassExecute   = "execute"
-	routeClassExecution = "execution"
-	routeClassWebhook   = "webhook"
+	routeClassExecute       = "execute"
+	routeClassExecution     = "execution"
+	routeClassWorkflowWrite = "workflow_write"
+	routeClassWebhook       = "webhook"
 )
 
 const (
@@ -163,6 +164,15 @@ func admissionRouteClass(op string) (string, bool) {
 	switch op {
 	case OpWorkflowCreate, OpWorkflowInvoke, "execute_workflow", "execute_workflow_by_id":
 		return routeClassExecute, true
+	case OpWorkflowRegister, OpWorkflowDefinitionUpdate,
+		// The legacy bare wrapper's operation labels.
+		"register_workflow", "replace_workflow", "deregister_workflow", "rollback_workflow":
+		// Definition writes compile and persist a graph: they are expensive
+		// (expansion, validation, a registry write) and are the input side of
+		// every later execution, so they get their own class rather than
+		// borrowing the execute or execution counters. DELETE and rollback use
+		// the same operations today, and are charged here too.
+		return routeClassWorkflowWrite, true
 	case OpExecutionSignal, OpExecutionRevoke, OpExecutionCancel,
 		OpExecutionPause, OpExecutionResume, OpExecutionRerun,
 		// A concurrency reset is an operator mutation of the execution

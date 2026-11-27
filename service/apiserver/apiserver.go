@@ -274,6 +274,12 @@ type Config struct {
 	// rate limit (off by default) and a per-replica inflight bound (on by
 	// default). See APILimits.
 	APILimits APILimits
+	// MaxActiveExecutionsPerNamespace, when greater than zero, caps the number
+	// of active executions one namespace may have on the server's control
+	// plane. Zero (the default) disables the ceiling. It is a process-local
+	// bound, like the local API rate mode: it protects one replica from a
+	// tenant's fan-out rather than enforcing a fleet-wide quota.
+	MaxActiveExecutionsPerNamespace int
 
 	// Production turns on the production posture gate in New: the server
 	// refuses to start unless every ProductionRequirement is met. Off by
@@ -618,30 +624,31 @@ func blobObserver(cfg Config) distributed.BlobObserver {
 // caller's responsibility to construct.
 func buildControlPlane(cfg Config) (*control.ControlPlane, error) {
 	ccfg := control.Config{
-		Auth:                           cfg.Auth,
-		RegistrationCodes:              cfg.RegistrationCodes,
-		IssuedIdentities:               cfg.IssuedIdentities,
-		RunnerPools:                    cfg.RunnerPools,
-		RunnerInstanceIdleTTL:          cfg.RunnerInstanceIdleTTL,
-		RunnerInstancePruneInterval:    cfg.RunnerInstancePruneInterval,
-		EntryNamespaces:                cfg.EntryNamespaces,
-		OwnedNamespaces:                cfg.OwnedNamespaces,
-		TrustedProxies:                 cfg.TrustedProxies,
-		IdentityTTL:                    cfg.IdentityTTL,
-		LeaseTTL:                       cfg.LeaseTTL,
-		DeadQueuedAssignmentReapPeriod: cfg.DeadQueuedAssignmentReapPeriod,
-		DeadQueuedAssignmentReapBatch:  cfg.DeadQueuedAssignmentReapBatch,
-		AssignmentQueueLanes:           cfg.AssignmentQueueLanes,
-		AssignmentQueueLaneWriteMode:   cfg.AssignmentQueueLaneWriteMode,
-		EnrollmentRunnerIDPrefix:       cfg.EnrollmentRunnerIDPrefix,
-		Logger:                         cfg.Logger,
-		Metrics:                        cfg.Metrics,
-		Tracer:                         cfg.Tracer,
-		Supplies:                       cfg.Supplies,
-		EnableSupplyEncryption:         cfg.EnableSupplyEncryption,
-		SupplyKeyRotationPeriod:        cfg.SupplyKeyRotationPeriod,
-		EnableMetricsProxy:             cfg.EnableRunnerMetricsProxy,
-		MetricsReportInterval:          cfg.RunnerMetricsInterval,
+		Auth:                            cfg.Auth,
+		RegistrationCodes:               cfg.RegistrationCodes,
+		IssuedIdentities:                cfg.IssuedIdentities,
+		RunnerPools:                     cfg.RunnerPools,
+		RunnerInstanceIdleTTL:           cfg.RunnerInstanceIdleTTL,
+		RunnerInstancePruneInterval:     cfg.RunnerInstancePruneInterval,
+		EntryNamespaces:                 cfg.EntryNamespaces,
+		OwnedNamespaces:                 cfg.OwnedNamespaces,
+		TrustedProxies:                  cfg.TrustedProxies,
+		IdentityTTL:                     cfg.IdentityTTL,
+		LeaseTTL:                        cfg.LeaseTTL,
+		MaxActiveExecutionsPerNamespace: cfg.MaxActiveExecutionsPerNamespace,
+		DeadQueuedAssignmentReapPeriod:  cfg.DeadQueuedAssignmentReapPeriod,
+		DeadQueuedAssignmentReapBatch:   cfg.DeadQueuedAssignmentReapBatch,
+		AssignmentQueueLanes:            cfg.AssignmentQueueLanes,
+		AssignmentQueueLaneWriteMode:    cfg.AssignmentQueueLaneWriteMode,
+		EnrollmentRunnerIDPrefix:        cfg.EnrollmentRunnerIDPrefix,
+		Logger:                          cfg.Logger,
+		Metrics:                         cfg.Metrics,
+		Tracer:                          cfg.Tracer,
+		Supplies:                        cfg.Supplies,
+		EnableSupplyEncryption:          cfg.EnableSupplyEncryption,
+		SupplyKeyRotationPeriod:         cfg.SupplyKeyRotationPeriod,
+		EnableMetricsProxy:              cfg.EnableRunnerMetricsProxy,
+		MetricsReportInterval:           cfg.RunnerMetricsInterval,
 	}
 
 	useRedis := cfg.RedisConfig != nil || cfg.RedisAddr != ""

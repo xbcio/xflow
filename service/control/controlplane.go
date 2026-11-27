@@ -96,6 +96,11 @@ type Config struct {
 	// that need a short TTL so the production LeaseSweeper reclaims the lease
 	// synchronously. LeaseTTL == 0 preserves the existing 60s default.
 	LeaseTTL time.Duration
+	// MaxActiveExecutionsPerNamespace, when greater than zero, caps the number
+	// of active executions one namespace may have on this control plane. Zero
+	// (the default) disables the ceiling. The count is process-local; see
+	// engine.WithMaxActiveExecutionsPerNamespace.
+	MaxActiveExecutionsPerNamespace int
 	// EntryActivationStore, when non-nil, is the durable EntryActivation store
 	// used to fence entry seeds by activation generation (spec §11.6) and to
 	// drive the node-generic EntryActivationReconciler. Optional; nil disables
@@ -514,6 +519,9 @@ func NewControlPlane(cfg Config) (*ControlPlane, error) {
 	}
 	if cfg.LeaseTTL > 0 {
 		engOpts = append(engOpts, engine.WithDefaultLeaseTTL(cfg.LeaseTTL))
+	}
+	if cfg.MaxActiveExecutionsPerNamespace > 0 {
+		engOpts = append(engOpts, engine.WithMaxActiveExecutionsPerNamespace(cfg.MaxActiveExecutionsPerNamespace))
 	}
 	if cfg.Metrics != nil {
 		engOpts = append(engOpts,
