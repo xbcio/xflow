@@ -867,6 +867,11 @@ func (s *memoryState) rollbackCreatedExecution(id types.ExecutionID) {
 			delete(s.nodes, key)
 		}
 	}
+	for key := range s.signalIdem {
+		if strings.HasPrefix(key, prefix) {
+			delete(s.signalIdem, key)
+		}
+	}
 	for key := range s.inDegrees {
 		if strings.HasPrefix(key, prefix) {
 			delete(s.inDegrees, key)

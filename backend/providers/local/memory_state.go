@@ -70,6 +70,11 @@ type memoryState struct {
 	// idempotency holds the claims of keyed submissions, keyed by the
 	// deterministic execution ID the key derives (engine.IdempotentStateStore).
 	idempotency map[types.ExecutionID]*idempotencyClaim
+	// signalIdem holds per-signal Idempotency-Key claims, keyed by
+	// execution + key. It is deliberately separate from idempotency: a signal
+	// is not a submission and must not inherit the submission claim's
+	// "execution exists means duplicate" rule.
+	signalIdem map[string]*signalIdempotencyClaim
 	// workflowSlots is the workflow-scoped concurrency slot set, keyed by
 	// graph.ConcurrencyKey(ns, workflow name), and slotHolders records which set
 	// each admitted execution was charged to so a terminal transition can
@@ -1870,6 +1875,7 @@ func (s *memoryState) DeliverSignal(ctx context.Context, id types.ExecutionID, s
 }
 
 var _ engine.DurableSignalDeliverer = (*memoryState)(nil)
+var _ engine.IdempotentSignalDeliverer = (*memoryState)(nil)
 
 // PeekResumeTarget returns the node name suspended and waiting for signalName,
 // or "" when no waiter exists. Does not consume.
@@ -1896,6 +1902,46 @@ func (s *memoryState) PeekResumeTarget(_ context.Context, id types.ExecutionID, 
 func (s *memoryState) DeliverSignalWithOutbox(_ context.Context, id types.ExecutionID, signalName string, data map[string]any, intent engine.ResumeIntent) (string, *types.SignalPayload, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	node, payload, committed, _ := s.deliverSignalWithOutboxLocked(id, signalName, data, intent)
+	return node, payload, committed, nil
+}
+
+// DeliverSignalWithOutboxIdempotent is the local counterpart of the distributed
+// atomic signal claim. The claim and cached outcome are stored under the
+// execution mutex, so an exact retry and a conflicting reuse cannot interleave
+// with a first delivery.
+func (s *memoryState) DeliverSignalWithOutboxIdempotent(_ context.Context, id types.ExecutionID, signalName string, data map[string]any, intent engine.ResumeIntent, idempotencyKey string) (engine.SignalDelivery, error) {
+	if idempotencyKey == "" {
+		return engine.SignalDelivery{}, engine.ErrIdempotencyUnsupported
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := string(id) + "/" + idempotencyKey
+	fingerprint := engine.SignalIdempotencyFingerprint(signalName, data)
+	if claim := s.signalIdem[key]; claim != nil {
+		if claim.fingerprint != fingerprint {
+			return engine.SignalDelivery{}, engine.ErrSignalIdempotencyConflict
+		}
+		return engine.SignalDelivery{Outcome: claim.outcome, Duplicate: true}, nil
+	}
+	node, _, _, outcome := s.deliverSignalWithOutboxLocked(id, signalName, data, intent)
+	if s.signalIdem == nil {
+		s.signalIdem = make(map[string]*signalIdempotencyClaim)
+	}
+	s.signalIdem[key] = &signalIdempotencyClaim{fingerprint: fingerprint, outcome: outcome, node: node}
+	return engine.SignalDelivery{Outcome: outcome}, nil
+}
+
+type signalIdempotencyClaim struct {
+	fingerprint string
+	outcome     engine.SignalOutcome
+	node        string
+}
+
+// deliverSignalWithOutboxLocked performs the delivery under s.mu and reports
+// the classified outcome, so the idempotent path can cache exactly what it
+// returned. Callers must hold s.mu.
+func (s *memoryState) deliverSignalWithOutboxLocked(id types.ExecutionID, signalName string, data map[string]any, intent engine.ResumeIntent) (string, *types.SignalPayload, bool, engine.SignalOutcome) {
 	// Guard first, before touching any waiter state. An empty NodeName means the
 	// caller's PeekResumeTarget found no waiter and built a zero ResumeIntent; a
 	// waiter can appear in the window between those two calls. Consuming it here
@@ -1908,7 +1954,7 @@ func (s *memoryState) DeliverSignalWithOutbox(_ context.Context, id types.Execut
 	// deliverSignalWithOutboxLua does the same, and pins it with a named test.
 	if intent.NodeName == "" {
 		s.signals[string(id)+"/"+signalName] = cloneData(data)
-		return "", nil, false, nil
+		return "", nil, false, s.signalOutcomeLocked(id)
 	}
 	prefix := string(id) + "/"
 	for key, spec := range s.suspended {
@@ -1923,22 +1969,33 @@ func (s *memoryState) DeliverSignalWithOutbox(_ context.Context, id types.Execut
 			if spec.Mode == types.ModeMultiSignal {
 				payload := s.addMultiSignalLocked(id, nodeName, signalName, data, spec)
 				if payload == nil {
-					return "", nil, false, nil
+					return "", nil, false, engine.SignalOutcomeBuffered
 				}
 				delete(s.suspended, key)
 				delete(s.signalSets, key)
 				s.scheduleResumeOutbox(id, nodeName, intent, payload)
-				return nodeName, payload, true, nil
+				return nodeName, payload, true, engine.SignalOutcomeResumed
 			}
 			delete(s.suspended, key)
 			payload := &types.SignalPayload{Triggered: types.SignalReceived, Name: signalName, Data: cloneData(data)}
 			s.scheduleResumeOutbox(id, nodeName, intent, payload)
-			return nodeName, payload, true, nil
+			return nodeName, payload, true, engine.SignalOutcomeResumed
 		}
 	}
 	// No suspended node yet — store for later consumption.
 	s.signals[string(id)+"/"+signalName] = cloneData(data)
-	return "", nil, false, nil
+	return "", nil, false, s.signalOutcomeLocked(id)
+}
+
+// signalOutcomeLocked classifies a stored signal the same way the engine's
+// classifyStoredSignal does: a terminal or missing execution means the signal
+// reached nothing and never will. Callers must hold s.mu.
+func (s *memoryState) signalOutcomeLocked(id types.ExecutionID) engine.SignalOutcome {
+	entry := s.executions[id]
+	if entry == nil || types.IsTerminalExecutionStatus(entry.snap.Status) {
+		return engine.SignalOutcomeInactive
+	}
+	return engine.SignalOutcomeBuffered
 }
 
 // scheduleResumeOutbox records a resume delivery intent for a woken node.
