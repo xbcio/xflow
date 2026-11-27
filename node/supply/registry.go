@@ -111,6 +111,12 @@ type Registry struct {
 	// value left to race against itself.
 	consumers map[Key]map[string]consumerEntry
 
+	// secretKeys is the monotonic set of supply keys whose content must never
+	// be published into the $supplies expression view. A key, once secret,
+	// stays secret for the life of the registry: a later content update cannot
+	// accidentally expose bytes a consumer was told are secret.
+	secretKeys map[Key]struct{}
+
 	// regSeq issues consumerEntry.regSeq values. Guarded by mu.
 	regSeq uint64
 
@@ -144,8 +150,9 @@ type Registry struct {
 
 func NewRegistry() *Registry {
 	r := &Registry{
-		snapshots: map[Key]Snapshot{},
-		consumers: map[Key]map[string]consumerEntry{},
+		snapshots:  map[Key]Snapshot{},
+		consumers:  map[Key]map[string]consumerEntry{},
+		secretKeys: map[Key]struct{}{},
 	}
 	empty := map[namespace.Namespace]map[string]any{}
 	r.decoded.Store(&empty)
@@ -238,6 +245,12 @@ func (r *Registry) Apply(ctx context.Context, snap Snapshot) error {
 	r.mu.Lock()
 	prev, had := r.snapshots[k]
 	changed := !had || prev.Hash != snap.Hash
+	if snap.Secret {
+		r.secretKeys[k] = struct{}{}
+	}
+	if _, secret := r.secretKeys[k]; secret {
+		snap.Secret = true
+	}
 	r.snapshots[k] = cloneSnapshot(snap)
 
 	needNotify := changed
@@ -523,6 +536,11 @@ func (r *Registry) UnregisterConsumer(k Key, key string) {
 func (r *Registry) republishDecodedLocked() {
 	next := make(map[namespace.Namespace]map[string]any)
 	for k, s := range r.snapshots {
+		if _, secret := r.secretKeys[k]; secret || s.Secret {
+			// Never publish secret content into the expression view. The
+			// snapshot remains available through Get for registered consumers.
+			continue
+		}
 		ns := next[k.Namespace]
 		if ns == nil {
 			ns = make(map[string]any)

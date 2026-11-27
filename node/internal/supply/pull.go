@@ -30,6 +30,7 @@ type PullNode struct {
 	AuthenticationValue string
 	RequireReadyValue   bool
 	PollIntervalValue   string
+	SecretValue         bool
 }
 
 // Pull returns a supply declaration whose content the runner fetches from url.
@@ -65,6 +66,13 @@ func (n *PullNode) PollInterval(d string) *PullNode {
 	return n
 }
 
+// Secret marks the fetched content as secret: it is still cached and delivered
+// to registered consumers, but it is omitted from the $supplies expression view.
+func (n *PullNode) Secret(v bool) *PullNode {
+	n.SecretValue = v
+	return n
+}
+
 func (n *PullNode) Descriptor() types.Descriptor {
 	return types.Descriptor{
 		Type:        xsupply.NodeTypeHTTPPull,
@@ -89,6 +97,8 @@ func (n *PullNode) Descriptor() types.Descriptor {
 			{Name: xsupply.ParamPollInterval, DisplayName: "Poll Interval", Type: types.ParamString,
 				Description: "Refresh cadence for this supply (e.g. \"30s\"), at least 10s. Defaults to the runner's global interval and can only make it faster",
 				Widget:      nodeinternal.WidgetDuration, Constraints: nodeinternal.Format(nodeinternal.FormatDuration)},
+			{Name: xsupply.ParamSecret, DisplayName: "Secret", Type: types.ParamBool,
+				Description: "When true the content is never exposed through $supplies; it remains available to registered consumers such as wasm modules"},
 		},
 		// No Outputs: a supply node is never connected by a dataflow edge.
 	}
@@ -106,6 +116,9 @@ func (n *PullNode) RawParams() any {
 	}
 	if n.PollIntervalValue != "" {
 		params[xsupply.ParamPollInterval] = n.PollIntervalValue
+	}
+	if n.SecretValue {
+		params[xsupply.ParamSecret] = true
 	}
 	return params
 }

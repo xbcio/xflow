@@ -77,6 +77,63 @@ func TestSuppliesMissingNameIsNil(t *testing.T) {
 	}
 }
 
+// Secret supplies are cached and delivered to registered consumers, but they
+// must never appear in the $supplies expression view: a script or condition
+// could otherwise read a webhook HMAC key or broker password straight out.
+func TestSecretSupplyIsOmittedFromExprEnv(t *testing.T) {
+	reg := supply.NewRegistry()
+	ctx := context.Background()
+	if err := reg.Apply(ctx, supply.Snapshot{
+		Name: "hook-secret", Content: []byte(`{"key":"hmac-secret-value"}`),
+		Hash: "h-secret", Revision: 1, Secret: true,
+	}); err != nil {
+		t.Fatalf("seed secret: %v", err)
+	}
+	if err := reg.Apply(ctx, supply.Snapshot{
+		Name: "rules", Content: []byte(`{"threshold":7}`), Hash: "h-rules", Revision: 1,
+	}); err != nil {
+		t.Fatalf("seed rules: %v", err)
+	}
+
+	env := BuildExprEnv(&types.Input{}, SuppliesEnv(reg, namespace.Default))
+	out, err := EvalExpr(`$supplies["hook-secret"]`, env, false)
+	if err != nil {
+		t.Fatalf("eval secret name: %v", err)
+	}
+	if out != nil {
+		t.Fatalf("$supplies exposed secret content: %#v", out)
+	}
+	// The non-secret supply must still resolve.
+	ok, err := EvalExpr(`$supplies.rules.threshold`, env, false)
+	if err != nil {
+		t.Fatalf("eval rules: %v", err)
+	}
+	if got, _ := ok.(float64); got != 7 {
+		t.Fatalf("rules threshold = %#v, want 7", ok)
+	}
+}
+
+// A later non-secret snapshot must not un-hide content that was declared
+// secret: the safe direction is monotonic for the life of the registry.
+func TestSecretSupplyStaysSecretAfterUpdate(t *testing.T) {
+	reg := supply.NewRegistry()
+	ctx := context.Background()
+	if err := reg.Apply(ctx, supply.Snapshot{Name: "cred", Content: []byte(`{"v":1}`), Hash: "h1", Secret: true}); err != nil {
+		t.Fatalf("seed secret: %v", err)
+	}
+	if err := reg.Apply(ctx, supply.Snapshot{Name: "cred", Content: []byte(`{"v":2}`), Hash: "h2"}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	env := BuildExprEnv(&types.Input{}, SuppliesEnv(reg, namespace.Default))
+	out, err := EvalExpr(`$supplies.cred`, env, false)
+	if err != nil {
+		t.Fatalf("eval: %v", err)
+	}
+	if out != nil {
+		t.Fatalf("a later update re-exposed secret content: %#v", out)
+	}
+}
+
 // The default env must expose $supplies without any caller wiring.
 func TestBuildExprEnvAlwaysExposesSupplies(t *testing.T) {
 	env := BuildExprEnv(&types.Input{}, nil)

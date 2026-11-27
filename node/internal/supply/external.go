@@ -27,6 +27,7 @@ type ExternalNode struct {
 	nodeinternal.BaseNode
 	ResourceValue     string
 	RequireReadyValue bool
+	SecretValue       bool
 }
 
 // External returns a supply declaration for the given resource name.
@@ -42,6 +43,13 @@ func External(resource string) *ExternalNode {
 // acceptable business semantic, and watch xflow_supply_unavailable_serving.
 func (n *ExternalNode) RequireReady(v bool) *ExternalNode {
 	n.RequireReadyValue = v
+	return n
+}
+
+// Secret marks the content as secret: it is still cached and delivered to
+// registered consumers, but it is omitted from the $supplies expression view.
+func (n *ExternalNode) Secret(v bool) *ExternalNode {
+	n.SecretValue = v
 	return n
 }
 
@@ -62,6 +70,8 @@ func (n *ExternalNode) Descriptor() types.Descriptor {
 				Description: "SupplyResource name; defaults to the node name"},
 			{Name: xsupply.ParamRequireReady, DisplayName: "Require Ready", Type: types.ParamBool, Default: true,
 				Description: "When true (default) a runner will not take over the entry activation until this supply has content"},
+			{Name: xsupply.ParamSecret, DisplayName: "Secret", Type: types.ParamBool,
+				Description: "When true the content is never exposed through $supplies; it remains available to registered consumers such as wasm modules"},
 		},
 		// No Outputs: a supply node is never connected by a dataflow edge.
 	}
@@ -70,10 +80,14 @@ func (n *ExternalNode) Descriptor() types.Descriptor {
 func (n *ExternalNode) NodeType() string { return "xflow.supply.external" }
 
 func (n *ExternalNode) RawParams() any {
-	return map[string]any{
+	params := map[string]any{
 		xsupply.ParamResource:     n.ResourceValue,
 		xsupply.ParamRequireReady: n.RequireReadyValue,
 	}
+	if n.SecretValue {
+		params[xsupply.ParamSecret] = true
+	}
+	return params
 }
 
 // OnError satisfies types.Builder. A supply node never executes, so the strategy

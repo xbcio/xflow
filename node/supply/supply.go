@@ -59,6 +59,11 @@ type Snapshot struct {
 	// record's config_generation traceable.
 	Revision  uint64
 	FetchedAt time.Time
+	// Secret marks content that must never be exposed through the $supplies
+	// expression root. It is still cached and delivered to registered
+	// Consumers (e.g. a wasm module's configuration); only the expression view
+	// omits it. A secret marked here cannot be un-marked by a later snapshot.
+	Secret bool
 }
 
 // Key returns the identity this snapshot is stored under.

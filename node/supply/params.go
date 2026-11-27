@@ -18,6 +18,7 @@ import (
 const (
 	ParamResource     = types.SupplyParamResource
 	ParamRequireReady = types.SupplyParamRequireReady
+	ParamSecret       = types.SupplyParamSecret
 	ParamContent      = "content"
 )
 
@@ -79,6 +80,27 @@ func isNilValue(v any) bool {
 		return rv.IsNil()
 	}
 	return false
+}
+
+// Secret reports whether a supply node's content is marked secret. Secret
+// content is still cached and delivered to registered consumers, but it is
+// deliberately omitted from exprX's $supplies view. The default is false, and a
+// malformed value keeps that default (there is no dangerous direction here: a
+// malformed "secret" must not accidentally hide a supply that consumers need in
+// expressions).
+func Secret(params map[string]any) bool {
+	if params == nil {
+		return false
+	}
+	raw, ok := params[ParamSecret]
+	if !ok || isNilValue(raw) {
+		return false
+	}
+	v, err := cast.ToBoolE(raw)
+	if err != nil {
+		return false
+	}
+	return v
 }
 
 // ResourceName resolves the SupplyResource name a supply node refers to: the
