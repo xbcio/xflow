@@ -155,6 +155,17 @@ func TestNodeListAndJSONSchema(t *testing.T) {
 			return
 		}
 		if r.URL.Path == "/v1/node-types/xflow.http" {
+			if r.URL.Query().Get("format") == "jsonschema" {
+				writeEnvelope(w, 200, map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"url":     map[string]any{"type": "string", "description": "Target URL"},
+						"retries": map[string]any{"type": "number"},
+					},
+					"required": []any{"url"},
+				})
+				return
+			}
 			writeEnvelope(w, 200, map[string]any{
 				"spec": "node-form/v1", "node_type": "xflow.http", "node_version": 1, "kind": "action",
 				"fields": []any{

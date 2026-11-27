@@ -785,3 +785,116 @@ func TestVersionAndCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkflowValidateCommand(t *testing.T) {
+	testEnv(t)
+	srv := serverWithToken(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/workflows/validate" {
+			writeErrorEnvelope(w, http.StatusNotFound, "not_found", "unexpected route")
+			return
+		}
+		writeEnvelope(w, http.StatusOK, map[string]any{
+			"valid": true, "compile_errors": []any{}, "param_issues": []any{}, "warnings": []any{},
+			"summary": map[string]any{"node_count": 1, "entry_nodes": []any{"end"}, "terminal_nodes": []any{"end"}},
+		})
+	})
+	doc := "name: wf\nnodes:\n  - name: end\n    type: xflow.end\n"
+	code, out, errOut := runCmd(t, doc, "--api", srv.URL, "workflow", "validate", "-f", "-")
+	if code != exitOK {
+		t.Fatalf("valid definition: code %d, stderr %s", code, errOut)
+	}
+	payload := mustJSON(t, out)
+	if payload["valid"] != true {
+		t.Fatalf("payload = %v, want valid=true", payload)
+	}
+	_ = errOut
+
+	// Positional file path is equivalent to -f.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "wf.yaml")
+	if err := os.WriteFile(path, []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runCmd(t, "", "--api", srv.URL, "workflow", "validate", path); code != exitOK {
+		t.Fatalf("positional file: code %d, stderr %s", code, errOut)
+	}
+}
+
+func TestWorkflowValidateInvalidExitsTwo(t *testing.T) {
+	testEnv(t)
+	srv := serverWithToken(t, func(w http.ResponseWriter, r *http.Request) {
+		writeEnvelope(w, http.StatusOK, map[string]any{
+			"valid": false,
+			"compile_errors": []any{
+				map[string]any{"code": "workflow_compile_failed", "message": "boom"},
+			},
+			"param_issues": []any{}, "warnings": []any{},
+			"summary": map[string]any{"node_count": 0, "entry_nodes": []any{}, "terminal_nodes": []any{}},
+		})
+	})
+	code, _, errOut := runCmd(t, "name: wf\nnodes: []\n", "--api", srv.URL, "-o", "json", "workflow", "validate", "-f", "-")
+	if code != exitUsage {
+		t.Fatalf("code = %d, want %d; stderr %s", code, exitUsage, errOut)
+	}
+	var env map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(errOut)), &env); err != nil {
+		t.Fatalf("stderr is not JSON: %v\n%s", err, errOut)
+	}
+	if env["code"] != "workflow_invalid" {
+		t.Fatalf("code = %v, want workflow_invalid", env["code"])
+	}
+	if _, ok := env["details"].(map[string]any); !ok {
+		t.Fatalf("details missing the validation report: %v", env)
+	}
+}
+
+func TestNodeFormatsAndSchemaDiscovery(t *testing.T) {
+	testEnv(t)
+	srv := serverWithToken(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/node-types":
+			if r.URL.Query().Get("format") != "jsonschema" {
+				t.Errorf("node list format = %q, want jsonschema", r.URL.Query().Get("format"))
+			}
+			writeEnvelope(w, http.StatusOK, map[string]any{
+				"node_types": []any{map[string]any{"node_type": "xflow.http", "schema": map[string]any{"type": "object"}}},
+			})
+		case "/v1/node-types/xflow.http":
+			if r.URL.Query().Get("format") != "jsonschema" {
+				t.Errorf("node get format = %q, want jsonschema", r.URL.Query().Get("format"))
+			}
+			writeEnvelope(w, http.StatusOK, map[string]any{"type": "object", "properties": map[string]any{}})
+		case "/v1/schemas/workflow.json":
+			writeEnvelope(w, http.StatusOK, map[string]any{"type": "object", "title": "WorkflowDef"})
+		case "/v1/expressions/reference":
+			writeEnvelope(w, http.StatusOK, map[string]any{"title": "expr", "functions": []any{"len"}})
+		default:
+			writeErrorEnvelope(w, http.StatusNotFound, "not_found", "unexpected route")
+		}
+	})
+
+	code, out, errOut := runCmd(t, "", "--api", srv.URL, "node", "list", "--format", "jsonschema")
+	if code != exitOK {
+		t.Fatalf("node list: code %d, stderr %s", code, errOut)
+	}
+	if list, _ := mustJSON(t, out)["list"].([]any); len(list) != 1 {
+		t.Fatalf("node list payload = %s", out)
+	}
+
+	code, out, errOut = runCmd(t, "", "--api", srv.URL, "node", "get", "xflow.http", "--format", "jsonschema")
+	if code != exitOK {
+		t.Fatalf("node get: code %d, stderr %s", code, errOut)
+	}
+	if mustJSON(t, out)["type"] != "object" {
+		t.Fatalf("node get payload = %s", out)
+	}
+
+	code, out, errOut = runCmd(t, "", "--api", srv.URL, "schema", "workflow")
+	if code != exitOK || mustJSON(t, out)["title"] != "WorkflowDef" {
+		t.Fatalf("schema workflow: code %d, out %s, stderr %s", code, out, errOut)
+	}
+	code, out, errOut = runCmd(t, "", "--api", srv.URL, "schema", "expr")
+	if code != exitOK || mustJSON(t, out)["title"] != "expr" {
+		t.Fatalf("schema expr: code %d, out %s, stderr %s", code, out, errOut)
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -163,4 +164,19 @@ func bodyMap(value any) map[string]any {
 		return m
 	}
 	return map[string]any{}
+}
+
+// decodeJSONValue decodes a raw payload with json.Number, matching every other
+// CLI decode so large integers and money values survive unchanged.
+func decodeJSONValue(raw []byte) (any, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var out any
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

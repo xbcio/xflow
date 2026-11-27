@@ -20,13 +20,16 @@ func newNodeCommand(a *app) *cobra.Command {
 }
 
 func newNodeListCommand(a *app) *cobra.Command {
-	var namespace, category, query string
+	var namespace, category, query, format string
 	cmd := &cobra.Command{
 		Use:     "list",
 		Aliases: []string{"ls"},
 		Short:   "List registered node types",
 		Args:    noArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := validateNodeFormat(format); err != nil {
+				return err
+			}
 			client, err := a.api()
 			if err != nil {
 				return err
@@ -35,6 +38,50 @@ func newNodeListCommand(a *app) *cobra.Command {
 			if namespace != "" {
 				q.Set("namespace", namespace)
 			}
+			if format == "jsonschema" {
+				q.Set("format", "jsonschema")
+			}
+
+			// Filtering by category or text needs the form projection: the
+			// jsonschema payload carries only node_type, node_version and the
+			// parameter schema. Fetch the form list once to resolve the names,
+			// then keep only those entries.
+			matched := map[string]bool(nil)
+			if category != "" || strings.TrimSpace(query) != "" {
+				formQ := url.Values{}
+				if namespace != "" {
+					formQ.Set("namespace", namespace)
+				}
+				formOut, err := client.get(cmd.Context(), "/v1/node-types", formQ)
+				if err != nil {
+					return err
+				}
+				matched = map[string]bool{}
+				if m, ok := formOut.(map[string]any); ok {
+					raw, _ := m["node_types"].([]any)
+					qtext := strings.ToLower(strings.TrimSpace(query))
+					for _, item := range raw {
+						node, ok := item.(map[string]any)
+						if !ok {
+							continue
+						}
+						nodeCategory, _ := node["category"].(string)
+						if category != "" && nodeCategory != category {
+							continue
+						}
+						if qtext != "" {
+							haystack := strings.ToLower(strings.Join([]string{
+								stringField(node, "node_type"), stringField(node, "display_name"), stringField(node, "description"),
+							}, " "))
+							if !strings.Contains(haystack, qtext) {
+								continue
+							}
+						}
+						matched[stringField(node, "node_type")] = true
+					}
+				}
+			}
+
 			out, err := client.get(cmd.Context(), "/v1/node-types", q)
 			if err != nil {
 				return err
@@ -45,23 +92,13 @@ func newNodeListCommand(a *app) *cobra.Command {
 			}
 			raw, _ := m["node_types"].([]any)
 			filtered := make([]any, 0, len(raw))
-			query = strings.ToLower(strings.TrimSpace(query))
 			for _, item := range raw {
 				node, ok := item.(map[string]any)
 				if !ok {
 					continue
 				}
-				nodeCategory, _ := node["category"].(string)
-				if category != "" && nodeCategory != category {
+				if matched != nil && !matched[stringField(node, "node_type")] {
 					continue
-				}
-				if query != "" {
-					haystack := strings.ToLower(strings.Join([]string{
-						stringField(node, "node_type"), stringField(node, "display_name"), stringField(node, "description"),
-					}, " "))
-					if !strings.Contains(haystack, query) {
-						continue
-					}
 				}
 				filtered = append(filtered, item)
 			}
@@ -75,7 +112,17 @@ func newNodeListCommand(a *app) *cobra.Command {
 	cmd.Flags().StringVarP(&namespace, "namespace", "n", "", "Merge runner-reported types visible to this namespace")
 	cmd.Flags().StringVar(&category, "category", "", "Filter by category")
 	cmd.Flags().StringVar(&query, "query", "", "Case-insensitive text filter")
+	cmd.Flags().StringVar(&format, "format", "form", "Output form: form or jsonschema")
 	return cmd
+}
+
+func validateNodeFormat(format string) error {
+	switch format {
+	case "form", "jsonschema":
+		return nil
+	default:
+		return usageError(fmt.Sprintf("invalid --format %q", format), "Use form or jsonschema.")
+	}
 }
 
 func stringField(m map[string]any, key string) string {
@@ -92,10 +139,8 @@ func newNodeGetCommand(a *app) *cobra.Command {
 		Short: "Read one or more node parameter schemas",
 		Args:  rangeArgs(1, 100),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			switch format {
-			case "form", "jsonschema":
-			default:
-				return usageError(fmt.Sprintf("invalid --format %q", format), "Use form or jsonschema.")
+			if err := validateNodeFormat(format); err != nil {
+				return err
 			}
 			client, err := a.api()
 			if err != nil {
@@ -110,14 +155,12 @@ func newNodeGetCommand(a *app) *cobra.Command {
 				if version > 0 {
 					q.Set("version", fmt.Sprint(version))
 				}
+				if format == "jsonschema" {
+					q.Set("format", "jsonschema")
+				}
 				out, err := client.get(cmd.Context(), "/v1/node-types/"+url.PathEscape(nodeType), q)
 				if err != nil {
 					return err
-				}
-				if format == "jsonschema" {
-					if m, ok := out.(map[string]any); ok {
-						out = formToJSONSchema(m)
-					}
 				}
 				results = append(results, out)
 			}

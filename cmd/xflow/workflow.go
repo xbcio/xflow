@@ -26,6 +26,7 @@ to trigger one.`,
 	}
 	cmd.AddCommand(newWorkflowListCommand(a))
 	cmd.AddCommand(newWorkflowGetCommand(a))
+	cmd.AddCommand(newWorkflowValidateCommand(a))
 	cmd.AddCommand(newWorkflowApplyCommand(a))
 	cmd.AddCommand(newWorkflowDeleteCommand(a))
 	cmd.AddCommand(newWorkflowVersionsCommand(a))
@@ -95,6 +96,71 @@ func newWorkflowGetCommand(a *app) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&view, "view", "summary", "Projection: summary, def or full")
 	cmd.Flags().StringVar(&version, "version", "", "Read a specific published version")
+	return cmd
+}
+
+func newWorkflowValidateCommand(a *app) *cobra.Command {
+	var file string
+	var strict bool
+	cmd := &cobra.Command{
+		Use:   "validate [<file|->]",
+		Short: "Validate a workflow definition without saving it",
+		Long: `Validate a workflow definition through POST /v1/workflows/validate.
+
+Nothing is written: no registry record, no execution. The response carries
+compile diagnostics, ParamSpec findings and warnings; an invalid definition
+exits with code 2 and the full report is available in the error details.
+
+The file may be YAML or JSON. Pass - as the path (or using -f -) to read from
+stdin. --strict defaults to true and adds closed-object checks.`,
+		Args: rangeArgs(0, 1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			target := file
+			if len(args) == 1 {
+				if target != "" && target != args[0] {
+					return usageError("positional file and -f/--file disagree", "Pass the file once.")
+				}
+				target = args[0]
+			}
+			if target == "" {
+				return usageError("a workflow file is required", "Use `xflow workflow validate -f <file|->` or `xflow workflow validate <file|->`.")
+			}
+			docMap, err := a.readDocumentFile("workflow definition", target)
+			if err != nil {
+				return err
+			}
+			def, err := mapToWorkflowDef(docMap)
+			if err != nil {
+				return usageWithCause("parse workflow definition", err)
+			}
+			remote, err := a.remote()
+			if err != nil {
+				return err
+			}
+			defer remote.Stop()
+			raw, err := remote.ValidateWorkflowStrict(cmd.Context(), def, strict)
+			if err != nil {
+				return fromRemoteError(err)
+			}
+			payload, err := decodeJSONValue(raw)
+			if err != nil {
+				return &cliError{Code: exitServer, Kind: "decode_error", Message: "decode validation response: " + err.Error(), Cause: err}
+			}
+			valid, _ := payload.(map[string]any)["valid"].(bool)
+			if !valid {
+				return &cliError{
+					Code:    exitUsage,
+					Kind:    "workflow_invalid",
+					Message: "workflow is invalid",
+					Details: payload,
+					Hint:    "Fix the reported compile_errors/param_issues; run `xflow schema workflow` or `xflow node get <type>` for the contract.",
+				}
+			}
+			return a.emit(payload)
+		},
+	}
+	cmd.Flags().StringVarP(&file, "file", "f", "", "Workflow definition path, or - for stdin")
+	cmd.Flags().BoolVar(&strict, "strict", true, "Run closed-object and strict type checks")
 	return cmd
 }
 

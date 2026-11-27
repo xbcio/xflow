@@ -14,7 +14,53 @@ func newSchemaCommand(a *app) *cobra.Command {
 		Short: "Emit machine-readable CLI contracts for agents",
 	}
 	cmd.AddCommand(newSchemaCLICommand(a))
+	cmd.AddCommand(newSchemaWorkflowCommand(a))
+	cmd.AddCommand(newSchemaExprCommand(a))
 	return cmd
+}
+
+func newSchemaWorkflowCommand(a *app) *cobra.Command {
+	return &cobra.Command{
+		Use:   "workflow",
+		Short: "Export the WorkflowDef JSON Schema",
+		Long: `Fetch GET /v1/schemas/workflow.json: a concise, LLM-friendly JSON Schema for
+workflow definitions, including nodes, connections, settings, options,
+credentials and node_templates.`,
+		Args: noArgs(),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			client, err := a.api()
+			if err != nil {
+				return err
+			}
+			out, err := client.get(cmd.Context(), "/v1/schemas/workflow.json", nil)
+			if err != nil {
+				return err
+			}
+			return a.emit(out)
+		},
+	}
+}
+
+func newSchemaExprCommand(a *app) *cobra.Command {
+	return &cobra.Command{
+		Use:   "expr",
+		Short: "Export the expression-language reference",
+		Long: `Fetch GET /v1/expressions/reference: the ${{ ... }} syntax, every context
+root ($input, $nodes, $vars, $config, $params, $runtime, $supplies,
+$execution, $workflow, and the loop roots), and the callable functions.`,
+		Args: noArgs(),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			client, err := a.api()
+			if err != nil {
+				return err
+			}
+			out, err := client.get(cmd.Context(), "/v1/expressions/reference", nil)
+			if err != nil {
+				return err
+			}
+			return a.emit(out)
+		},
+	}
 }
 
 func newSchemaCLICommand(a *app) *cobra.Command {
