@@ -258,6 +258,10 @@ type remoteEnvelope struct {
 	Data      json.RawMessage `json:"data"`
 	Retryable *bool           `json:"retryable,omitempty"`
 	Details   json.RawMessage `json:"details,omitempty"`
+	// TraceID is the server's correlation id for this request. It is diagnostic
+	// metadata, not business data: callers surface it so a failure can be
+	// matched to the server's logs.
+	TraceID string `json:"trace_id,omitempty"`
 }
 
 // remoteResponse is a decoded success: the status (the envelope's code is
@@ -397,6 +401,7 @@ func remoteErrorFromEnvelope(status int, env remoteEnvelope, err *RemoteError) *
 	err.Code = env.Code
 	err.Message = env.Message
 	err.ServerRetryable = env.Retryable
+	err.TraceID = env.TraceID
 	if len(env.Details) > 0 {
 		err.Details = append(json.RawMessage(nil), env.Details...)
 	}
@@ -640,6 +645,7 @@ func (r *Remote) Rerun(ctx context.Context, id types.ExecutionID, fromNode strin
 type RemoteExecution struct {
 	ExecutionID  types.ExecutionID     `json:"execution_id"`
 	Namespace    string                `json:"namespace"`
+	WorkflowID   types.WorkflowID      `json:"workflow_id"`
 	WorkflowName string                `json:"workflow_name"`
 	Status       types.ExecutionStatus `json:"status"`
 	Error        string                `json:"error"`
@@ -656,6 +662,9 @@ type RemoteExecution struct {
 // refused by the server with 400 execution_status_invalid rather than served
 // as an empty page. The time bounds are exclusive at both ends.
 type RemoteExecutionQuery struct {
+	// WorkflowID narrows the page to one workflow identity. The route's filter
+	// is by id, not by name (a name is a display string, not an identity).
+	WorkflowID    types.WorkflowID
 	Status        types.ExecutionStatus
 	CreatedAfter  time.Time
 	CreatedBefore time.Time
@@ -677,6 +686,9 @@ type RemoteExecutionPage struct {
 // token's, server-side; there is no parameter for it anywhere, by design.
 func (r *Remote) ListExecutions(ctx context.Context, query RemoteExecutionQuery) (RemoteExecutionPage, error) {
 	q := url.Values{}
+	if query.WorkflowID != "" {
+		q.Set("workflow_id", string(query.WorkflowID))
+	}
 	if query.Status != "" {
 		q.Set("status", string(query.Status))
 	}
@@ -738,6 +750,9 @@ type RemoteError struct {
 	// one. It wins over the client-side status/code table below: the server
 	// knows whether a refusal is permanent for this deployment.
 	ServerRetryable *bool
+	// TraceID is the server's correlation id for the failed request, when the
+	// server sent an envelope. Empty for a non-enveloped failure.
+	TraceID string
 }
 
 func (e *RemoteError) Error() string {
@@ -1085,6 +1100,105 @@ func (r *Remote) InvokeAndWait(ctx context.Context, workflowID types.WorkflowID,
 	return r.submitAndWait(ctx, workflowID, entry.nodeName, input, nil, wait, opts...)
 }
 
+// RemoteWaitOutcome is what a bounded execute hold reports. TimedOut is true
+// when the server's hold expired with the execution still running: the
+// execution exists (ExecutionID is set), but no detail satisfied the wait.
+// Detail is nil in that case.
+type RemoteWaitOutcome struct {
+	ExecutionID types.ExecutionID
+	Status      types.ExecutionStatus
+	TimedOut    bool
+	Detail      *engine.ExecutionDetail
+}
+
+// SubmitWithWait is Submit with the server's ?wait= hold, bounded by wait. A
+// terminal or suspended execution comes back as Detail; an expired hold comes
+// back as TimedOut with the execution's current status, so the caller can
+// report the execution id instead of losing it to a timeout.
+func (r *Remote) SubmitWithWait(ctx context.Context, workflowID types.WorkflowID, params map[string]any, wait time.Duration, opts ...InvokeOption) (RemoteWaitOutcome, error) {
+	if workflowID == "" {
+		return RemoteWaitOutcome{}, errors.New("xflow: SubmitWithWait requires a workflow id")
+	}
+	return r.submitWithWait(ctx, workflowID, "", nil, params, wait, opts...)
+}
+
+// InvokeWithWait is Invoke with the server's ?wait= hold; see SubmitWithWait.
+func (r *Remote) InvokeWithWait(ctx context.Context, workflowID types.WorkflowID, entry Entry, input map[string]any, wait time.Duration, opts ...InvokeOption) (RemoteWaitOutcome, error) {
+	if workflowID == "" {
+		return RemoteWaitOutcome{}, errors.New("xflow: InvokeWithWait requires a workflow id")
+	}
+	if entry.nodeName == "" {
+		return RemoteWaitOutcome{}, errors.New("entry node name is required")
+	}
+	return r.submitWithWait(ctx, workflowID, entry.nodeName, input, nil, wait, opts...)
+}
+
+func (r *Remote) submitWithWait(ctx context.Context, workflowID types.WorkflowID, entry string, input, params map[string]any, wait time.Duration, opts ...InvokeOption) (RemoteWaitOutcome, error) {
+	if wait <= 0 {
+		return RemoteWaitOutcome{}, errors.New("xflow: the wait must be positive")
+	}
+	if wait > shortWaitMax {
+		wait = shortWaitMax
+	}
+	cfg, key, err := r.prepareExecute(opts...)
+	if err != nil {
+		return RemoteWaitOutcome{}, err
+	}
+	env, err := r.send(ctx, remoteRequest{
+		method: http.MethodPost,
+		path:   "/v1/workflows/" + url.PathEscape(string(workflowID)) + "/execute?wait=" + url.QueryEscape(wait.String()),
+		body: remoteExecuteRequest{
+			Entry: entry, Input: input, Params: params, Test: cfg.testRun, Version: cfg.workflowVersion,
+		},
+		headers:        map[string]string{"Idempotency-Key": key},
+		retryTransport: true,
+		// The execute hold is a long poll; the ordinary request timeout would
+		// cut it short at 30s.
+		noTimeout: true,
+	})
+	if err != nil {
+		return RemoteWaitOutcome{}, err
+	}
+	var head struct {
+		ExecutionID types.ExecutionID     `json:"execution_id"`
+		Status      types.ExecutionStatus `json:"status"`
+		TimedOut    bool                  `json:"timed_out"`
+	}
+	if err := json.Unmarshal(env.envelope.Data, &head); err != nil {
+		return RemoteWaitOutcome{}, fmt.Errorf("xflow: decode execute response: %w", err)
+	}
+	if head.ExecutionID == "" {
+		return RemoteWaitOutcome{}, errors.New("xflow: execute response carried no execution id")
+	}
+	if env.status == http.StatusAccepted || head.TimedOut {
+		return RemoteWaitOutcome{ExecutionID: head.ExecutionID, Status: head.Status, TimedOut: true}, nil
+	}
+	var detail engine.ExecutionDetail
+	if err := json.Unmarshal(env.envelope.Data, &detail); err != nil {
+		return RemoteWaitOutcome{}, fmt.Errorf("xflow: decode execution detail: %w", err)
+	}
+	if detail.ExecutionID == "" {
+		detail.ExecutionID = head.ExecutionID
+	}
+	if detail.Status == "" {
+		detail.Status = head.Status
+	}
+	if !types.IsTerminalExecutionStatus(detail.Status) && !detailHasSuspendedNode(detail) {
+		// An older server ignored ?wait= and answered the plain submission.
+		// Finish the hold on the wait route so the caller still gets the
+		// bounded behavior it asked for.
+		waited, timedOut, err := r.WaitUntil(ctx, head.ExecutionID, waitUntilSuspended, wait)
+		if err != nil {
+			return RemoteWaitOutcome{}, err
+		}
+		if timedOut {
+			return RemoteWaitOutcome{ExecutionID: head.ExecutionID, Status: waited.Status, TimedOut: true}, nil
+		}
+		return RemoteWaitOutcome{ExecutionID: head.ExecutionID, Status: waited.Status, Detail: &waited}, nil
+	}
+	return RemoteWaitOutcome{ExecutionID: head.ExecutionID, Status: detail.Status, Detail: &detail}, nil
+}
+
 func (r *Remote) submit(ctx context.Context, workflowID types.WorkflowID, entry string, input, params map[string]any, opts ...InvokeOption) (remoteSubmissionResult, error) {
 	cfg, key, err := r.prepareExecute(opts...)
 	if err != nil {
@@ -1280,6 +1394,78 @@ func (r *Remote) Wait(ctx context.Context, id types.ExecutionID) (types.Result, 
 		return resultFromDetail(detail), nil
 	}
 }
+
+// WaitUntil is Wait with two explicit knobs: what satisfies the wait, and how
+// long one request may hold.
+//
+// until is "terminal" (the default behavior of Wait), or "suspended", which
+// also returns as soon as any node of the execution is suspended or waiting —
+// the state an approval or external-event workflow parks in. A terminal
+// execution satisfies both.
+//
+// timeout bounds the server-side hold, not the whole call: the route answers
+// 202 with the execution's current status when the hold expires, which is
+// reported as timedOut=true and a detail carrying ExecutionID and Status only.
+// The server caps the hold at 10 minutes; a larger timeout is clamped here so a
+// client cannot ask for a hold the server would silently shorten.
+func (r *Remote) WaitUntil(ctx context.Context, id types.ExecutionID, until string, timeout time.Duration) (engine.ExecutionDetail, bool, error) {
+	if id == "" {
+		return engine.ExecutionDetail{}, false, errors.New("xflow: WaitUntil requires an execution id")
+	}
+	switch until {
+	case "", waitUntilTerminal:
+		until = waitUntilTerminal
+	case waitUntilSuspended:
+	default:
+		return engine.ExecutionDetail{}, false, fmt.Errorf("xflow: WaitUntil until must be %q or %q, got %q", waitUntilTerminal, waitUntilSuspended, until)
+	}
+	if timeout <= 0 {
+		return engine.ExecutionDetail{}, false, errors.New("xflow: WaitUntil requires a positive timeout")
+	}
+	if timeout > remoteWaitUntilMax {
+		timeout = remoteWaitUntilMax
+	}
+	q := url.Values{}
+	q.Set("until", until)
+	q.Set("timeout", timeout.String())
+	env, err := r.send(ctx, remoteRequest{
+		method:         http.MethodGet,
+		path:           "/v1/executions/" + url.PathEscape(string(id)) + "/wait?" + q.Encode(),
+		noTimeout:      true,
+		retryTransport: true,
+	})
+	if err != nil {
+		return engine.ExecutionDetail{}, false, err
+	}
+	if env.status == http.StatusAccepted {
+		var out struct {
+			ExecutionID types.ExecutionID     `json:"execution_id"`
+			Status      types.ExecutionStatus `json:"status"`
+			TimedOut    bool                  `json:"timed_out"`
+		}
+		if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+			return engine.ExecutionDetail{}, false, fmt.Errorf("xflow: decode wait response: %w", err)
+		}
+		if out.ExecutionID == "" {
+			out.ExecutionID = id
+		}
+		return engine.ExecutionDetail{ExecutionID: out.ExecutionID, Status: out.Status}, true, nil
+	}
+	var detail engine.ExecutionDetail
+	if err := json.Unmarshal(env.envelope.Data, &detail); err != nil {
+		return engine.ExecutionDetail{}, false, fmt.Errorf("xflow: decode wait response: %w", err)
+	}
+	return detail, false, nil
+}
+
+// waitUntilTerminal and waitUntilSuspended mirror the server's ?until= values.
+const (
+	waitUntilTerminal  = "terminal"
+	waitUntilSuspended = "suspended"
+)
+
+// remoteWaitUntilMax mirrors the server's ?timeout= cap on the wait route.
+const remoteWaitUntilMax = 10 * time.Minute
 
 // Inspect returns execution and node status details for audit and UI flows.
 //
