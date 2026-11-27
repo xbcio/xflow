@@ -2,7 +2,9 @@ package node
 
 import (
 	"context"
+	"net"
 
+	"github.com/xbcio/xflow/internal/netguard"
 	"github.com/xbcio/xflow/namespace"
 	core "github.com/xbcio/xflow/node/internal"
 	"github.com/xbcio/xflow/node/internal/action"
@@ -200,6 +202,52 @@ func NewHTTPHostPolicy(allow, deny []string) HTTPHostPolicy {
 // process-global policy lifecycle.
 func SetHTTPHostPolicy(p HTTPHostPolicy) {
 	action.HTTPHostPolicy = p
+}
+
+// DialPolicy is the dial-time egress policy applied by xflow.http, xflow.grpc,
+// xflow.browser.cdp and xflow.supply.http. It is re-exported from
+// internal/netguard so sdk/ and cmd/ can construct one without importing an
+// internal package.
+type DialPolicy = netguard.DialPolicy
+
+// SetDialPolicy installs the process-wide dial-time egress policy. It is the
+// opt-in that activates private/special-address blocking for an embedder that
+// does not enable AgentSafe. Pass nil to remove it.
+//
+// Setting a policy does NOT relax hostname matching: an allowlisted hostname
+// still rejects private/special addresses unless AllowPrivateIPs is set.
+func SetDialPolicy(p *DialPolicy) {
+	action.SetDialPolicy(p)
+}
+
+// AgentSafeConfig is the process-wide AgentSafe security preset. Enabling it
+// blocks private/special addresses, plaintext HTTP and gRPC, insecure TLS and
+// the high-risk egress node types by default. See
+// internal/netguard.AgentSafeConfig for the field contract.
+type AgentSafeConfig = netguard.AgentSafeConfig
+
+// DefaultAgentSafeDeniedNodeTypes lists the node types AgentSafe rejects at
+// compile time unless AllowedNodeTypes includes them.
+var DefaultAgentSafeDeniedNodeTypes = netguard.DefaultAgentSafeDeniedNodeTypes
+
+// SetAgentSafe installs (or disables) the process-wide AgentSafe preset.
+func SetAgentSafe(cfg AgentSafeConfig) {
+	netguard.SetAgentSafeConfig(cfg)
+}
+
+// AgentSafeEnabled reports whether AgentSafe is active.
+func AgentSafeEnabled() bool { return netguard.AgentSafeEnabled() }
+
+// CurrentAgentSafeConfig returns the active preset and whether it is enabled.
+func CurrentAgentSafeConfig() (AgentSafeConfig, bool) {
+	return netguard.CurrentAgentSafeConfig()
+}
+
+// SafeDialContext exposes the guard's dialer for an embedder that owns its own
+// transport. The returned function resolves at dial time, validates every
+// resolved address and dials the validated literal.
+func SafeDialContext(policy DialPolicy) func(ctx context.Context, network, address string) (net.Conn, error) {
+	return netguard.SafeDialContext(policy)
 }
 
 // BrowserCDPConfig configures the restricted remote-CDP credential-harvesting

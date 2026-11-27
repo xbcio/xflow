@@ -20,6 +20,7 @@ import (
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
+	"github.com/xbcio/xflow/internal/netguard"
 	nodeinternal "github.com/xbcio/xflow/node/internal"
 	"github.com/xbcio/xflow/node/registry"
 	"github.com/xbcio/xflow/types"
@@ -948,6 +949,20 @@ func resolveBrowserWebSocketEndpoint(ctx context.Context, debuggingURL *url.URL,
 	}
 	client := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	// Discovery happens before chromedp's CDP transport can apply any of the
+	// node's guards, so this client must not inherit an environment proxy (the
+	// guard would inspect the proxy's address) and must use the netguard dialer
+	// when a policy is active.
+	if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok {
+		discoveryTransport := defaultTransport.Clone()
+		discoveryTransport.Proxy = nil
+		if policy, active := currentGuard(); active {
+			discoveryTransport.DialContext = netguard.SafeDialContext(policy)
+		}
+		client.Transport = discoveryTransport
+	} else if policy, active := currentGuard(); active {
+		client.Transport = netguard.NewSafeTransport(policy)
 	}
 	resp, err := client.Do(req)
 	if err != nil {

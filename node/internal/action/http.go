@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/spf13/cast"
+	"github.com/xbcio/xflow/internal/netguard"
 	nodeinternal "github.com/xbcio/xflow/node/internal"
 	"github.com/xbcio/xflow/node/registry"
 )
@@ -369,17 +370,71 @@ func (n *HTTPNode) Execute(ctx context.Context, input *types.Input) (*types.Outp
 		}
 	}
 
+	var authHeaders []string
 	if authName := cast.ToString(input.Params["authentication"]); authName != "" {
 		cred := input.Credential(authName)
-		applyHTTPAuth(req, cred)
+		authHeaders = applyHTTPAuth(req, cred)
+	}
+
+	// An active egress guard forces Proxy nil and the validated dialer, and
+	// permits only http/https. The guard is opt-in (explicit DialPolicy) or
+	// enabled by AgentSafe, so default behavior is unchanged.
+	guardPolicy, guardActive := currentGuard()
+	agentSafe := netguard.AgentSafeEnabled()
+	if guardActive {
+		if err := checkGuardScheme(guardPolicy, parsedURL); err != nil {
+			return nil, err
+		}
+		if err := netguard.CheckHost(guardPolicy, parsedURL.Hostname()); err != nil {
+			return nil, types.NewPermanentError("http.host_not_allowed", err.Error())
+		}
+	}
+
+	// Credentials must never be replayed to a destination reached with
+	// certificate verification disabled: an on-path attacker could then read
+	// the credential. This is unconditional (not only under AgentSafe).
+	if authName := cast.ToString(input.Params["authentication"]); authName != "" && opts.insecureSkipVerify {
+		return nil, types.NewPermanentError("http.invalid_config",
+			"authentication cannot be combined with options.insecure_skip_verify: a credential must never be sent to an unverified peer")
+	}
+	if guardActive && opts.insecureSkipVerify && !guardPolicy.AllowInsecureTLS {
+		return nil, types.NewPermanentError("http.invalid_config",
+			"options.insecure_skip_verify is disabled by the active egress policy")
+	}
+	// AgentSafe removes both escape hatches unconditionally, independent of
+	// any per-request option.
+	if agentSafe {
+		if opts.insecureSkipVerify {
+			return nil, types.NewPermanentError("http.invalid_config",
+				"options.insecure_skip_verify is disabled by the AgentSafe policy")
+		}
+		if mode == modeRaw {
+			return nil, types.NewPermanentError("http.invalid_config",
+				"mode \"raw\" is disabled by the AgentSafe policy")
+		}
+	}
+	authHeaderNames := authHeaders
+	if cast.ToString(input.Params["authentication"]) != "" {
+		authHeaderNames = append(authHeaderNames, defaultAuthHeaderNames...)
 	}
 
 	client := *DefaultHTTPClient
 	client.Timeout = opts.timeout
+	if guardActive {
+		if err := applyEgressGuard(&client, guardPolicy); err != nil {
+			return nil, err
+		}
+	}
 	if opts.insecureSkipVerify {
 		transport, err := relaxedTLSRoundTripper(client.Transport)
 		if err != nil {
 			return nil, err
+		}
+		if guardActive {
+			// relaxedTLSRoundTripper clones the transport, so re-assert the
+			// two guard invariants on the clone as well.
+			transport.Proxy = nil
+			transport.DialContext = netguard.SafeDialContext(guardPolicy)
 		}
 		client.Transport = transport
 	}
@@ -392,7 +447,7 @@ func (n *HTTPNode) Execute(ctx context.Context, input *types.Input) (*types.Outp
 			return nil, types.NewPermanentError("http.host_not_allowed", err.Error())
 		}
 	}
-	configureRedirects(&client, opts, HTTPHostPolicy)
+	configureRedirects(&client, opts, HTTPHostPolicy, guardPolicy, guardActive, authHeaderNames)
 
 	startedAt := time.Now()
 	resp, err := client.Do(req)
@@ -485,19 +540,31 @@ func (n *HTTPNode) Execute(ctx context.Context, input *types.Input) (*types.Outp
 	return &types.Output{Data: data, Port: "main"}, nil
 }
 
-func applyHTTPAuth(req *http.Request, cred map[string]any) {
+// defaultAuthHeaderNames are stripped on a cross-origin redirect even when the
+// credential shape did not name a header (for example a missing credential
+// resolves to no header at all). They cover the standard credential carriers
+// as well as the API-key default.
+var defaultAuthHeaderNames = []string{"Authorization", "Proxy-Authorization", "Cookie"}
+
+// applyHTTPAuth sets the request's credential header and returns the header
+// names it touched. The caller strips exactly those names (plus the standard
+// carriers) on a cross-origin redirect, so a custom X-API-Key cannot leak to a
+// host the credential was never issued for.
+func applyHTTPAuth(req *http.Request, cred map[string]any) []string {
 	if cred == nil {
-		return
+		return nil
 	}
 	switch cred["type"] {
 	case "bearer":
 		if token := cast.ToString(cred["token"]); token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
+			return []string{"Authorization"}
 		}
 	case "basic":
 		user := cast.ToString(cred["username"])
 		pass := cast.ToString(cred["password"])
 		req.SetBasicAuth(user, pass)
+		return []string{"Authorization"}
 	case "api_key":
 		header := cast.ToString(cred["header"])
 		value := cast.ToString(cred["value"])
@@ -505,7 +572,9 @@ func applyHTTPAuth(req *http.Request, cred map[string]any) {
 			header = "X-API-Key"
 		}
 		req.Header.Set(header, value)
+		return []string{header}
 	}
+	return nil
 }
 
 func flattenHeaders(h http.Header) map[string]any {

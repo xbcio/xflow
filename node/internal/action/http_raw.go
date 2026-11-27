@@ -5,10 +5,12 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/spf13/cast"
+	"github.com/xbcio/xflow/internal/netguard"
 	"github.com/xbcio/xflow/types"
 )
 
@@ -117,26 +119,80 @@ func parseHTTPOptions(input *types.Input) httpOptions {
 // re-sends a credential-bearing request to a new host is the leak the flag
 // exists to prevent), so following the chain would both hide the status and
 // perform the leak.
-func configureRedirects(client *http.Client, opts httpOptions, policy HostPolicy) {
+//
+// With a credential-bearing request the chain is further constrained: a
+// https->http downgrade is refused outright, and every credential header is
+// stripped when the origin changes. The second rule covers custom API-key
+// headers (X-API-Key and anything a credential names), not only Authorization.
+func configureRedirects(client *http.Client, opts httpOptions, policy HostPolicy, guardPolicy netguard.DialPolicy, guardActive bool, authHeaders []string) {
 	if opts.disableRedirect {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}
 		return
 	}
-	if policy == nil {
+	hasAuth := len(authHeaders) > 0
+	if policy == nil && !guardActive && !hasAuth {
 		return
 	}
-	// Re-check every redirect hop with the same policy; otherwise a redirect
-	// could smuggle a request to a disallowed host and bypass the allowlist.
+	// Re-check every redirect hop with the same host policies; otherwise a
+	// redirect could smuggle a request to a disallowed host and bypass the
+	// allowlist or the dial-time address guard.
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if err := policy(req.URL.Hostname()); err != nil {
-			return types.NewPermanentError("http.host_not_allowed", err.Error())
-		}
 		if len(via) >= 10 {
 			return fmt.Errorf("stopped after 10 redirects")
 		}
+		if policy != nil {
+			if err := policy(req.URL.Hostname()); err != nil {
+				return types.NewPermanentError("http.host_not_allowed", err.Error())
+			}
+		}
+		if guardActive {
+			if err := checkGuardScheme(guardPolicy, req.URL); err != nil {
+				return err
+			}
+			if err := netguard.CheckHost(guardPolicy, req.URL.Hostname()); err != nil {
+				return types.NewPermanentError("http.host_not_allowed", err.Error())
+			}
+		}
+		if hasAuth && len(via) > 0 {
+			if req.URL.Scheme == "http" && via[0].URL.Scheme == "https" {
+				return types.NewPermanentError("http.insecure_redirect",
+					"refusing an https-to-http redirect on a credentialed request")
+			}
+			if !sameOrigin(via[0].URL, req.URL) {
+				for _, name := range authHeaders {
+					req.Header.Del(name)
+				}
+			}
+		}
 		return nil
+	}
+}
+
+// sameOrigin compares scheme, hostname and effective port. A redirect that
+// only normalizes case or a default port stays same-origin; anything else is
+// cross-origin and loses its credentials.
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Scheme == b.Scheme &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		effectivePort(a) == effectivePort(b)
+}
+
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch u.Scheme {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
 	}
 }
 

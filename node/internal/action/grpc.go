@@ -5,12 +5,14 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"net"
 
 	"github.com/xbcio/xflow/types"
 
 	"time"
 
 	"github.com/spf13/cast"
+	"github.com/xbcio/xflow/internal/netguard"
 	nodeinternal "github.com/xbcio/xflow/node/internal"
 	"github.com/xbcio/xflow/node/registry"
 	"google.golang.org/grpc"
@@ -145,6 +147,20 @@ func (n *GRPCNode) Execute(ctx context.Context, input *types.Input) (*types.Outp
 		return nil, types.NewPermanentError("grpc.missing_method", "xflow.grpc: method parameter is required")
 	}
 
+	// Apply the hostname half of the egress policy before the resolver can
+	// turn the name into an address. The dialer still validates every resolved
+	// address, but a name that is not allowlisted should fail here, with the
+	// host visible to the operator, rather than as a pre-resolved literal.
+	if policy, ok := netguard.CurrentDialPolicy(); ok {
+		hostOnly := host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			hostOnly = h
+		}
+		if err := netguard.CheckHost(policy, hostOnly); err != nil {
+			return nil, types.NewPermanentError("grpc.host_not_allowed", err.Error())
+		}
+	}
+
 	timeout := 30 * time.Second
 	useTLS := false
 	if options, ok := input.Params["options"].(map[string]any); ok {
@@ -162,11 +178,18 @@ func (n *GRPCNode) Execute(ctx context.Context, input *types.Input) (*types.Outp
 	dialCtx, dialCancel := context.WithTimeout(ctx, timeout)
 	defer dialCancel()
 
-	var dialOpts []grpc.DialOption
+	dialOpts := []grpc.DialOption{}
 	if useTLS {
 		dialOpts = append(dialOpts, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{})))
 	} else {
+		if !netguard.PlaintextGRPCAllowed(host) {
+			return nil, types.NewPermanentError("grpc.plaintext_forbidden",
+				"plaintext gRPC is disabled by the AgentSafe policy for this host; enable tls or allowlist the host")
+		}
 		dialOpts = append(dialOpts, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	}
+	if policy, ok := netguard.CurrentDialPolicy(); ok {
+		dialOpts = append(dialOpts, grpc.WithContextDialer(netguard.SafeGRPCDialer(policy)))
 	}
 
 	conn, release, err := acquireGRPC(ctx, host, useTLS, dialOpts...)

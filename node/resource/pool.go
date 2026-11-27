@@ -6,18 +6,38 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/xbcio/xflow/internal/netguard"
+	"github.com/xbcio/xflow/namespace"
 	"github.com/xbcio/xflow/types"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
 )
 
+// defaultGRPCConnMaxLifetime bounds how long a pooled gRPC connection may be
+// reused. A long-lived connection keeps the IP a DNS name resolved to at dial
+// time, so without an upper bound a DNS change (or a policy change that should
+// make the peer unreachable) never takes effect. It is a ceiling, not a
+// tunable that removes the bound: a non-positive config value falls back here.
+const defaultGRPCConnMaxLifetime = 30 * time.Minute
+
+// pooledGRPC remembers when a connection was created so the pool can retire it
+// when the configured lifetime elapses.
+type pooledGRPC struct {
+	conn    *grpc.ClientConn
+	created time.Time
+}
+
+func (c *pooledGRPC) Close() error { return c.conn.Close() }
+
 // defaultResourcePool is the in-process implementation backing
 // NewDefaultResourcePool. SQL handles are keyed by driver|dsn; gRPC
-// connections by host|secureFlag.
+// connections by namespace|host|secureFlag|policyEpoch.
 type defaultResourcePool struct {
 	cfg types.ResourcePoolConfig
 
@@ -25,7 +45,7 @@ type defaultResourcePool struct {
 	dbs   map[string]*sql.DB
 
 	grpcMu sync.Mutex
-	conns  map[string]*grpc.ClientConn
+	conns  map[string]*pooledGRPC
 
 	closed atomic.Bool
 }
@@ -37,7 +57,7 @@ func NewDefaultResourcePool(cfg types.ResourcePoolConfig) types.ResourcePool {
 	return &defaultResourcePool{
 		cfg:   cfg,
 		dbs:   make(map[string]*sql.DB),
-		conns: make(map[string]*grpc.ClientConn),
+		conns: make(map[string]*pooledGRPC),
 	}
 }
 
@@ -81,15 +101,36 @@ func (p *defaultResourcePool) SQL(_ context.Context, driver, dsn string) (*sql.D
 	return db, nil
 }
 
-func (p *defaultResourcePool) GRPC(_ context.Context, host string, secure bool, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
-	key := host + "|" + boolFlag(secure)
+func (p *defaultResourcePool) GRPC(ctx context.Context, host string, secure bool, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
+	// Isolation and policy identity are part of the key:
+	//   - namespace: two tenants dialing the same host must not share a
+	//     connection (and therefore credentials/metadata state);
+	//   - policy epoch: a connection dialed under a permissive policy must not
+	//     be reused after AgentSafe or an explicit DialPolicy tightens it.
+	ns := namespace.Default
+	if ctx != nil {
+		ns = namespace.FromContext(ctx)
+	}
+	key := string(ns) + "|" + host + "|" + boolFlag(secure) + "|" + strconv.FormatUint(netguard.PolicyEpoch(), 10)
 	p.grpcMu.Lock()
 	defer p.grpcMu.Unlock()
 	if p.closed.Load() {
 		return nil, errPoolClosed
 	}
-	if conn, ok := p.conns[key]; ok {
-		return conn, nil
+	if !secure && !netguard.PlaintextGRPCAllowed(host) {
+		return nil, fmt.Errorf("node: plaintext gRPC is disabled by the AgentSafe policy for %s", host)
+	}
+	lifetime := p.cfg.GRPC.ConnMaxLifetime
+	if lifetime <= 0 {
+		lifetime = defaultGRPCConnMaxLifetime
+	}
+	if entry, ok := p.conns[key]; ok {
+		if time.Since(entry.created) < lifetime {
+			return entry.conn, nil
+		}
+		// Expired: drop it and dial fresh so a DNS/IP change takes effect.
+		delete(p.conns, key)
+		_ = entry.conn.Close()
 	}
 	dialOpts := append([]grpc.DialOption{}, opts...)
 	dialOpts = append(dialOpts, grpc.WithKeepaliveParams(keepalive.ClientParameters{
@@ -97,11 +138,17 @@ func (p *defaultResourcePool) GRPC(_ context.Context, host string, secure bool, 
 		Timeout:             p.cfg.GRPC.KeepaliveTimeout,
 		PermitWithoutStream: true,
 	}))
+	// Install the guard inside the pool, after the caller's options, so a
+	// caller cannot (accidentally or otherwise) replace the validated dialer
+	// with an unguarded one.
+	if policy, ok := netguard.CurrentDialPolicy(); ok {
+		dialOpts = append(dialOpts, grpc.WithContextDialer(netguard.SafeGRPCDialer(policy)))
+	}
 	conn, err := grpc.NewClient(host, dialOpts...)
 	if err != nil {
 		return nil, err
 	}
-	p.conns[key] = conn
+	p.conns[key] = &pooledGRPC{conn: conn, created: time.Now()}
 	return conn, nil
 }
 

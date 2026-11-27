@@ -28,10 +28,14 @@ type SQLPoolConfig struct {
 	ConnMaxLifetime time.Duration
 }
 
-// GRPCPoolConfig tunes keep-alive behavior on pooled gRPC connections.
+// GRPCPoolConfig tunes keep-alive behavior and connection lifetime on pooled
+// gRPC connections.
 type GRPCPoolConfig struct {
 	KeepaliveTime    time.Duration
 	KeepaliveTimeout time.Duration
+	// ConnMaxLifetime bounds how long a pooled connection is reused. Zero
+	// selects the pool's own bounded default; it never means "reuse forever".
+	ConnMaxLifetime time.Duration
 }
 
 // MinGRPCKeepaliveTime is the floor grpc-go enforces on a client's keepalive
