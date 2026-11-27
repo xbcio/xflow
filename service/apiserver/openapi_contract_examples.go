@@ -215,6 +215,12 @@ func ExampleSignalResponse(outcome engine.SignalOutcome) any {
 	return newSignalResponse(engine.SignalDelivery{Outcome: outcome})
 }
 
+// ExampleSignalResponseDuplicate builds the signalResponse for an exact
+// Idempotency-Key retry.
+func ExampleSignalResponseDuplicate(outcome engine.SignalOutcome) any {
+	return newSignalResponse(engine.SignalDelivery{Outcome: outcome, Duplicate: true})
+}
+
 // ExampleExecuteWorkflowRequest builds an executeWorkflowRequest (POST
 // /v1/workflows/execute) with a minimal inline definition so every required
 // field of the request body is non-zero.

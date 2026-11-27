@@ -109,6 +109,7 @@ const (
 // everything, so a module built without New (unit tests) is unaffected.
 type apiAdmission struct {
 	inflight *inflightGuard
+	waiters  *waiterGuard
 	limiter  rateDecider
 	metrics  metrics.APIAdmissionMetrics
 }
@@ -124,6 +125,7 @@ type rateDecider interface {
 func newAPIAdmission(l APILimits, shared *ratelimit.TokenBucket, m *metrics.Metrics, log engine.Logger) *apiAdmission {
 	a := &apiAdmission{metrics: metrics.NewAPIAdmissionMetrics(m)}
 	a.inflight = newInflightGuard(l.maxInflight(), a.metrics)
+	a.waiters = newWaiterGuard(DefaultAPIWaitersPerReplica, DefaultAPIWaitersPerNamespace)
 	if l.Rate > 0 {
 		local := newLocalRateLimiter(rate.Limit(l.Rate), l.burst(), a.metrics)
 		a.limiter = local

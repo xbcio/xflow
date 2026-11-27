@@ -1,16 +1,28 @@
 package apiserver
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"sync"
 
+	"github.com/xbcio/xflow/namespace"
 	"github.com/xbcio/xflow/observability/metrics"
 )
 
 // DefaultAPIMaxInflight is the per-replica inflight bound when
 // APILimits.MaxInflight is zero.
 const DefaultAPIMaxInflight = 1024
+
+// Short-wait bounds. A ?wait= request stops counting against the execute
+// inflight pool as soon as its submission completes (see releaseInflight), and
+// then holds one of these dedicated waiter slots instead. Without a separate
+// boundary a handful of 60s waits would starve every new submission on the
+// replica even though the expensive work (submission) had already finished.
+const (
+	DefaultAPIWaitersPerNamespace = 32
+	DefaultAPIWaitersPerReplica   = 512
+)
 
 // apiAdmissionRetryAfterOverload is the Retry-After a 503 server_overloaded
 // carries: no release time is knowable, so it is a floor.
@@ -84,6 +96,103 @@ func (g *inflightGuard) inUse() int {
 }
 
 func noRelease() {}
+
+// inflightRelease is the idempotent handle a handler uses to give its
+// admission slot back early. A ?wait= submission releases it before entering
+// the hold; the wrapper's deferred release then becomes a no-op.
+type inflightRelease struct {
+	once    sync.Once
+	release func()
+}
+
+func (r *inflightRelease) Release() {
+	if r == nil {
+		return
+	}
+	r.once.Do(r.release)
+}
+
+func (r *inflightRelease) wrap() func() {
+	if r == nil {
+		return noRelease
+	}
+	return r.Release
+}
+
+type inflightReleaseKey struct{}
+
+// withInflightRelease stores the early-release handle on the request context.
+func withInflightRelease(ctx context.Context, release func()) context.Context {
+	if release == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, inflightReleaseKey{}, release)
+}
+
+// releaseInflight returns the request's inflight slot early, when the request
+// carries an early-release handle. It is a no-op on routes without admission.
+func releaseInflight(ctx context.Context) {
+	if release, ok := ctx.Value(inflightReleaseKey{}).(func()); ok && release != nil {
+		release()
+	}
+}
+
+// waiterGuard bounds how many ?wait= holds one replica serves, per namespace
+// and in total. It is separate from inflightGuard by design; see the short-wait
+// constants.
+type waiterGuard struct {
+	mu       sync.Mutex
+	max      int
+	perNSMax int
+	total    int
+	perNS    map[string]int
+}
+
+func newWaiterGuard(total, perNS int) *waiterGuard {
+	if total <= 0 {
+		return nil
+	}
+	if perNS <= 0 || perNS > total {
+		perNS = total
+	}
+	return &waiterGuard{max: total, perNSMax: perNS, perNS: make(map[string]int)}
+}
+
+func (g *waiterGuard) acquire(ns string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.total >= g.max || g.perNS[ns] >= g.perNSMax {
+		return false
+	}
+	g.total++
+	g.perNS[ns]++
+	return true
+}
+
+func (g *waiterGuard) release(ns string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.total--
+	g.perNS[ns]--
+	if g.perNS[ns] <= 0 {
+		delete(g.perNS, ns)
+	}
+}
+
+// enterWaiter takes one short-wait slot for the request's namespace. A full
+// quota answers 503 server_overloaded without queueing: a wait hold consumes a
+// connection for its whole duration, so queueing it only moves the overload.
+func (a *apiAdmission) enterWaiter(w http.ResponseWriter, r *http.Request) (release func(), ok bool) {
+	if a == nil || a.waiters == nil {
+		return noRelease, true
+	}
+	ns := string(namespace.FromContext(r.Context()))
+	if !a.waiters.acquire(ns) {
+		writeServerOverloaded(w, r)
+		return nil, false
+	}
+	return func() { a.waiters.release(ns) }, true
+}
 
 // acquire takes one inflight slot for class without blocking. A full replica
 // answers at once rather than queueing work it cannot start. A nil admission,

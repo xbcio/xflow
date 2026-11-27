@@ -1,11 +1,13 @@
 package apiserver
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 
+	"github.com/xbcio/xflow/namespace"
 	"github.com/xbcio/xflow/observability/metrics"
 )
 
@@ -180,5 +182,85 @@ func TestInflightGuardWebhookSubLimitFloor(t *testing.T) {
 		if got != c.want {
 			t.Errorf("MaxInflight %d: webhookMax = %d, want %d", c.limit, got, c.want)
 		}
+	}
+}
+
+// TestInflightReleaseFromContextIsIdempotent proves the early-release handle a
+// ?wait= submission uses: releasing through the context frees the slot at once,
+// and the wrapper's later deferred release cannot decrement it twice.
+func TestInflightReleaseFromContextIsIdempotent(t *testing.T) {
+	a := newAPIAdmission(APILimits{MaxInflight: 1}, nil, nil, nil)
+	release, ok := a.acquire(routeClassExecute)
+	if !ok {
+		t.Fatal("first acquire refused")
+	}
+	early := &inflightRelease{release: release}
+	ctx := withInflightRelease(context.Background(), early.Release)
+
+	releaseInflight(ctx)
+	if got := a.inflight.inUse(); got != 0 {
+		t.Fatalf("in use after early release = %d, want 0", got)
+	}
+	// The slot is reusable while the original request is still (logically)
+	// parked, which is the property that keeps slow waits from starving the
+	// execute pool.
+	second, ok := a.acquire(routeClassExecute)
+	if !ok {
+		t.Fatal("second acquire refused after early release")
+	}
+	// The deferred wrapper release must be a no-op now, not free the second
+	// request's slot.
+	early.Release()
+	if got := a.inflight.inUse(); got != 1 {
+		t.Fatalf("in use after idempotent release = %d, want 1", got)
+	}
+	second()
+	releaseInflight(context.Background()) // no handle: no-op
+	if got := a.inflight.inUse(); got != 0 {
+		t.Fatalf("in use after final release = %d, want 0", got)
+	}
+}
+
+func TestWaiterGuardBoundsPerNamespaceAndReplica(t *testing.T) {
+	g := newWaiterGuard(2, 1)
+	if !g.acquire("a") {
+		t.Fatal("first waiter for a refused")
+	}
+	if g.acquire("a") {
+		t.Fatal("second waiter for a admitted; want the per-namespace cap")
+	}
+	if !g.acquire("b") {
+		t.Fatal("first waiter for b refused")
+	}
+	if g.acquire("c") {
+		t.Fatal("third waiter admitted; want the replica cap")
+	}
+	g.release("a")
+	if !g.acquire("c") {
+		t.Fatal("waiter for c refused after a released a slot")
+	}
+}
+
+func TestEnterWaiterAnswers503WhenFull(t *testing.T) {
+	a := newAPIAdmission(APILimits{MaxInflight: 10}, nil, nil, nil)
+	a.waiters = newWaiterGuard(1, 1)
+	ctx := namespace.WithNamespace(context.Background(), "team-a")
+	r1 := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx)
+	release, ok := a.enterWaiter(httptest.NewRecorder(), r1)
+	if !ok {
+		t.Fatal("first waiter refused")
+	}
+	defer release()
+
+	rec := httptest.NewRecorder()
+	if _, ok := a.enterWaiter(rec, r1); ok {
+		t.Fatal("second waiter admitted; want 503")
+	}
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	env := decodeEnvelope(t, rec.Result(), nil)
+	if env.Code != "server_overloaded" {
+		t.Fatalf("code = %q, want server_overloaded", env.Code)
 	}
 }

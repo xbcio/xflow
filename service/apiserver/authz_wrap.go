@@ -134,7 +134,9 @@ func (h *authzHolder) authzWrapWithPreAdmission(op string, isMutation bool, fn h
 			if !ok {
 				return
 			}
-			defer release()
+			early := &inflightRelease{release: release}
+			r = r.WithContext(withInflightRelease(r.Context(), early.Release))
+			defer early.Release()
 		}
 
 		// R3.1: when the resolver carried an execution id (pre-allocated for
@@ -343,6 +345,12 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 	}
 	return s.ResponseWriter.Write(b)
 }
+
+// Unwrap exposes the underlying writer to http.ResponseController, so
+// per-response capabilities such as SetWriteDeadline work on mutating routes.
+// Without it, http.NewResponseController(w) cannot reach the server's
+// responseWriter and every deadline call fails with ErrNotSupported.
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 // succeeded reports whether the handler returned a 2xx response.
 func (s *statusRecorder) succeeded() bool {

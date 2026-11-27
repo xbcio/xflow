@@ -869,6 +869,21 @@ paths:
         - $ref: "#/components/parameters/WorkflowId"
         - $ref: "#/components/parameters/XRequestId"
         - $ref: "#/components/parameters/IdempotencyKey"
+        - name: wait
+          in: query
+          required: false
+          description: |
+            Optional short synchronous wait, a Go duration capped at 60s. When
+            present, the route releases its execute admission slot after the
+            submission and holds a dedicated waiter slot while polling. A run
+            that reaches a terminal state or suspends on a signal/approval
+            returns 200 with the ExecutionDetail; a run still queued/running
+            when the window expires returns 202 with `{execution_id, status,
+            timed_out: true}`. Invalid, negative or over-60s values are 400
+            `wait_invalid`.
+          schema:
+            type: string
+            example: 30s
       requestBody:
         required: false
         content:
@@ -878,10 +893,13 @@ paths:
       responses:
         "200":
           description: |
-            The submission was accepted. `data.status` says where it landed:
-            `running` for an execution that started, `queued` for one waiting
-            for a workflow concurrency slot, in which case
+            The submission was accepted. Without `wait`, `data.status` says
+            where it landed: `running` for an execution that started, `queued`
+            for one waiting for a workflow concurrency slot, in which case
             `data.queue_position` carries its 1-based place in line.
+
+            With `wait`, a run that has reached a terminal state or suspended
+            node returns the full ExecutionDetail instead.
 
             When the request carried an Idempotency-Key that had already started
             this execution for this workflow, `data.duplicate` is true and the
@@ -898,12 +916,29 @@ paths:
                     properties:
                       data:
                         $ref: "#/components/schemas/ExecuteWorkflowResponse"
+        "202":
+          description: |
+            A `wait` window expired while the execution was still queued or
+            running. `data.timed_out` is true and the execution continues.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/WaitTimeoutResponse"
         "400":
           description: |
             The Idempotency-Key header is outside the accepted shape
-            (`idempotency_key_invalid`). It is refused rather than ignored: the
-            caller must not believe a retry is safe when the server cannot
-            recognize it.
+            (`idempotency_key_invalid`), or the `wait` query parameter is not a
+            positive duration no greater than 60s (`wait_invalid`). It is
+            refused rather than ignored: the caller must not believe a retry or
+            a hold is safe when the server cannot recognize it.
           content:
             application/json:
               schema:
@@ -915,6 +950,13 @@ paths:
                     success: false
                     code: idempotency_key_invalid
                     message: 'Idempotency-Key must be 1-255 characters of A-Za-z0-9._:-'
+                    trace_id: 0123456789abcdef0123456789abcdef
+                waitInvalid:
+                  summary: The wait is not a positive duration within the 60s cap.
+                  value:
+                    success: false
+                    code: wait_invalid
+                    message: wait must be a positive duration no greater than 60s
                     trace_id: 0123456789abcdef0123456789abcdef
         "404":
           description: |
@@ -3380,6 +3422,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ExecutionId"
         - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -3401,6 +3444,25 @@ paths:
                     properties:
                       data:
                         $ref: "#/components/schemas/SignalResponse"
+        "409":
+          description: |
+            The request's Idempotency-Key already delivered a different signal
+            to this execution (`idempotency_key_conflict`). Signal idempotency
+            is scoped per execution and key; an exact retry answers 200 with
+            `data.duplicate: true` and the cached outcome. Nothing was delivered
+            by the refused request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+              examples:
+                idempotencyKeyConflict:
+                  summary: The key was already used for a different signal name or payload.
+                  value:
+                    success: false
+                    code: idempotency_key_conflict
+                    message: the idempotency key was already used for a different signal
+                    trace_id: 0123456789abcdef0123456789abcdef
         "413":
           $ref: "#/components/responses/RequestTooLarge"
         "429":
@@ -3451,6 +3513,10 @@ paths:
         elapses. On terminal returns the ExecutionDetail (200); on timeout
         returns 202 with a timeout descriptor. The optional ?timeout= query
         parameter is a Go duration (default 5s, capped at 10m).
+
+        The optional ?until= parameter selects the return condition:
+        `terminal` (default) waits for a terminal status; `suspended` also
+        returns as soon as any node is suspended on a signal or approval.
       tags: [Executions]
       parameters:
         - $ref: "#/components/parameters/ExecutionId"
@@ -3460,6 +3526,17 @@ paths:
           schema:
             type: string
             example: 30s
+        - name: until
+          in: query
+          required: false
+          description: |
+            Return condition. `terminal` (default) waits for a terminal status;
+            `suspended` also returns on a suspended node. An unknown value is
+            400 `wait_until_invalid`.
+          schema:
+            type: string
+            enum: [terminal, suspended]
+            default: terminal
         - $ref: "#/components/parameters/XRequestId"
       responses:
         "200":
@@ -3490,6 +3567,12 @@ paths:
                     properties:
                       data:
                         $ref: "#/components/schemas/WaitTimeoutResponse"
+        "400":
+          description: The `until` query parameter is not terminal or suspended (`wait_until_invalid`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         default:
           $ref: "#/components/responses/DefaultError"
 
@@ -4807,6 +4890,11 @@ components:
         answers `data.duplicate` with that execution — creating it again would
         write over it in place. The key starts a new execution only once both
         the claim and the execution are gone.
+
+        On POST /v1/executions/{id}/signals the same header is a SIGNAL claim,
+        scoped to that execution and key. An exact retry returns the cached
+        `outcome` with `duplicate: true`; the same key with a different signal
+        name or payload is 409 `idempotency_key_conflict`.
       schema:
         type: string
         pattern: '^[A-Za-z0-9._:-]{1,255}$'
@@ -5300,6 +5388,14 @@ components:
             True only for outcome `buffered`. Both `resumed` and `buffered`
             false means outcome `inactive`.
           example: true
+        duplicate:
+          type: boolean
+          description: |
+            Present and true when the request carried an Idempotency-Key that
+            had already delivered this exact signal: nothing was delivered
+            again, and `outcome`/`resumed`/`buffered` are the cached answer from
+            the original delivery.
+          example: false
 
     RerunExecutionRequest:
       type: object

@@ -171,7 +171,9 @@ func (m *workflowControlModule) RegisterHTTP(mux *http.ServeMux) {
 				if !ok {
 					return
 				}
-				defer release()
+				early := &inflightRelease{release: release}
+				r = r.WithContext(withInflightRelease(r.Context(), early.Release))
+				defer early.Release()
 			}
 			h(w, r)
 		}
@@ -812,6 +814,10 @@ type signalResponse struct {
 	Outcome  string `json:"outcome"`
 	Resumed  bool   `json:"resumed"`
 	Buffered bool   `json:"buffered"`
+	// Duplicate is true when the request carried an Idempotency-Key that had
+	// already delivered this exact signal: nothing was delivered again, and the
+	// other fields are the cached answer from the original delivery.
+	Duplicate bool `json:"duplicate,omitempty"`
 }
 
 // signalResultDeliverer is the optional engine capability behind the delivery
@@ -835,10 +841,11 @@ var _ signalResultDeliverer = (*engine.Engine)(nil)
 // newSignalResponse maps an engine outcome onto the wire shape.
 func newSignalResponse(d engine.SignalDelivery) signalResponse {
 	return signalResponse{
-		Accepted: true,
-		Outcome:  string(d.Outcome),
-		Resumed:  d.Outcome == engine.SignalOutcomeResumed,
-		Buffered: d.Outcome == engine.SignalOutcomeBuffered,
+		Accepted:  true,
+		Outcome:   string(d.Outcome),
+		Resumed:   d.Outcome == engine.SignalOutcomeResumed,
+		Buffered:  d.Outcome == engine.SignalOutcomeBuffered,
+		Duplicate: d.Duplicate,
 	}
 }
 
@@ -3034,6 +3041,21 @@ func (m *workflowControlModule) handleExecuteWorkflowByID(w http.ResponseWriter,
 	} else {
 		_ = r.Body.Close()
 	}
+	wait, waitRequested, ok := parseShortWait(w, r)
+	if !ok {
+		return
+	}
+	if waitRequested {
+		// Take the dedicated waiter slot before creating anything: a full waiter
+		// quota must refuse fast rather than submit work whose response it cannot
+		// hold. This is separate from the execute inflight slot, which is given
+		// back immediately after submission below.
+		releaseWaiter, good := m.admission.enterWaiter(w, r)
+		if !good {
+			return
+		}
+		defer releaseWaiter()
+	}
 	_, restricted := restrictedPrincipal(r)
 	// Restricted agent tokens get safe defaults on invocation. Running an
 	// arbitrary retired version or a test (pin-data) execution is not part of
@@ -3190,6 +3212,20 @@ func (m *workflowControlModule) handleExecuteWorkflowByID(w http.ResponseWriter,
 	}
 	resp := m.submissionResponse(ctx, execID, nil)
 	resp.Duplicate = idem != nil && idem.Duplicate
+	if waitRequested {
+		// The submission is finished. Give its admission slot back BEFORE the
+		// hold: a ?wait= request no longer occupies the execute inflight pool,
+		// so slow waits cannot starve new submissions on this replica. The wait
+		// itself already holds the separate waiter slot taken above.
+		releaseInflight(r.Context())
+		// The server's default WriteTimeout is 30s, which would kill a 30s..60s
+		// hold mid-flight. Clear it for this response; the protocol layer
+		// re-arms a deadline when it next writes if it needs to.
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Time{})
+		m.waitExecution(w, r, execID, time.Now().Add(wait), waitUntilSuspended)
+		return
+	}
 	writeData(w, r, http.StatusOK, resp)
 }
 
@@ -3857,12 +3893,20 @@ func (m *workflowControlModule) handleSignal(w http.ResponseWriter, r *http.Requ
 		writeFail(w, r, http.StatusBadRequest, "signal_invalid", "signal payload is invalid")
 		return
 	}
+	idempotencyKey, ok := idempotencyKeyFromRequest(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	if idempotencyKey != "" {
+		ctx = engine.WithSignalIdempotencyKey(ctx, idempotencyKey)
+	}
 	data := req.Data
 	if p, ok := principalFromRequest(r); ok && p.Subject != "" {
 		data = withVerifiedActor(data, p.Subject)
 	}
 	if deliverer, ok := m.eng.(signalResultDeliverer); ok {
-		delivery, err := deliverer.DeliverSignalResult(r.Context(), id, req.Name, data)
+		delivery, err := deliverer.DeliverSignalResult(ctx, id, req.Name, data)
 		if err != nil {
 			writeExecEngineFail(w, r, err)
 			return
@@ -3870,7 +3914,7 @@ func (m *workflowControlModule) handleSignal(w http.ResponseWriter, r *http.Requ
 		writeData(w, r, http.StatusOK, newSignalResponse(delivery))
 		return
 	}
-	if err := m.eng.DeliverSignal(r.Context(), id, req.Name, data); err != nil {
+	if err := m.eng.DeliverSignal(ctx, id, req.Name, data); err != nil {
 		writeExecEngineFail(w, r, err)
 		return
 	}
@@ -4269,20 +4313,69 @@ func (m *workflowControlModule) handleRevokeSignal(w http.ResponseWriter, r *htt
 	writeData(w, r, http.StatusOK, map[string]bool{"revoked": true})
 }
 
-// handleWait long-polls an execution until it reaches a terminal state or the
-// timeout elapses. It uses http.ResponseController to extend the connection's
-// write deadline beyond the server's default WriteTimeout so a long poll does
-// not get cut off mid-flight. The poll timeout is capped at 10 minutes. Both
-// the terminal-detail success (200) and the timeout response (202) are
-// enveloped via writeData (spec §3); a not-found execution is 404
-// execution_not_found, unclassified failures 500 internal_error.
+// waitUntilTerminal and waitUntilSuspended are the accepted ?until= values on
+// the execution wait route. "suspended" also accepts a terminal execution: the
+// caller asked to return as soon as there is nothing left to wait for.
+const (
+	waitUntilTerminal  = "terminal"
+	waitUntilSuspended = "suspended"
+)
+
+// parseWaitUntil resolves ?until= on GET /v1/executions/{id}/wait. Absent or
+// empty preserves the historical terminal behavior.
+func parseWaitUntil(r *http.Request) (string, bool) {
+	switch v := r.URL.Query().Get("until"); v {
+	case "", waitUntilTerminal:
+		return waitUntilTerminal, true
+	case waitUntilSuspended:
+		return waitUntilSuspended, true
+	default:
+		return "", false
+	}
+}
+
+// executionWaitSatisfied reports whether a wait may return this detail.
+func executionWaitSatisfied(detail engine.ExecutionDetail, until string) bool {
+	if types.IsTerminalExecutionStatus(detail.Status) {
+		return true
+	}
+	if until != waitUntilSuspended {
+		return false
+	}
+	for _, node := range detail.Nodes {
+		if node.Status == types.NodeStatusSuspended || node.Status == types.NodeStatusWaiting {
+			return true
+		}
+	}
+	return false
+}
+
+// handleWait long-polls an execution until it reaches a terminal state (or,
+// with ?until=suspended, a suspended node) or the timeout elapses. It uses
+// http.ResponseController to extend the connection's write deadline beyond the
+// server's default WriteTimeout so a long poll does not get cut off mid-flight.
+// The poll timeout is capped at 10 minutes. Both the satisfying-detail success
+// (200) and the timeout response (202) are enveloped via writeData (spec §3); a
+// not-found execution is 404 execution_not_found, unclassified failures 500
+// internal_error.
 func (m *workflowControlModule) handleWait(w http.ResponseWriter, r *http.Request, id types.ExecutionID) {
+	until, ok := parseWaitUntil(r)
+	if !ok {
+		writeFail(w, r, http.StatusBadRequest, "wait_until_invalid", "until must be one of: terminal, suspended")
+		return
+	}
 	timeout := parseWaitTimeout(r)
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Now().Add(timeout))
+	m.waitExecution(w, r, id, time.Now().Add(timeout), until)
+}
 
+// waitExecution polls until the detail satisfies until, the deadline passes,
+// or the request context is canceled. It never sets a write deadline itself;
+// callers choose the bound (the GET route extends it, the execute ?wait= route
+// clears the default so a 30s..60s hold is not cut off).
+func (m *workflowControlModule) waitExecution(w http.ResponseWriter, r *http.Request, id types.ExecutionID, deadline time.Time, until string) {
 	ctx := r.Context()
-	deadline := time.Now().Add(timeout)
 	const pollInterval = 200 * time.Millisecond
 
 	for {
@@ -4295,7 +4388,7 @@ func (m *workflowControlModule) handleWait(w http.ResponseWriter, r *http.Reques
 			writeExecutionNotAllowed(w, r)
 			return
 		}
-		if types.IsTerminalExecutionStatus(detail.Status) {
+		if executionWaitSatisfied(detail, until) {
 			writeData(w, r, http.StatusOK, detail)
 			return
 		}
@@ -4344,6 +4437,31 @@ func parseWaitTimeout(r *http.Request) time.Duration {
 		return maxWait
 	}
 	return d
+}
+
+// shortWaitMax is the cap on POST /v1/workflows/{id}/execute?wait=.
+const shortWaitMax = 60 * time.Second
+
+// parseShortWait resolves the optional ?wait= parameter on the execute route.
+// Absent means no hold. A present value must parse as a positive Go duration no
+// greater than shortWaitMax; anything else is a 400 rather than a silently
+// ignored hold, because a caller that asked to wait and got an immediate 202
+// would have no way to tell the difference.
+func parseShortWait(w http.ResponseWriter, r *http.Request) (time.Duration, bool, bool) {
+	q, present := r.URL.Query()["wait"]
+	if !present {
+		return 0, false, true
+	}
+	if len(q) != 1 || strings.TrimSpace(q[0]) == "" {
+		writeFail(w, r, http.StatusBadRequest, "wait_invalid", "wait must be a positive duration no greater than 60s")
+		return 0, false, false
+	}
+	d, err := time.ParseDuration(q[0])
+	if err != nil || d <= 0 || d > shortWaitMax {
+		writeFail(w, r, http.StatusBadRequest, "wait_invalid", "wait must be a positive duration no greater than 60s")
+		return 0, false, false
+	}
+	return d, true, true
 }
 
 // decodeSeedJSON decodes the request body for the entry-seed route
@@ -4423,6 +4541,16 @@ func requireMethod(w http.ResponseWriter, r *http.Request, method string) bool {
 // and X-Request-Id is echoed — spec §3/§5.2). It carries only execution ID /
 // node names in messages, never node output or credentials (spec §3.5).
 func writeExecEngineFail(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, engine.ErrSignalIdempotencyConflict):
+		writeFail(w, r, http.StatusConflict, "idempotency_key_conflict",
+			"the idempotency key was already used for a different signal")
+		return
+	case errors.Is(err, engine.ErrIdempotencyUnsupported):
+		writeFail(w, r, http.StatusServiceUnavailable, "idempotency_unsupported",
+			"idempotency keys are not available on this server")
+		return
+	}
 	if errors.Is(err, engine.ErrExecutionInactive) ||
 		errors.Is(err, engine.ErrExecutionNotFound) ||
 		errors.Is(err, store.ErrNotFound) {

@@ -222,6 +222,11 @@ func TestSchemasMatchHandlerTypes(t *testing.T) {
 			value:  apiserver.ExampleSignalResponse(engine.SignalOutcomeInactive),
 		},
 		{
+			name:   "signal response (idempotent duplicate)",
+			schema: "SignalResponse",
+			value:  apiserver.ExampleSignalResponseDuplicate(engine.SignalOutcomeBuffered),
+		},
+		{
 			name:   "rerun execution request",
 			schema: "RerunExecutionRequest",
 			value:  apiserver.ExampleRerunExecutionRequest(),
@@ -1433,5 +1438,70 @@ func TestWorkflowViewAndExecutionFilterContract(t *testing.T) {
 		if schema.Value.Properties["details"] == nil {
 			t.Errorf("%s is missing the details property", schemaName)
 		}
+	}
+}
+
+// TestWaitAndSignalIdempotencyContract pins the S1.3 wire surface: the short
+// execute wait, the wait route's until selector, and the signal-specific
+// Idempotency-Key claim.
+func TestWaitAndSignalIdempotencyContract(t *testing.T) {
+	spec := loadSpec(t)
+	findParam := func(params openapi3.Parameters, name string) *openapi3.Parameter {
+		for _, ref := range params {
+			if ref != nil && ref.Value != nil && ref.Value.Name == name {
+				return ref.Value
+			}
+		}
+		return nil
+	}
+
+	execute := spec.Paths.Value("/v1/workflows/{id}/execute")
+	if execute == nil || execute.Post == nil {
+		t.Fatal("POST /v1/workflows/{id}/execute is missing")
+	}
+	wait := findParam(execute.Post.Parameters, "wait")
+	if wait == nil {
+		t.Error("POST /v1/workflows/{id}/execute does not declare the wait query parameter")
+	}
+	if execute.Post.Responses.Value("202") == nil {
+		t.Error("POST /v1/workflows/{id}/execute does not declare the 202 wait-timeout response")
+	}
+
+	waitOp := spec.Paths.Value("/v1/executions/{id}/wait")
+	if waitOp == nil || waitOp.Get == nil {
+		t.Fatal("GET /v1/executions/{id}/wait is missing")
+	}
+	until := findParam(waitOp.Get.Parameters, "until")
+	if until == nil || until.Schema == nil || until.Schema.Value == nil {
+		t.Fatal("GET /v1/executions/{id}/wait does not declare the until query parameter")
+	}
+	values := make(map[string]bool, len(until.Schema.Value.Enum))
+	for _, v := range until.Schema.Value.Enum {
+		if s, ok := v.(string); ok {
+			values[s] = true
+		}
+	}
+	for _, want := range []string{"terminal", "suspended"} {
+		if !values[want] {
+			t.Errorf("until enum is missing %q", want)
+		}
+	}
+
+	signals := spec.Paths.Value("/v1/executions/{id}/signals")
+	if signals == nil || signals.Post == nil {
+		t.Fatal("POST /v1/executions/{id}/signals is missing")
+	}
+	if findParam(signals.Post.Parameters, "Idempotency-Key") == nil {
+		t.Error("POST /v1/executions/{id}/signals does not declare Idempotency-Key")
+	}
+	if signals.Post.Responses.Value("409") == nil {
+		t.Error("POST /v1/executions/{id}/signals does not declare the idempotency conflict 409")
+	}
+	signalSchema := spec.Components.Schemas["SignalResponse"]
+	if signalSchema == nil || signalSchema.Value == nil {
+		t.Fatal("SignalResponse schema is missing")
+	}
+	if signalSchema.Value.Properties["duplicate"] == nil {
+		t.Error("SignalResponse is missing the duplicate property")
 	}
 }
