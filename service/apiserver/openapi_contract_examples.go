@@ -53,6 +53,48 @@ func ExampleErrorEnvelope() any {
 	}
 }
 
+// ExampleExecutionDetailWithClassifiedError builds the GET
+// /v1/executions/{id} payload for a failed run whose nodes carry the full
+// machine-readable classification. Both retryable verdicts are present on
+// purpose: a non-nil false must serialize as `false` rather than disappearing
+// behind omitempty, which is the distinction the *bool field exists for.
+func ExampleExecutionDetailWithClassifiedError() any {
+	now := time.Date(2026, 8, 15, 12, 0, 0, 0, time.UTC)
+	retryable, nonRetryable := true, false
+	return engine.ExecutionDetail{
+		ExecutionID: "exec-01H8XG",
+		Status:      types.ExecutionStatusFailed,
+		CreatedAt:   &now,
+		UpdatedAt:   &now,
+		Error:       "http.timeout: upstream did not respond",
+		Nodes: []engine.NodeDetail{
+			{
+				Name:         "Fetch",
+				Status:       types.NodeStatusFailed,
+				Attempt:      2,
+				Port:         "error",
+				Error:        "http.timeout: upstream did not respond",
+				ErrorKind:    types.ErrorKindTransient,
+				ErrorCode:    "http.timeout",
+				Retryable:    &retryable,
+				ErrorDetails: map[string]any{"phase": "response"},
+				StartedAt:    &now,
+				FinishedAt:   &now,
+			},
+			{
+				Name:       "Validate",
+				Status:     types.NodeStatusFailed,
+				Attempt:    1,
+				Error:      "param.invalid: order_id is required",
+				ErrorKind:  types.ErrorKindPermanent,
+				ErrorCode:  "param.invalid",
+				Retryable:  &nonRetryable,
+				FinishedAt: &now,
+			},
+		},
+	}
+}
+
 // ExampleWorkflowSummary builds the GET /v1/workflows/{id}?view=summary data
 // payload, so the contract's WorkflowSummary schema is validated against the
 // real projector output.
