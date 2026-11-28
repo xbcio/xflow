@@ -309,6 +309,16 @@ func (s *Store) createExecution(ctx context.Context, e *engine.ExecutionSnapshot
 		pipe.Set(ctx, execKey(t, e.ID, "rerun_from"), e.RerunFrom, ttl)
 		keys = append(keys, execKey(t, e.ID, "rerun_from"))
 	}
+	// The immutable list of ancestor results a controlled Patch-and-Resume rerun
+	// was given. Written once with the execution; absent on every ordinary run.
+	if len(e.PatchedNodes) > 0 {
+		patchedJSON, err := json.Marshal(e.PatchedNodes)
+		if err != nil {
+			return fmt.Errorf("marshal patched nodes for %q: %w", e.ID, err)
+		}
+		pipe.Set(ctx, patchedNodesKey(t, e.ID), string(patchedJSON), ttl)
+		keys = append(keys, patchedNodesKey(t, e.ID))
+	}
 	// The workflow identity captured at submission. Immutable, like the links
 	// above: a reader that found the execution must be able to name the
 	// definition it ran even after that definition (or version) is gone. Empty
@@ -1169,6 +1179,7 @@ func (s *Store) GetExecution(ctx context.Context, id types.ExecutionID) (*engine
 	errorCmd := pipe.Get(ctx, execKey(t, id, "error"))
 	parentCmd := pipe.Get(ctx, execKey(t, id, "parent"))
 	rerunFromCmd := pipe.Get(ctx, execKey(t, id, "rerun_from"))
+	patchedNodesCmd := pipe.Get(ctx, patchedNodesKey(t, id))
 	parentNodeCmd := pipe.Get(ctx, execKey(t, id, "parent_node"))
 	depthCmd := pipe.Get(ctx, execKey(t, id, "depth"))
 	workflowIDCmd := pipe.Get(ctx, execKey(t, id, "workflow_id"))
@@ -1275,6 +1286,16 @@ func (s *Store) GetExecution(ctx context.Context, id types.ExecutionID) (*engine
 	} else if err != redis.Nil {
 		return nil, fmt.Errorf("get execution rerun origin %q: %w", id, err)
 	}
+	// The immutable list of ancestor results a patched rerun was given. Absent
+	// on every ordinary execution, hence the same redis.Nil tolerance.
+	var patchedNodes []string
+	if raw, err := patchedNodesCmd.Bytes(); err == nil {
+		if err := json.Unmarshal(raw, &patchedNodes); err != nil {
+			return nil, fmt.Errorf("unmarshal execution patched nodes %q: %w", id, err)
+		}
+	} else if err != redis.Nil {
+		return nil, fmt.Errorf("get execution patched nodes %q: %w", id, err)
+	}
 	// The sub-workflow link: which parent node started this child, and how deep
 	// it nests. Absent on every execution an engine started itself, hence the
 	// same redis.Nil tolerance as the origin above.
@@ -1370,6 +1391,7 @@ func (s *Store) GetExecution(ctx context.Context, id types.ExecutionID) (*engine
 		ParentNode:      parentNode,
 		Depth:           depth,
 		RerunFrom:       rerunFrom,
+		PatchedNodes:    patchedNodes,
 		Namespace:       namespaceVal,
 	}, nil
 }

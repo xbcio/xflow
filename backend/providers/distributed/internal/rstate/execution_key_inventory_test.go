@@ -95,8 +95,9 @@ func TestCreatedExecutionKeyInventoryCoverage(t *testing.T) {
 			mutate: func(e *engine.ExecutionSnapshot) {
 				e.ParentID = types.ExecutionID("rerun-parent")
 				e.RerunFrom = "start"
+				e.PatchedNodes = []string{"load", "validate"}
 			},
-			wantSuffixes: []string{"parent", "rerun_from"},
+			wantSuffixes: []string{"parent", "rerun_from", "patched_nodes"},
 		},
 		{
 			name: "subworkflow-child",

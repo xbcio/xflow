@@ -740,6 +740,10 @@ func createdExecutionKeys(t namespace.Namespace, id types.ExecutionID, g *graph.
 		execKey(t, id, "parent_node"),
 		execKey(t, id, "depth"),
 		execKey(t, id, "rerun_from"),
+		// A controlled Patch-and-Resume rerun records which ancestor results it
+		// was given. Creation writes it only when non-empty; the inventory
+		// enumerates it unconditionally (DEL/EXPIRE on a missing key is a no-op).
+		patchedNodesKey(t, id),
 		transientMarkKey(t, id),
 		retentionRecordKey(t, id),
 		// Enumerated even when this execution was created without outbox entries:

@@ -411,7 +411,7 @@ func (s *Store) SeedExecution(ctx context.Context, req engine.SeedExecutionReque
 	if req.Execution.ParentID != "" || req.Execution.RerunFrom != "" ||
 		req.Execution.ParentNode != "" || req.Execution.Depth > 0 ||
 		req.Execution.WorkflowID != "" || req.Execution.WorkflowVersion != "" ||
-		req.Execution.DefinitionHash != "" ||
+		req.Execution.DefinitionHash != "" || len(req.Execution.PatchedNodes) > 0 ||
 		req.Execution.Namespace != "" || !req.Execution.Deadline.IsZero() {
 		linkPipe := s.rdb.TxPipeline()
 		if !req.Execution.Deadline.IsZero() {
@@ -440,6 +440,13 @@ func (s *Store) SeedExecution(ctx context.Context, req engine.SeedExecutionReque
 		}
 		if req.Execution.DefinitionHash != "" {
 			linkPipe.Set(ctx, execKey(t, execID, "definition_hash"), req.Execution.DefinitionHash, ttl)
+		}
+		if len(req.Execution.PatchedNodes) > 0 {
+			patchedJSON, err := json.Marshal(req.Execution.PatchedNodes)
+			if err != nil {
+				return engine.SeedExecutionResponse{}, fmt.Errorf("marshal patched nodes for %q: %w", execID, err)
+			}
+			linkPipe.Set(ctx, patchedNodesKey(t, execID), string(patchedJSON), ttl)
 		}
 		if _, err := linkPipe.Exec(ctx); err != nil {
 			return engine.SeedExecutionResponse{}, fmt.Errorf("persist rerun origin for %q: %w", execID, err)
@@ -703,6 +710,14 @@ func (s *Store) projectSeededRerun(ctx context.Context, execID types.ExecutionID
 			s.logProjectionEncodeFailure(execID, "runtime", err)
 		} else {
 			rec.Runtime = runtimeJSON
+		}
+	}
+	if len(req.Execution.PatchedNodes) > 0 {
+		patchedJSON, err := json.Marshal(req.Execution.PatchedNodes)
+		if err != nil {
+			s.logProjectionEncodeFailure(execID, "patched_nodes", err)
+		} else {
+			rec.PatchedNodes = patchedJSON
 		}
 	}
 	s.auditWrite(ctx, "create_seeded_execution", func(ctx context.Context) error {

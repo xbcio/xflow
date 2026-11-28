@@ -59,6 +59,18 @@ func signalIdemIndexKey(t namespace.Namespace, id types.ExecutionID) string {
 	return execKey(t, id, "sig_idem_keys")
 }
 
+// patchedNodesKey holds the immutable JSON array of ancestor node names whose
+// results a controlled Patch-and-Resume rerun was GIVEN rather than copied.
+//
+// It is written once, at seed time, and never rewritten: the list is evidence
+// of which inputs to a resumed run were fabricated, so it has to outlive the
+// request and be readable from any replica. It is part of the creation-key
+// inventory so rollback and completion-TTL shortening cover it like every other
+// execution-scoped key.
+func patchedNodesKey(t namespace.Namespace, id types.ExecutionID) string {
+	return execKey(t, id, "patched_nodes")
+}
+
 // eventsKey is the execution's bounded append-only event log behind the
 // resumable SSE endpoint. It is written by AppendExecutionEvent (XADD
 // MAXLEN ~ 200) and read by StreamExecutionEvents.
