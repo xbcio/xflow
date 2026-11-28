@@ -54,6 +54,14 @@ func WithPublicBaseURL(base string) Option {
 	}
 }
 
+// WithDiagnosticSnapshots turns on opt-in node input and attempt-history
+// snapshots in the underlying engine. Off by default.
+func WithDiagnosticSnapshots(enabled bool) Option {
+	return func(s *APIServer) {
+		s.cfg.DiagnosticSnapshots = enabled
+	}
+}
+
 // WithManagement registers the management (ops read-only) module. Opt-in:
 // management is NOT registered by default to avoid exposing the runner
 // directory, leader state, and execution inspect surface without an auth

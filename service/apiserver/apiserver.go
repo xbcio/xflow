@@ -299,6 +299,9 @@ type Config struct {
 	// request's scheme and Host, which is correct behind a trusted reverse
 	// proxy but cannot be verified by the server.
 	PublicBaseURL string
+	// DiagnosticSnapshots enables opt-in sanitized node input and attempt
+	// history capture in the underlying engine. False by default.
+	DiagnosticSnapshots bool
 
 	// Production turns on the production posture gate in New: the server
 	// refuses to start unless every ProductionRequirement is met. Off by
@@ -689,6 +692,7 @@ func buildControlPlane(cfg Config) (*control.ControlPlane, error) {
 		IdentityTTL:                     cfg.IdentityTTL,
 		LeaseTTL:                        cfg.LeaseTTL,
 		MaxActiveExecutionsPerNamespace: cfg.MaxActiveExecutionsPerNamespace,
+		DiagnosticSnapshots:             cfg.DiagnosticSnapshots,
 		DeadQueuedAssignmentReapPeriod:  cfg.DeadQueuedAssignmentReapPeriod,
 		DeadQueuedAssignmentReapBatch:   cfg.DeadQueuedAssignmentReapBatch,
 		AssignmentQueueLanes:            cfg.AssignmentQueueLanes,

@@ -359,3 +359,25 @@ func TestNewAPIServerPropagatesAssignmentQueueLanes(t *testing.T) {
 		t.Fatalf("depths = %v, want only the legacy queue", depths)
 	}
 }
+
+func TestAPIServerAgentRuntimeOptionsReachConfig(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	srv, err := New(
+		Config{Concurrency: 1},
+		WithDiagnosticSnapshots(true),
+		WithResumeCallbackKey(key),
+		WithPublicBaseURL("https://xflow.example"),
+	)
+	if err != nil {
+		t.Fatalf("New(): %v", err)
+	}
+	if !srv.cfg.DiagnosticSnapshots {
+		t.Fatal("srv.cfg.DiagnosticSnapshots = false, want true")
+	}
+	if string(srv.cfg.ResumeCallbackKey) != string(key) {
+		t.Fatalf("srv.cfg.ResumeCallbackKey = %q, want %q", srv.cfg.ResumeCallbackKey, key)
+	}
+	if srv.cfg.PublicBaseURL != "https://xflow.example" {
+		t.Fatalf("srv.cfg.PublicBaseURL = %q, want https://xflow.example", srv.cfg.PublicBaseURL)
+	}
+}
