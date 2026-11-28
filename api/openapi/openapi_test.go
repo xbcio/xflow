@@ -101,6 +101,15 @@ func TestSchemasMatchHandlerTypes(t *testing.T) {
 			},
 		},
 		{
+			// The classified-error shape. Both the enum `error_kind` and the
+			// tri-state `retryable` are exercised, including a non-nil false,
+			// which omitempty would silently drop if the field were a plain
+			// bool.
+			name:   "execution detail with classified errors",
+			schema: "ExecutionDetail",
+			value:  apiserver.ExampleExecutionDetailWithClassifiedError(),
+		},
+		{
 			// The derived shape: the same detail for an execution a rerun
 			// created. Both link fields are omitempty, so without this case a
 			// renamed or dropped tag would still validate against the schema.

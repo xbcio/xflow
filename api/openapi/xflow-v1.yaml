@@ -6018,6 +6018,7 @@ components:
     NodeDetail:
       type: object
       required: [name, status]
+      additionalProperties: false
       properties:
         name:
           type: string
@@ -6029,6 +6030,29 @@ components:
           type: string
         error:
           type: string
+        error_kind:
+          type: string
+          enum: [transient, permanent, business, error_port]
+          description: |
+            The classification of the failure: `transient` may succeed on
+            retry, `permanent` must not be retried, `business` was routed on the
+            error port, and `error_port` is an explicit error-port output with
+            no structured classification. Absent when the node did not fail or
+            the failure was never classified, and withheld for a node whose
+            output policy marks it private.
+        error_code:
+          type: string
+          description: |
+            The stable, machine-readable failure code (for example
+            `http.timeout`). Absent when the failure was never classified, under
+            the same visibility policy as `error_kind`.
+        retryable:
+          type: boolean
+          description: |
+            Whether the classified failure may be retried. Absent means "never
+            classified" and is distinct from `false`, which is a deliberate
+            non-retryable verdict. Withheld under the same visibility policy as
+            `error_kind`.
         error_details:
           type: object
           description: |
