@@ -35,6 +35,7 @@ func (e *Engine) Pause(ctx context.Context, id types.ExecutionID) error {
 	if err := pauser.PauseExecution(ctx, id); err != nil {
 		return fmt.Errorf("pause execution %q: %w", id, err)
 	}
+	e.streamExecutionStatus(ctx, id, types.ExecutionStatusPaused, "")
 	return nil
 }
 
@@ -60,6 +61,7 @@ func (e *Engine) Resume(ctx context.Context, id types.ExecutionID) error {
 	if err := pauser.ResumeExecution(ctx, id); err != nil {
 		return fmt.Errorf("resume execution %q: %w", id, err)
 	}
+	e.streamExecutionStatus(ctx, id, types.ExecutionStatusRunning, "")
 	if err := e.FlushOutbox(ctx, id); err != nil {
 		e.logError(ctx, "resumed execution's outbox delivery deferred",
 			"execution_id", string(id), "err", err)

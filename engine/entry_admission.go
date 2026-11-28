@@ -398,6 +398,13 @@ func (e *Engine) SeedExecutionFromEntry(ctx context.Context, req SeedExecutionFr
 	// on the execution side of it yet.
 	if err == nil && !resp.Duplicate && resp.State == AdmissionStateAccepted {
 		e.notifySkip(notifyCtx, flowEntry, resp.Skipped)
+		if resp.ExecutionID != "" {
+			status := types.ExecutionStatusRunning
+			if resp.Queued {
+				status = types.ExecutionStatusQueued
+			}
+			e.streamExecutionStatus(notifyCtx, resp.ExecutionID, status, "")
+		}
 	}
 
 	return resp, err

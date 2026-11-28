@@ -298,6 +298,12 @@ func (e *Engine) seedRerun(ctx context.Context, seeder ExecutionSeeder, req Reru
 	}
 	e.notifySkip(ctx, flowRerun, resp.Skipped)
 
+	status := types.ExecutionStatusRunning
+	if resp.Queued {
+		status = types.ExecutionStatusQueued
+	}
+	e.streamExecutionStatus(ctx, newID, status, "")
+
 	return RerunResult{
 		ExecutionID:   newID,
 		Queued:        resp.Queued,

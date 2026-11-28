@@ -391,6 +391,8 @@ func (e *Engine) commitLegacyNodeWithClassification(ctx context.Context, lease *
 	}
 	switch result.Outcome {
 	case CommitOutcomeAccepted:
+		e.streamNodeEvent(ctx, ExecutionStreamEventNodeCommitted, task.ExecutionID, task.NodeName,
+			status, req.Attempt, port, errMsg, cls.Kind, cls.Code, cls.Retryable)
 		e.notifyNodeComplete(ctx, task.ExecutionID, task.NodeName, status)
 		if result.ExecutionDone {
 			// The cyclic branch terminated (fatal abort, natural completion, or
@@ -399,6 +401,7 @@ func (e *Engine) commitLegacyNodeWithClassification(ctx context.Context, lease *
 			// completion notification to an in-flight Cancel, matching
 			// completeExecution's cancel-aware behavior.
 			if !e.isCancelingOrCanceled(ctx, task.ExecutionID) {
+				e.streamExecutionStatus(ctx, task.ExecutionID, result.ExecutionStatus, errMsg)
 				e.notifyExecutionComplete(ctx, task.ExecutionID, result.ExecutionStatus)
 				e.EvictExecution(task.ExecutionID)
 			}
@@ -512,6 +515,8 @@ func (e *Engine) commitSuspendedTaskResult(ctx context.Context, lease *TaskLease
 	// A failed flush below therefore still reports an accepted suspend rather
 	// than withholding both the notification and the classification.
 	e.notifyNodeSuspended(ctx, &lease.Task)
+	e.streamNodeEvent(ctx, ExecutionStreamEventNodeSuspended, lease.Task.ExecutionID, lease.Task.NodeName,
+		types.NodeStatusSuspended, lease.Attempt, "", "", "", "", nil)
 	if err := e.FlushOutbox(ctx, lease.Task.ExecutionID); err != nil {
 		return CommitOutcomeAccepted, fmt.Errorf("deliver suspend continuation for %q/%q: %w", lease.Task.ExecutionID, lease.Task.NodeName, err)
 	}

@@ -482,6 +482,16 @@ func (e *Engine) commitAcyclicFailure(ctx context.Context, lease *TaskLease, g *
 func (e *Engine) finishAtomicCommit(ctx context.Context, req CommitNodeRequest, result CommitNodeResult) (CommitOutcome, error) {
 	switch result.Outcome {
 	case CommitOutcomeAccepted, CommitOutcomeDuplicateTerminal:
+		if result.Outcome == CommitOutcomeAccepted {
+			// The terminal write applied. Observe it before delivery: a failed
+			// outbox flush below does not un-commit the node, so the event must
+			// not be withheld with it.
+			e.streamNodeEvent(ctx, ExecutionStreamEventNodeCommitted, req.ExecutionID, req.NodeName,
+				req.Status, req.Attempt, req.Port, req.Error, req.ErrorKind, req.ErrorCode, req.Retryable)
+		}
+		if result.ExecutionDone {
+			e.streamExecutionStatus(ctx, req.ExecutionID, result.ExecutionStatus, req.Error)
+		}
 		// A delivery failure here is reported alongside the outcome the commit
 		// itself earned, not as CommitOutcomeTransientError. The state
 		// transition already applied — that is what makes the outcome one of

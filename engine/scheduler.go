@@ -88,6 +88,7 @@ func (e *Engine) completeExecution(ctx context.Context, id types.ExecutionID, st
 	if e.isCancelingOrCanceled(ctx, id) {
 		return nil
 	}
+	e.streamExecutionStatus(ctx, id, status, errMsg)
 	e.notifyExecutionComplete(ctx, id, status)
 	e.EvictExecution(id)
 	return nil

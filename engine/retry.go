@@ -157,6 +157,8 @@ func (e *Engine) scheduleRetry(ctx context.Context, task *Task, attempt int, set
 		if !scheduled {
 			return false, fmt.Errorf("%w: retry state for %q/%q is no longer active", ErrInvalidLeaseToken, task.ExecutionID, task.NodeName)
 		}
+		e.streamNodeEvent(ctx, ExecutionStreamEventNodeRetried, task.ExecutionID, task.NodeName,
+			types.NodeStatusPending, attempt, "", "", "", "", nil)
 		e.notifyNodeRetry(ctx, task.ExecutionID, task.NodeName, attempt, delay)
 		if err := e.FlushOutbox(ctx, task.ExecutionID); err != nil {
 			return true, fmt.Errorf("deliver retry outbox for %q/%q: %w", task.ExecutionID, task.NodeName, err)
@@ -180,6 +182,8 @@ func (e *Engine) scheduleRetry(ctx context.Context, task *Task, attempt int, set
 		// (see the outbox branch above). Surface the stuck state to the caller.
 		return true, fmt.Errorf("re-enqueue retry task %q/%q (node left pending, not auto-recoverable): %w", task.ExecutionID, task.NodeName, err)
 	}
+	e.streamNodeEvent(ctx, ExecutionStreamEventNodeRetried, task.ExecutionID, task.NodeName,
+		types.NodeStatusPending, attempt, "", "", "", "", nil)
 	e.notifyNodeRetry(ctx, task.ExecutionID, task.NodeName, attempt, delay)
 	return true, nil
 }

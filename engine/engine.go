@@ -509,7 +509,7 @@ func (e *Engine) Invoke(ctx context.Context, g *graph.Graph, entryName string, p
 // not be queued. Cache eviction is intentionally deferred until the
 // authoritative terminal status was persisted.
 func (e *Engine) failInitialExecution(ctx context.Context, id types.ExecutionID, operation string, cause error) error {
-	if err := e.state.UpdateExecutionStatus(ctx, id, types.ExecutionStatusFailed, fmt.Sprintf("%s: %v", operation, cause)); err != nil {
+	if err := e.updateExecutionStatus(ctx, id, types.ExecutionStatusFailed, fmt.Sprintf("%s: %v", operation, cause)); err != nil {
 		return errors.Join(
 			fmt.Errorf("%s: %w", operation, cause),
 			fmt.Errorf("mark execution %q failed: %w", id, err),

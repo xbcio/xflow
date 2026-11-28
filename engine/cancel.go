@@ -65,7 +65,7 @@ func (e *Engine) Cancel(ctx context.Context, id types.ExecutionID) error {
 		return fmt.Errorf("execution %q: %w", id, ErrExecutionInactive)
 	}
 
-	if err := e.state.UpdateExecutionStatus(ctx, id, types.ExecutionStatusCanceling, ""); err != nil {
+	if err := e.updateExecutionStatus(ctx, id, types.ExecutionStatusCanceling, ""); err != nil {
 		return fmt.Errorf("mark execution %q canceling: %w", id, err)
 	}
 
@@ -93,7 +93,7 @@ func (e *Engine) Cancel(ctx context.Context, id types.ExecutionID) error {
 		return err
 	}
 
-	if err := e.state.UpdateExecutionStatus(ctx, id, types.ExecutionStatusCanceled, ""); err != nil {
+	if err := e.updateExecutionStatus(ctx, id, types.ExecutionStatusCanceled, ""); err != nil {
 		return fmt.Errorf("mark execution %q canceled: %w", id, err)
 	}
 	e.notifyExecutionComplete(ctx, id, types.ExecutionStatusCanceled)

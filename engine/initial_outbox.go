@@ -116,6 +116,7 @@ func (e *Engine) startExecutionInner(ctx context.Context, snap *ExecutionSnapsho
 		}
 		e.cacheExecutionGraph(snap.ID, snap.Graph)
 		e.flushInitialOutbox(ctx, snap.ID)
+		e.streamExecutionStatus(ctx, snap.ID, snap.Status, "")
 		return snap.ID, nil
 	}
 
@@ -134,6 +135,7 @@ func (e *Engine) startExecutionInner(ctx context.Context, snap *ExecutionSnapsho
 			return "", e.failInitialExecution(ctx, snap.ID, initial.operation, err)
 		}
 	}
+	e.streamExecutionStatus(ctx, snap.ID, snap.Status, "")
 	return snap.ID, nil
 }
 
@@ -181,9 +183,11 @@ func (e *Engine) startLimitedExecution(ctx context.Context, snap *ExecutionSnaps
 	if res.Queued {
 		// The store holds these intents until promotion; delivering them now
 		// would start a queued execution's roots while it holds no slot.
+		e.streamExecutionStatus(ctx, snap.ID, types.ExecutionStatusQueued, "")
 		return snap.ID, nil
 	}
 	e.flushInitialOutbox(ctx, snap.ID)
+	e.streamExecutionStatus(ctx, snap.ID, snap.Status, "")
 	return snap.ID, nil
 }
 

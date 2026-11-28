@@ -241,6 +241,39 @@ type Events interface {
 	WatchExecution(ctx context.Context, id types.ExecutionID) (<-chan ExecutionEvent, error)
 }
 
+// ErrStreamingUnsupported reports a StateStore that has not implemented
+// ExecutionEventStreamer. It is not a verdict about the execution: the store
+// cannot persist or replay a per-execution event log, so no execution on it
+// can be streamed.
+var ErrStreamingUnsupported = errors.New("state store does not support execution event streaming")
+
+// ExecutionEventStreamer is the optional StateStore capability behind the
+// resumable execution event stream (GET /v1/executions/{id}/events).
+//
+// It is deliberately separate from Events: Events is a transient notification
+// surface (pub/sub) with no replay, while this capability is an append-only,
+// bounded per-execution log that a client can resume after a disconnect with
+// Last-Event-ID. A backend that does not implement it keeps working; the SSE
+// endpoint answers ErrStreamingUnsupported.
+type ExecutionEventStreamer interface {
+	// AppendExecutionEvent appends one event to the execution's bounded log and
+	// returns the backend-assigned stream id. Implementations MUST retain only
+	// a bounded tail (the backends use 200 events) and MUST align the log's
+	// lifetime with the execution's active/completion retention.
+	//
+	// Append is best-effort from the engine's point of view: a failure never
+	// fails the lease, commit, retry or status transition that produced the
+	// event. Implementations must therefore not rely on the caller retrying.
+	AppendExecutionEvent(ctx context.Context, event ExecutionStreamEvent) (string, error)
+	// StreamExecutionEvents returns events strictly after lastEventID (an empty
+	// value replays from the oldest retained event), then tails new events
+	// until the execution reaches a terminal status and the log is drained, or
+	// ctx is done. Implementations MUST close the channel on every exit path
+	// and MUST NOT send an event twice for a resume after an id that is still
+	// retained.
+	StreamExecutionEvents(ctx context.Context, id types.ExecutionID, lastEventID string) (<-chan ExecutionStreamEvent, error)
+}
+
 // StateStore is the complete persistence abstraction used by the Engine.
 type StateStore interface {
 	Executions

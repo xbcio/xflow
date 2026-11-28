@@ -169,6 +169,7 @@ func (e *Engine) expireExecution(ctx context.Context, id types.ExecutionID, slac
 		case after.Status != types.ExecutionStatusTimeout || after.Error != ExecutionDeadlineExceededError:
 			return e.expireAlreadyTerminal(ctx, id)
 		}
+		e.streamExecutionStatus(ctx, id, types.ExecutionStatusTimeout, ExecutionDeadlineExceededError)
 		// Announced as soon as the terminal status is durable, before the
 		// cascade, like Cancel announces after its terminal write. A cascade
 		// that fails on a transient store error is repaired by a later call,

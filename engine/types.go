@@ -594,6 +594,64 @@ type ExecutionEvent struct {
 	Data        map[string]any        `json:"data,omitempty"`
 }
 
+// ExecutionStreamEventType names the kind of one resumable execution stream
+// event. The values are stable wire identifiers: clients branch on them, so
+// rename one only together with every consumer.
+type ExecutionStreamEventType string
+
+const (
+	// ExecutionStreamEventNodeClaimed is emitted when a node lease is
+	// acquired: a runner (or the embedded engine) is about to execute it.
+	ExecutionStreamEventNodeClaimed ExecutionStreamEventType = "node.claimed"
+	// ExecutionStreamEventNodeCommitted is emitted when a node reaches a
+	// terminal state through a fenced commit.
+	ExecutionStreamEventNodeCommitted ExecutionStreamEventType = "node.committed"
+	// ExecutionStreamEventNodeSuspended is emitted when a node parks on a
+	// signal, timer or approval.
+	ExecutionStreamEventNodeSuspended ExecutionStreamEventType = "node.suspended"
+	// ExecutionStreamEventNodeRetried is emitted when a transient failure
+	// schedules another attempt.
+	ExecutionStreamEventNodeRetried ExecutionStreamEventType = "node.retried"
+	// ExecutionStreamEventExecutionStatus is emitted for execution lifecycle
+	// transitions, creation included. Its Status is the ExecutionStatus.
+	ExecutionStreamEventExecutionStatus ExecutionStreamEventType = "execution.status"
+)
+
+// ExecutionStreamEvent is one event on an execution's resumable event stream.
+//
+// It deliberately carries NO node output and no credential material: the
+// stream is an observation surface, and a node's output may be private
+// (PrivateOutput) or hold secrets. Consumers that need output use Inspect,
+// which applies the graph's privacy projection.
+//
+// ID is the backend-assigned stream id. It is opaque to clients and is what
+// Last-Event-ID resumes after. Type and ExecutionID are always present; the
+// remaining fields are populated only when they apply to the event.
+type ExecutionStreamEvent struct {
+	ID          string                   `json:"id"`
+	Type        ExecutionStreamEventType `json:"type"`
+	ExecutionID types.ExecutionID        `json:"execution_id"`
+	Node        string                   `json:"node,omitempty"`
+	Status      string                   `json:"status,omitempty"`
+	Attempt     int                      `json:"attempt,omitempty"`
+	Port        string                   `json:"port,omitempty"`
+	Error       string                   `json:"error,omitempty"`
+	ErrorKind   types.ErrorKind          `json:"error_kind,omitempty"`
+	ErrorCode   string                   `json:"error_code,omitempty"`
+	// Retryable is nil when the failure was never classified, which is a
+	// different fact from an explicit non-retryable verdict.
+	Retryable *bool     `json:"retryable,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+// IsTerminalExecution reports whether this is the execution.status event for a
+// terminal execution status. Streams end after it, so consumers can use it both
+// to stop reading and to decide a reconnect cannot produce more events.
+func (e ExecutionStreamEvent) IsTerminalExecution() bool {
+	return e.Type == ExecutionStreamEventExecutionStatus &&
+		types.IsTerminalExecutionStatus(types.ExecutionStatus(e.Status))
+}
+
 // cloneBoolPtr detaches a *bool from the value it was read from, so a snapshot
 // handed to a store cannot be mutated through the caller's pointer and a
 // snapshot read back cannot be mutated through the stored one.

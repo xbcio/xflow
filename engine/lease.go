@@ -288,6 +288,9 @@ func (e *Engine) BuildTaskLease(ctx context.Context, t *Task) (*TaskLease, error
 			e.hooks.OnNodeStart(hookCtx, t.ExecutionID, t.NodeName)
 		})
 	}
+	// Best-effort observation only: a failed append never affects the lease.
+	e.streamNodeEvent(ctx, ExecutionStreamEventNodeClaimed, t.ExecutionID, t.NodeName,
+		types.NodeStatusRunning, lease.Attempt, "", "", "", "", nil)
 	return lease, nil
 }
 
