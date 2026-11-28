@@ -316,6 +316,21 @@ func TestSchemasMatchHandlerTypes(t *testing.T) {
 			value:  apiserver.ExampleSignalResponseDuplicate(engine.SignalOutcomeBuffered),
 		},
 		{
+			name:   "resume callback create request",
+			schema: "ResumeCallbackCreateRequest",
+			value:  apiserver.ExampleResumeCallbackCreateRequest(),
+		},
+		{
+			name:   "resume callback response",
+			schema: "ResumeCallbackResponse",
+			value:  apiserver.ExampleResumeCallbackResponse(),
+		},
+		{
+			name:   "resume callback delivery response",
+			schema: "ResumeCallbackDeliveryResponse",
+			value:  apiserver.ExampleResumeCallbackDeliveryResponse(),
+		},
+		{
 			name:   "rerun execution request",
 			schema: "RerunExecutionRequest",
 			value:  apiserver.ExampleRerunExecutionRequest(),
@@ -1641,6 +1656,51 @@ func TestWaitAndSignalIdempotencyContract(t *testing.T) {
 	}
 	if signalSchema.Value.Properties["duplicate"] == nil {
 		t.Error("SignalResponse is missing the duplicate property")
+	}
+}
+
+// TestResumeCallbackContract pins the one-time callback surface: the mint route
+// is authenticated and fail-closed, while the public consume route carries the
+// no-bearer security override and declares the three replay/expiry verdicts.
+func TestResumeCallbackContract(t *testing.T) {
+	spec := loadSpec(t)
+
+	mint := spec.Paths.Value("/v1/executions/{id}/callbacks")
+	if mint == nil || mint.Post == nil {
+		t.Fatal("POST /v1/executions/{id}/callbacks is missing")
+	}
+	if mint.Post.OperationID != "createResumeCallback" {
+		t.Errorf("mint operationId = %q", mint.Post.OperationID)
+	}
+	for _, status := range []string{"201", "400", "501"} {
+		if mint.Post.Responses.Value(status) == nil {
+			t.Errorf("mint route does not declare %s", status)
+		}
+	}
+
+	consume := spec.Paths.Value("/v1/callbacks/resume/{token}")
+	if consume == nil || consume.Post == nil {
+		t.Fatal("POST /v1/callbacks/resume/{token} is missing")
+	}
+	if consume.Post.Security != nil && len(*consume.Post.Security) != 0 {
+		t.Errorf("public callback route security = %+v, want the empty no-bearer override", consume.Post.Security)
+	}
+	tokenParam := false
+	for _, ref := range consume.Post.Parameters {
+		if ref != nil && ref.Value != nil && ref.Value.Name == "token" && ref.Value.In == "path" {
+			tokenParam = true
+		}
+	}
+	if !tokenParam {
+		t.Error("public callback route does not declare the token path parameter")
+	}
+	for _, status := range []string{"401", "409", "410"} {
+		if consume.Post.Responses.Value(status) == nil {
+			t.Errorf("public callback route does not declare %s", status)
+		}
+	}
+	if spec.Components.Schemas["ResumeCallbackResponse"] == nil {
+		t.Error("ResumeCallbackResponse schema is missing")
 	}
 }
 

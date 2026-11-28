@@ -66,6 +66,11 @@ tags:
       no inbound address), authenticated per entry by an HMAC signature rather
       than by bearerAuth, and answered with the bare entry-seed shapes rather
       than the Envelope.
+  - name: Callbacks
+    description: |
+      Public one-time resume callbacks. A signed token minted by the
+      authenticated execution route is the authentication for its consume
+      route; the token is single-use and never appears in server logs.
   - name: Schedules
     description: |
       A workflow's cron and timer trigger nodes, and the runtime overlay an
@@ -3979,6 +3984,129 @@ paths:
         default:
           $ref: "#/components/responses/DefaultError"
 
+  /v1/executions/{id}/callbacks:
+    post:
+      operationId: createResumeCallback
+      summary: Mint a one-time resume callback URL
+      description: |
+        Mints a signed, single-use URL that delivers one signal to a waiting
+        node. The token binds the caller's namespace, the execution, the node,
+        the signal, an expiry and a random nonce; it is verified with a
+        constant-time HMAC comparison and the nonce is claimed atomically on
+        first use, so a replay is refused.
+
+        `signal_name` may be omitted when the waiting node resolves to exactly
+        one signal. Otherwise the request is refused with `400
+        callback_signal_required` rather than guessing.
+
+        Requires the `execution.signal` scope, and the execution's workflow must
+        be within the caller's `AllowedWorkflows`. A deployment without a
+        configured HMAC key answers `501 resume_callback_unsupported`; the
+        feature is fail-closed.
+      tags: [Executions]
+      parameters:
+        - $ref: "#/components/parameters/ExecutionId"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResumeCallbackCreateRequest"
+      responses:
+        "201":
+          description: |
+            The callback was minted. `data.token` and `data.callback_url` are
+            credentials: they are returned exactly once and never logged.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ResumeCallbackResponse"
+        "400":
+          description: |
+            The body names no node, names a node that is not waiting (or is not
+            in the execution), asks for an ambiguous signal, or carries an
+            invalid `ttl`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+              examples:
+                nodeRequired:
+                  summary: node is required.
+                  value:
+                    success: false
+                    code: callback_node_required
+                    message: node is required
+                    trace_id: 0123456789abcdef0123456789abcdef
+                signalRequired:
+                  summary: The node does not resolve to exactly one signal.
+                  value:
+                    success: false
+                    code: callback_signal_required
+                    message: 'signal_name is required: the waiting node does not resolve to exactly one signal'
+                    trace_id: 0123456789abcdef0123456789abcdef
+                targetInvalid:
+                  summary: The node is not a waiting node of this execution.
+                  value:
+                    success: false
+                    code: callback_target_invalid
+                    message: node is not a waiting node of this execution
+                    trace_id: 0123456789abcdef0123456789abcdef
+                ttlInvalid:
+                  summary: The ttl is non-positive or exceeds seven days.
+                  value:
+                    success: false
+                    code: callback_ttl_invalid
+                    message: ttl must be positive and at most 168h
+                    trace_id: 0123456789abcdef0123456789abcdef
+        "404":
+          description: No such execution in the caller's namespace.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+              examples:
+                notFound:
+                  summary: The execution does not exist (or belongs to another namespace).
+                  value:
+                    success: false
+                    code: execution_not_found
+                    message: execution not found
+                    trace_id: 0123456789abcdef0123456789abcdef
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "501":
+          description: |
+            This deployment has no usable resume-callback HMAC key (or its state
+            store cannot hold a single-use nonce), so it cannot mint a callback.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+              examples:
+                unsupported:
+                  summary: Resume callbacks are not configured on this server.
+                  value:
+                    success: false
+                    code: resume_callback_unsupported
+                    message: resume callbacks are not supported on this server
+                    trace_id: 0123456789abcdef0123456789abcdef
+        "503":
+          $ref: "#/components/responses/ServerOverloaded"
+        default:
+          $ref: "#/components/responses/DefaultError"
+
   /v1/executions/{id}/signals:
     post:
       operationId: deliverSignal
@@ -4611,6 +4739,132 @@ paths:
                 type: string
             X-Request-Id:
               $ref: "#/components/headers/XRequestId"
+        default:
+          $ref: "#/components/responses/DefaultError"
+
+  /v1/callbacks/resume/{token}:
+    post:
+      operationId: deliverResumeCallback
+      summary: Deliver a one-time resume callback
+      description: |
+        The public consume route for a URL minted by
+        `POST /v1/executions/{id}/callbacks`. It is deliberately outside the
+        bearer-auth wrapper: the signed token IS the authentication. The server
+        verifies the HMAC in constant time, checks `exp`, claims the token's
+        nonce atomically, then delivers the bound signal to the bound execution.
+
+        The body is the signal payload as a JSON object; an empty body delivers
+        an empty payload. The route accepts at most 1 MiB.
+
+        Status codes are deliberate and stable:
+        `401 callback_token_invalid` for missing/malformed/wrong-signature
+        tokens, `410 callback_token_expired` for a validly signed token past its
+        expiry, and `409 callback_token_used` when the nonce was already
+        consumed. A replay never delivers twice.
+      tags: [Callbacks]
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/CallbackToken"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: false
+        description: Optional signal payload object. Absent means an empty payload.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: The signal was delivered exactly once.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ResumeCallbackDeliveryResponse"
+        "400":
+          description: The request body is not a JSON object.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+              examples:
+                payloadInvalid:
+                  summary: The body is not a JSON object.
+                  value:
+                    success: false
+                    code: callback_payload_invalid
+                    message: callback payload is invalid
+                    trace_id: 0123456789abcdef0123456789abcdef
+        "401":
+          description: Token syntax or signature is invalid. One generic answer for every malformed shape.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+              examples:
+                invalid:
+                  summary: Missing, malformed, or wrong-signature token.
+                  value:
+                    success: false
+                    code: callback_token_invalid
+                    message: callback token is invalid
+                    trace_id: 0123456789abcdef0123456789abcdef
+        "409":
+          description: The token was already used. Nothing was delivered by this request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+              examples:
+                used:
+                  summary: The nonce has already been consumed.
+                  value:
+                    success: false
+                    code: callback_token_used
+                    message: callback token has already been used
+                    trace_id: 0123456789abcdef0123456789abcdef
+        "410":
+          description: The signature is valid but the token has expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+              examples:
+                expired:
+                  summary: The token's exp is in the past.
+                  value:
+                    success: false
+                    code: callback_token_expired
+                    message: callback token has expired
+                    trace_id: 0123456789abcdef0123456789abcdef
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "501":
+          description: This deployment has no usable resume-callback key or nonce store.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+              examples:
+                unsupported:
+                  summary: Resume callbacks are not configured on this server.
+                  value:
+                    success: false
+                    code: resume_callback_unsupported
+                    message: resume callbacks are not supported on this server
+                    trace_id: 0123456789abcdef0123456789abcdef
+        "503":
+          $ref: "#/components/responses/ServerOverloaded"
         default:
           $ref: "#/components/responses/DefaultError"
 
@@ -5554,6 +5808,15 @@ components:
       description: Execution id.
       schema:
         type: string
+    CallbackToken:
+      name: token
+      in: path
+      required: true
+      description: |
+        The signed, single-use token from the `token` field of a mint response.
+        It is a credential: treat it like a bearer token and never log it.
+      schema:
+        type: string
     Page:
       name: page
       in: query
@@ -6251,6 +6514,67 @@ components:
             now, so it may be `queued`, `paused` or terminal. Absent (or false)
             on a fresh submission and on every request without a key.
 
+    ResumeCallbackCreateRequest:
+      type: object
+      required: [node]
+      description: |
+        Body of `POST /v1/executions/{id}/callbacks`.
+      properties:
+        node:
+          type: string
+          description: The waiting node the callback resumes.
+        signal_name:
+          type: string
+          description: |
+            Signal to deliver. Optional when the waiting node resolves to
+            exactly one signal; otherwise `400 callback_signal_required`.
+        ttl:
+          description: |
+            Token lifetime as a Go duration string ("1h") or a number of
+            seconds. Defaults to 1h; the maximum is 168h. A non-positive or
+            oversized value is `400 callback_ttl_invalid`.
+          oneOf:
+            - type: string
+            - type: number
+          default: 1h
+
+    ResumeCallbackResponse:
+      type: object
+      required: [token, callback_url, expires_at, signal_name, node]
+      description: |
+        A minted one-time callback. `token` and `callback_url` are credentials:
+        do not log them or include them in telemetry. `callback_url` is the
+        absolute URL a sender POSTs to; its embedded token is the only
+        authentication that route needs.
+      properties:
+        token:
+          type: string
+          description: Signed token embedded in callback_url. Never logged by the server.
+        callback_url:
+          type: string
+          format: uri
+          description: Absolute URL to POST once. The first successful delivery consumes it.
+        expires_at:
+          type: string
+          format: date-time
+          description: Absolute expiry; replay after it is `410 callback_token_expired`.
+        signal_name:
+          type: string
+        node:
+          type: string
+
+    ResumeCallbackDeliveryResponse:
+      type: object
+      required: [execution_id, signal_name, status]
+      properties:
+        execution_id:
+          type: string
+        signal_name:
+          type: string
+        status:
+          type: string
+          enum: [delivered]
+
     SignalRequest:
       type: object
       required: [name]
@@ -6353,6 +6677,16 @@ components:
             The server resolves and compiles it; a missing or disallowed version
             is `404 workflow_version_not_found` / `workflow_not_found`. Requires
             the `execution.rerun.patch` scope.
+        allow_cyclic_checkpoint:
+          type: boolean
+          default: false
+          description: |
+            Opt a cyclic (`options.allow_cycles`) graph into a checkpoint rerun.
+            Without it such a graph is refused with `409
+            rerun_graph_unsupported`, unchanged. When true, every predecessor
+            outside the rerun subtree must have a terminal result or a valid
+            patch; the from-node is started explicitly when no seeded arrival
+            can reach it. Requires the `execution.rerun.patch` scope.
 
     PatchedNodeOutput:
       type: object
