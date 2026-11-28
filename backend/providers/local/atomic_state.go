@@ -197,6 +197,9 @@ func (s *memoryState) commitNodeLocked(req engine.CommitNodeRequest) engine.Comm
 		Port:                req.Port,
 		Error:               req.Error,
 		ErrorDetails:        cloneData(req.ErrorDetails),
+		ErrorKind:           req.ErrorKind,
+		ErrorCode:           req.ErrorCode,
+		Retryable:           cloneBoolPtr(req.Retryable),
 		CommittedLeaseToken: req.LeaseToken,
 		CommittedAttempt:    req.Attempt,
 	}
@@ -1116,6 +1119,14 @@ func arrivalCandidateOutboxIDs(id types.ExecutionID, activationID int, arrivals 
 			skipOutboxID(id, arrival.NodeName, activationID))
 	}
 	return ids
+}
+
+func cloneBoolPtr(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
 }
 
 func cloneData(data map[string]any) map[string]any {

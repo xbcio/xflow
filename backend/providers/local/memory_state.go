@@ -1150,6 +1150,9 @@ func (s *memoryState) upsertNodeLocked(n *engine.NodeSnapshot) bool {
 		return false
 	}
 	cp := *n
+	// A pointer field in a struct copy still aliases the caller's value; detach
+	// it so a caller that later flips the flag cannot rewrite stored state.
+	cp.Retryable = cloneBoolPtr(n.Retryable)
 	// Timing is write-once. The caller's zero value means "no new fact", not
 	// "clear the fact", and the terminal write is what stamps the end line —
 	// the cancel/recovery snapshots that reach this path do not carry it.
@@ -1283,6 +1286,7 @@ func cloneNodeSnapshot(ns *engine.NodeSnapshot) *engine.NodeSnapshot {
 	// snapshot either — a caller that mutates the map it was handed would
 	// otherwise edit the node's persisted failure detail.
 	cp.ErrorDetails = cloneData(ns.ErrorDetails)
+	cp.Retryable = cloneBoolPtr(ns.Retryable)
 	cp.LeasePayload = cloneLeasePayload(ns.LeasePayload)
 	return &cp
 }

@@ -34,6 +34,18 @@ func TestMemoryArrivalFoldingContract(t *testing.T) {
 	statestoretest.RunArrivalFoldingContract(t, memoryCapabilityManifest(), New().State())
 }
 
+// TestMemoryNodeErrorClassificationContract pins the local backend's half of
+// S3.1: the classified-error tri-state survives a fenced commit and a later
+// non-classified commit clears it. Running it with the durable mirror attached
+// also proves the projection carries the fields.
+func TestMemoryNodeErrorClassificationContract(t *testing.T) {
+	statestoretest.RunNodeErrorClassificationContract(t, memoryCapabilityManifest(), New().State())
+}
+
+func TestMemoryNodeErrorClassificationContractWithStore(t *testing.T) {
+	statestoretest.RunNodeErrorClassificationContract(t, memoryCapabilityManifest(), New(WithStore(memstore.New())).State())
+}
+
 func TestMemoryNodeLeaseRenewContract(t *testing.T) {
 	statestoretest.RunNodeLeaseRenewContract(t, memoryCapabilityManifest(), func(t *testing.T) statestoretest.NodeLeaseRenewStore {
 		return New().State().(statestoretest.NodeLeaseRenewStore)
