@@ -588,8 +588,9 @@ func (r *Remote) executionAction(ctx context.Context, id types.ExecutionID, verb
 // idempotency key is not a body field: the route reads it from the
 // Idempotency-Key header, exactly as the execute route does.
 type remoteRerunRequest struct {
-	FromNode       string `json:"from_node"`
-	IncludeSuccess bool   `json:"include_success,omitempty"`
+	FromNode              string `json:"from_node"`
+	IncludeSuccess        bool   `json:"include_success,omitempty"`
+	AllowCyclicCheckpoint bool   `json:"allow_cyclic_checkpoint,omitempty"`
 	// PatchNodeOutputs / OverrideParams / WorkflowVersion are the controlled
 	// patch-and-resume half. They require the execution.rerun.patch scope on
 	// the server; the SDK does not (and cannot) decide that, so a token without
@@ -651,11 +652,12 @@ func (r *Remote) rerun(ctx context.Context, req engine.RerunRequest) (engine.Rer
 		method: http.MethodPost,
 		path:   "/v1/executions/" + url.PathEscape(string(req.ExecutionID)) + "/rerun",
 		body: remoteRerunRequest{
-			FromNode:         req.FromNode,
-			IncludeSuccess:   req.IncludeSuccess,
-			PatchNodeOutputs: req.PatchNodeOutputs,
-			OverrideParams:   req.OverrideParams,
-			WorkflowVersion:  req.TargetWorkflowVersion,
+			FromNode:              req.FromNode,
+			IncludeSuccess:        req.IncludeSuccess,
+			AllowCyclicCheckpoint: req.AllowCyclicCheckpoint,
+			PatchNodeOutputs:      req.PatchNodeOutputs,
+			OverrideParams:        req.OverrideParams,
+			WorkflowVersion:       req.TargetWorkflowVersion,
 		},
 		headers: headers,
 		// Only a keyed rerun is safe to repeat.
@@ -678,6 +680,50 @@ func (r *Remote) rerun(ctx context.Context, req engine.RerunRequest) (engine.Rer
 		res.Queued = true
 	}
 	return res, nil
+}
+
+// RemoteResumeCallback is the mint response of
+// POST /v1/executions/{id}/callbacks. Token is a bearer-like credential for the
+// one-time callback URL: it must not be logged, and presenting it twice is
+// refused after the first successful delivery.
+type RemoteResumeCallback struct {
+	Token       string    `json:"token"`
+	CallbackURL string    `json:"callback_url"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	SignalName  string    `json:"signal_name"`
+	Node        string    `json:"node"`
+}
+
+// CreateResumeCallback mints a signed, one-time resume callback URL for a
+// waiting node. signalName may be empty when the node resolves to exactly one
+// signal; ttl may be zero for the server default (1h, max 7d).
+func (r *Remote) CreateResumeCallback(ctx context.Context, id types.ExecutionID, node, signalName string, ttl time.Duration) (RemoteResumeCallback, error) {
+	if id == "" {
+		return RemoteResumeCallback{}, errors.New("xflow: CreateResumeCallback requires an execution id")
+	}
+	if node == "" {
+		return RemoteResumeCallback{}, errors.New("xflow: CreateResumeCallback requires a node")
+	}
+	body := map[string]any{"node": node}
+	if signalName != "" {
+		body["signal_name"] = signalName
+	}
+	if ttl > 0 {
+		body["ttl"] = ttl.String()
+	}
+	env, err := r.send(ctx, remoteRequest{
+		method: http.MethodPost,
+		path:   "/v1/executions/" + url.PathEscape(string(id)) + "/callbacks",
+		body:   body,
+	})
+	if err != nil {
+		return RemoteResumeCallback{}, err
+	}
+	var out RemoteResumeCallback
+	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+		return RemoteResumeCallback{}, fmt.Errorf("xflow: decode resume callback: %w", err)
+	}
+	return out, nil
 }
 
 // RemoteExecution is one row of the execution collection (GET /v1/executions).

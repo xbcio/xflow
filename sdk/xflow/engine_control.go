@@ -265,6 +265,17 @@ func RerunWorkflowVersion(version string) RerunOption {
 	}
 }
 
+// RerunAllowCyclicCheckpoint opts a cyclic graph into a checkpoint rerun. The
+// engine refuses a cyclic rerun by default; with this option every predecessor
+// outside the rerun subtree must have a terminal result or a patch, and the
+// from-node is started explicitly when no seeded arrival can reach it. The
+// server requires execution.rerun.patch.
+func RerunAllowCyclicCheckpoint() RerunOption {
+	return func(req *engine.RerunRequest) {
+		req.AllowCyclicCheckpoint = true
+	}
+}
+
 // Inspect returns execution and node status details for audit and UI flows.
 //
 // When nodeNames are omitted, Inspect loads the stored graph and returns every
