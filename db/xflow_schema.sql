@@ -69,6 +69,9 @@ CREATE TABLE IF NOT EXISTS xflow_nodes (
     timeout_at   DATETIME(3)                        COMMENT '挂起超时截止时间',
     started_at   DATETIME(3)    NULL                COMMENT '首次发放租约的时间；NULL = 从未开始（跳过/种子节点或本列新增前的历史行）',
     finished_at  DATETIME(3)    NULL                COMMENT '首次进入终态的时间；NULL = 尚未结束（或本列新增前的历史行）',
+    error_kind   VARCHAR(32)   NOT NULL DEFAULT ''  COMMENT '失败分类（transient/permanent/business/error_port）；空串 = 未分类（或本列新增前的历史行）',
+    error_code   VARCHAR(128)  NOT NULL DEFAULT ''  COMMENT '稳定机器可读错误码；空串 = 未分类',
+    retryable    TINYINT(1)    NULL                 COMMENT '是否可重试：1/0 为已分类结论；NULL = 未分类（与显式不可重试区分）',
     created_at   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     updated_at   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     UNIQUE INDEX uk_execution_id_node_name (execution_id, node_name),
@@ -1361,3 +1364,50 @@ END$$
 DELIMITER ;
 CALL xflow_migrate_runner_instance_lifecycle();
 DROP PROCEDURE IF EXISTS xflow_migrate_runner_instance_lifecycle;
+
+-- 节点失败分类列 error_kind / error_code / retryable。与其余补列同一写法：
+-- CREATE TABLE IF NOT EXISTS 对已存在的表是 no-op，故用 INFORMATION_SCHEMA 守卫
+-- 逐列补。error_kind 与 error_code 用 NOT NULL DEFAULT ''，空串就是"未分类"；
+-- retryable 必须 NULLable：NULL 表示"从未分类"，与显式 false（已分类且不可重试）
+-- 是两个不同事实，用 DEFAULT 0 会把两者混为一谈。
+DROP PROCEDURE IF EXISTS xflow_add_node_classification_columns;
+DELIMITER $$
+CREATE PROCEDURE xflow_add_node_classification_columns()
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'xflow_nodes'
+          AND COLUMN_NAME = 'error_kind'
+    ) THEN
+        ALTER TABLE xflow_nodes
+            ADD COLUMN error_kind VARCHAR(32) NOT NULL DEFAULT ''
+                COMMENT '失败分类（transient/permanent/business/error_port）；空串 = 未分类（或本列新增前的历史行）'
+                AFTER finished_at;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'xflow_nodes'
+          AND COLUMN_NAME = 'error_code'
+    ) THEN
+        ALTER TABLE xflow_nodes
+            ADD COLUMN error_code VARCHAR(128) NOT NULL DEFAULT ''
+                COMMENT '稳定机器可读错误码；空串 = 未分类'
+                AFTER error_kind;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'xflow_nodes'
+          AND COLUMN_NAME = 'retryable'
+    ) THEN
+        ALTER TABLE xflow_nodes
+            ADD COLUMN retryable TINYINT(1) NULL
+                COMMENT '是否可重试：1/0 为已分类结论；NULL = 未分类（与显式不可重试区分）'
+                AFTER error_code;
+    END IF;
+END$$
+DELIMITER ;
+CALL xflow_add_node_classification_columns();
+DROP PROCEDURE IF EXISTS xflow_add_node_classification_columns;
