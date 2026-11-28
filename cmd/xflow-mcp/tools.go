@@ -221,6 +221,33 @@ func toolSpecs() []toolSpec {
 			}, "workflow_id", "version"),
 			handler: handleRollbackWorkflow,
 		},
+		{
+			Name:        "xflow_create_workflow_draft",
+			Title:       "Create workflow draft",
+			Description: "Submit a workflow definition as a draft for human review. The server validates it strictly and records the validation report; nothing becomes live. This is a write tool and is disabled under --read-only.",
+			Idempotent:  false,
+			InputSchema: schemaObject(map[string]any{
+				"workflow_id":     schemaString("Workflow id the draft proposes a definition for."),
+				"workflow":        schemaObjectArg("The WorkflowDef object to validate and park in pending_review."),
+				"editor_metadata": schemaObjectArg("Optional editor metadata retained with the draft."),
+				"comment":         schemaString("Optional submission note for the reviewer."),
+			}, "workflow_id", "workflow"),
+			handler: handleCreateWorkflowDraft,
+		},
+		{
+			Name:        "xflow_list_workflow_drafts",
+			Title:       "List workflow drafts",
+			Description: "List a workflow's drafts, newest first, optionally narrowed to one review status.",
+			ReadOnly:    true,
+			Idempotent:  true,
+			InputSchema: schemaObject(map[string]any{
+				"workflow_id": schemaString("Workflow id whose drafts to list."),
+				"status":      schemaEnum("Review status filter.", "pending_review", "approved", "rejected", "published"),
+				"limit":       schemaInt("Page size (1-200).", 1, 200),
+				"page":        schemaInt("1-based page number.", 1, 100000),
+			}, "workflow_id"),
+			handler: handleListWorkflowDrafts,
+		},
 	}
 }
 
@@ -836,6 +863,69 @@ func handleRollbackWorkflow(ctx context.Context, remote *xflow.Remote, raw json.
 		return nil, err
 	}
 	return result, nil
+}
+
+func handleCreateWorkflowDraft(ctx context.Context, remote *xflow.Remote, raw json.RawMessage) (any, error) {
+	var args struct {
+		WorkflowID     string         `json:"workflow_id"`
+		Workflow       map[string]any `json:"workflow"`
+		EditorMetadata map[string]any `json:"editor_metadata"`
+		Comment        string         `json:"comment"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(args.WorkflowID) == "" {
+		return nil, toolErrorf("invalid_arguments", "workflow_id is required")
+	}
+	def, err := decodeWorkflowDef(args.Workflow)
+	if err != nil {
+		return nil, err
+	}
+	var metadata any
+	if args.EditorMetadata != nil {
+		metadata = args.EditorMetadata
+	}
+	draft, err := remote.CreateWorkflowDraft(ctx, types.WorkflowID(args.WorkflowID), def, metadata, args.Comment)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"draft": draft}, nil
+}
+
+func handleListWorkflowDrafts(ctx context.Context, remote *xflow.Remote, raw json.RawMessage) (any, error) {
+	var args struct {
+		WorkflowID string `json:"workflow_id"`
+		Status     string `json:"status"`
+		Limit      int    `json:"limit"`
+		Page       int    `json:"page"`
+	}
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(args.WorkflowID) == "" {
+		return nil, toolErrorf("invalid_arguments", "workflow_id is required")
+	}
+	switch args.Status {
+	case "", "pending_review", "approved", "rejected", "published":
+	default:
+		return nil, toolErrorf("invalid_arguments", "status must be one of: pending_review, approved, rejected, published")
+	}
+	if args.Limit < 0 || args.Page < 0 {
+		return nil, toolErrorf("invalid_arguments", "limit and page must not be negative")
+	}
+	page, err := remote.ListWorkflowDrafts(ctx, types.WorkflowID(args.WorkflowID), args.Status, args.Page, args.Limit)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{"drafts": page.Drafts, "total": page.Total}
+	if args.Page > 0 {
+		out["page"] = args.Page
+	}
+	if args.Limit > 0 {
+		out["limit"] = args.Limit
+	}
+	return out, nil
 }
 
 func decodeWorkflowDef(workflow map[string]any) (*types.WorkflowDef, error) {
