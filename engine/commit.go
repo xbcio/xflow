@@ -351,6 +351,9 @@ func (e *Engine) commitLegacyNodeWithClassification(ctx context.Context, lease *
 		// Same fenced transition as Error, for the same reason as the acyclic
 		// committer: nothing recomputes this after the commit.
 		ErrorDetails: cls.Details,
+		ErrorKind:    cls.Kind,
+		ErrorCode:    cls.Code,
+		Retryable:    cloneBoolPtr(cls.Retryable),
 		// The graph is cyclic by construction here — the !AllowCycles redirect
 		// near the top of this function sent every acyclic graph to
 		// commitAcyclicNode. Naming the redirect rather than its line number:

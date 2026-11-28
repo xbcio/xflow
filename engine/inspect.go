@@ -91,7 +91,17 @@ type NodeDetail struct {
 	// Subject to the same fail-closed private-output policy as Output, and
 	// deliberately NOT covered by Output's own redaction: see inspectNode.
 	ErrorDetails map[string]any `json:"error_details,omitempty"`
-	Output       map[string]any `json:"output,omitempty"`
+	// ErrorKind, ErrorCode and Retryable are the machine-readable classification
+	// of the failure. They are projected under the same policy as ErrorDetails
+	// (see inspectNode): absent when the node did not fail or was never
+	// classified, and withheld for a private-output node.
+	//
+	// Retryable is a pointer so "never classified" (omitted) stays distinct
+	// from "classified non-retryable" (false).
+	ErrorKind types.ErrorKind `json:"error_kind,omitempty"`
+	ErrorCode string          `json:"error_code,omitempty"`
+	Retryable *bool           `json:"retryable,omitempty"`
+	Output    map[string]any  `json:"output,omitempty"`
 	// ChildExecutionID is the child execution a sub-workflow node waited on,
 	// empty on every other node. It survives the node's commit, so a finished
 	// node's child is still drillable, and it is metadata rather than node
@@ -507,6 +517,13 @@ func (e *Engine) inspectNode(
 	// still diagnosable, just not machine-readably.
 	if snap != nil {
 		detail.ErrorDetails = snap.ErrorDetails
+		// Same policy and same fence as ErrorDetails: these are the structured
+		// counterpart of the failure, so they are withheld from a node whose
+		// output the graph marked private. A plain Error text remains, exactly
+		// as above, so the failure stays diagnosable.
+		detail.ErrorKind = snap.ErrorKind
+		detail.ErrorCode = snap.ErrorCode
+		detail.Retryable = cloneBoolPtr(snap.Retryable)
 	}
 
 	output, err := e.state.GetOutput(ctx, id, name)

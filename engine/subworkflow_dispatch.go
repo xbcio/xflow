@@ -181,8 +181,8 @@ func (e *Engine) executeSubWorkflow(ctx context.Context, task *Task, g *graph.Gr
 		// Running would hand the sweeper a lease it can only reclaim into the
 		// same abandoned path, once per TTL, until the execution expires.
 		_ = e.cancelSubWorkflowChild(ctx, child.ID)
-		if _, err := e.state.RevokeLease(ctx, lease.Task.ExecutionID, lease.Task.NodeName, lease.LeaseToken); err != nil && e.logger != nil {
-			e.logger.Error("release sub-workflow claim for a canceling parent failed",
+		if _, err := e.state.RevokeLease(ctx, lease.Task.ExecutionID, lease.Task.NodeName, lease.LeaseToken); err != nil {
+			e.logError(ctx, "release sub-workflow claim for a canceling parent failed",
 				"execution_id", string(lease.Task.ExecutionID), "node_name", lease.Task.NodeName, "err", err)
 		}
 		return nil

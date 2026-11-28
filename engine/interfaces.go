@@ -878,6 +878,23 @@ type Hooks interface {
 	OnNodeRetry(ctx context.Context, id types.ExecutionID, name string, attempt int, delay time.Duration)
 }
 
+// ContextLogger is the optional context-aware logging surface accepted by
+// engine internals.
+//
+// It is declared here, in engine, rather than imported from observability: the
+// engine package must not depend on any observability subpackage except the
+// tracing facade, and a logger implementation outside this module may still
+// satisfy this interface structurally. Engine helper methods use it when the
+// configured Logger also implements it, so lifecycle logs can carry request-
+// scoped facts (namespace, trace/span ids) that only the implementation knows
+// how to extract from ctx, and fall back to the plain Logger otherwise.
+type ContextLogger interface {
+	DebugContext(ctx context.Context, msg string, args ...any)
+	InfoContext(ctx context.Context, msg string, args ...any)
+	WarnContext(ctx context.Context, msg string, args ...any)
+	ErrorContext(ctx context.Context, msg string, args ...any)
+}
+
 // Logger is the logging surface accepted by engine internals.
 type Logger interface {
 	Debug(msg string, args ...any)

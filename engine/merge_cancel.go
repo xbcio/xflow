@@ -121,10 +121,8 @@ func (e *Engine) cancelClosureNode(ctx context.Context, task *Task, g *graph.Gra
 	node, err := e.state.GetNode(ctx, task.ExecutionID, meta.Name)
 	if err != nil {
 		// Transient read error: the redelivery replays the scan. Not residue.
-		if e.logger != nil {
-			e.logger.Debug("merge-cancel node read errored; leaving it to outbox retry",
-				"execution_id", string(task.ExecutionID), "node_name", meta.Name, "err", err)
-		}
+		e.logDebug(ctx, "merge-cancel node read errored; leaving it to outbox retry",
+			"execution_id", string(task.ExecutionID), "node_name", meta.Name, "err", err)
 		return false, err
 	}
 	if node != nil && types.IsTerminalNodeStatus(node.Status) {
@@ -158,21 +156,17 @@ func (e *Engine) cancelClosureNode(ctx context.Context, task *Task, g *graph.Gra
 	}
 	result, err := e.commitNode(ctx, req)
 	if err != nil {
-		if e.logger != nil {
-			e.logger.Debug("merge-cancel commit errored; leaving it to outbox retry",
-				"execution_id", string(task.ExecutionID), "node_name", meta.Name, "err", err)
-		}
+		e.logDebug(ctx, "merge-cancel commit errored; leaving it to outbox retry",
+			"execution_id", string(task.ExecutionID), "node_name", meta.Name, "err", err)
 		return false, err
 	}
 	if result.Outcome != CommitOutcomeAccepted || !result.Applied {
 		// Refused is the common benign answer: the node committed naturally,
 		// was never scheduled, or is mid-skip. No log at Info and above — the
 		// scan can refuse the majority of a wide closure on replay.
-		if e.logger != nil {
-			e.logger.Debug("merge-cancel commit refused; the node needs no cancellation",
-				"execution_id", string(task.ExecutionID), "node_name", meta.Name,
-				"outcome", string(result.Outcome))
-		}
+		e.logDebug(ctx, "merge-cancel commit refused; the node needs no cancellation",
+			"execution_id", string(task.ExecutionID), "node_name", meta.Name,
+			"outcome", string(result.Outcome))
 	}
 	// The shared funnel fires OnNodeComplete for an applied cancel, notifies
 	// waiters when this commit finalizes the execution, and flushes the

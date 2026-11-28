@@ -104,7 +104,16 @@ type CommitNodeRequest struct {
 	// let the two disagree about what a failure said. Visibility policy for
 	// this field lives at the read surface (engine/inspect.go).
 	ErrorDetails map[string]any
-	System       bool
+	// ErrorKind, ErrorCode and Retryable are the producer's classification,
+	// taken from the EffectiveClassification bound to this commit. Backends
+	// persist them alongside ErrorDetails and overwrite them on every accepted
+	// terminal transition, so a retry to success cannot keep serving the
+	// previous attempt's classification. Retryable is nil for an unclassified
+	// failure and non-nil for a classified one (false is a real verdict).
+	ErrorKind types.ErrorKind
+	ErrorCode string
+	Retryable *bool
+	System    bool
 	// Fatal short-circuits the ACYCLIC completion protocol: the backend finalizes
 	// the execution immediately instead of waiting for the remaining-unit counter
 	// to reach zero. It is meaningless on a cyclic graph, which has no such
@@ -799,11 +808,8 @@ func (e *Engine) HandleSystemTask(ctx context.Context, task *Task) (bool, error)
 // deliver newly created intents without recursive skip propagation.
 // warnStaleAdvance reports an advance task fenced out by a newer activation of
 // its source node.
-func (e *Engine) warnStaleAdvance(task *Task, nodeActivation int) {
-	if e.logger == nil {
-		return
-	}
-	e.logger.Warn("dropped stale advance task",
+func (e *Engine) warnStaleAdvance(ctx context.Context, task *Task, nodeActivation int) {
+	e.logWarn(ctx, "dropped stale advance task",
 		"execution_id", string(task.ExecutionID),
 		"node_name", task.NodeName,
 		"task_activation", task.ActivationID,
@@ -864,7 +870,7 @@ func (e *Engine) handleAdvanceTask(ctx context.Context, task *Task, flush bool) 
 			return true, nil
 		}
 		if node.ActivationID != task.ActivationID {
-			e.warnStaleAdvance(task, node.ActivationID)
+			e.warnStaleAdvance(ctx, task, node.ActivationID)
 			return true, nil
 		}
 		port = node.Port
@@ -921,7 +927,7 @@ func (e *Engine) explainUnappliedAdvance(ctx context.Context, task *Task) {
 		return
 	}
 	if node.ActivationID != task.ActivationID {
-		e.warnStaleAdvance(task, node.ActivationID)
+		e.warnStaleAdvance(ctx, task, node.ActivationID)
 	}
 }
 
@@ -1318,9 +1324,7 @@ func (d *OutboxDispatcher) drain(ctx context.Context) {
 	refs, err := discoverOutboxRefs(ctx, state, page)
 	if err != nil {
 		d.engine.notifyOutboxError(ctx, "list_executions", err)
-		if d.engine.logger != nil {
-			d.engine.logger.Error("list outbox executions failed", "err", err)
-		}
+		d.engine.logError(ctx, "list outbox executions failed", "err", err)
 		return
 	}
 	discovered = len(refs)
@@ -1403,8 +1407,9 @@ func (d *OutboxDispatcher) budgetSpent(start time.Time) bool {
 // store builds every outbox key from the namespace the context carries, and the
 // dispatcher's carries none. See NamespacedOutboxLister.
 func (d *OutboxDispatcher) flushOne(ctx context.Context, ref OutboxExecutionRef) {
-	if err := d.engine.FlushOutbox(ref.flushContext(ctx), ref.ID); err != nil && d.engine.logger != nil {
-		d.engine.logger.Error("flush durable outbox failed",
+	fctx := ref.flushContext(ctx)
+	if err := d.engine.FlushOutbox(fctx, ref.ID); err != nil {
+		d.engine.logError(fctx, "flush durable outbox failed",
 			"namespace", string(ref.Namespace), "execution_id", string(ref.ID), "err", err)
 	}
 }

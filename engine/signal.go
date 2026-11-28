@@ -196,6 +196,11 @@ func (e *Engine) deliverSignal(ctx context.Context, id types.ExecutionID, name s
 	// failed still resumed, and the span has always said so.
 	span.Set("resumed", delivery.Outcome == SignalOutcomeResumed)
 	span.Set("duplicate", delivery.Duplicate)
+	e.logDebug(ctx, "signal delivery resolved",
+		"execution_id", string(id),
+		"signal_name", name,
+		"outcome", string(delivery.Outcome),
+		"duplicate", delivery.Duplicate)
 	return delivery, err
 }
 
@@ -212,10 +217,8 @@ func (e *Engine) deliverSignal(ctx context.Context, id types.ExecutionID, name s
 func (e *Engine) classifyStoredSignal(ctx context.Context, id types.ExecutionID, name string) SignalOutcome {
 	active, err := e.executionActive(ctx, id)
 	if err != nil {
-		if e.logger != nil {
-			e.logger.Warn("classify stored signal failed; reporting it as buffered",
-				"execution_id", string(id), "signal_name", name, "err", err)
-		}
+		e.logWarn(ctx, "classify stored signal failed; reporting it as buffered",
+			"execution_id", string(id), "signal_name", name, "err", err)
 		return SignalOutcomeBuffered
 	}
 	if !active {

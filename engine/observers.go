@@ -504,8 +504,8 @@ func (e *Engine) notifyCommitOutcome(ctx context.Context, outcome CommitOutcome)
 // races a slow worker can produce one per in-flight assignment, and the
 // counter is what an operator alerts on, not the log.
 func (e *Engine) notifyCommitDiscarded(ctx context.Context, kind CommitDiscardKind, outcome CommitOutcome, lease *TaskLease) {
-	if e.logger != nil && lease != nil {
-		e.logger.Debug("result commit discarded: execution inactive",
+	if lease != nil {
+		e.logDebug(ctx, "result commit discarded: execution inactive",
 			"execution_id", string(lease.Task.ExecutionID),
 			"kind", string(kind),
 			"node", lease.Task.NodeName,

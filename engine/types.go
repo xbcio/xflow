@@ -517,6 +517,19 @@ type NodeSnapshot struct {
 	// single read surface (engine/inspect.go), not here, so that a stored
 	// snapshot never has to be rewritten to change what is publicly visible.
 	ErrorDetails map[string]any
+	// ErrorKind, ErrorCode and Retryable are the machine-readable half of the
+	// classification that produced ErrorDetails. They are copied verbatim from
+	// the EffectiveClassification bound to the terminal commit and persisted
+	// with it, so a consumer does not have to re-derive "was this transient?"
+	// from prose.
+	//
+	// Retryable is a pointer on purpose: nil means "this failure was never
+	// classified", which is a different fact from "classified, and explicitly
+	// non-retryable" (false). Collapsing the two would make an unclassified
+	// failure look like a deliberate no-retry decision.
+	ErrorKind types.ErrorKind
+	ErrorCode string
+	Retryable *bool
 	// ChildExecutionID is the child execution this node waited on, written by
 	// the sub-workflow wait transition. It deliberately outlives the wait: a
 	// finished node keeps it so an inspector can drill into the child a
@@ -579,4 +592,15 @@ type ExecutionEvent struct {
 	Status      types.ExecutionStatus `json:"status,omitempty"`
 	Error       string                `json:"error,omitempty"`
 	Data        map[string]any        `json:"data,omitempty"`
+}
+
+// cloneBoolPtr detaches a *bool from the value it was read from, so a snapshot
+// handed to a store cannot be mutated through the caller's pointer and a
+// snapshot read back cannot be mutated through the stored one.
+func cloneBoolPtr(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
 }

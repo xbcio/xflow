@@ -184,6 +184,13 @@ func (e *Engine) Rerun(ctx context.Context, req RerunRequest) (RerunResult, erro
 	}
 	res, err := e.seedRerun(ctx, seeder, req, parent, g, plan, admission, newID)
 	e.settleIdempotency(ctx, idem, err)
+	if err == nil {
+		e.logInfo(ctx, "execution rerun created",
+			"parent_execution_id", string(req.ExecutionID),
+			"execution_id", string(res.ExecutionID),
+			"from_node", req.FromNode,
+			"duplicate", res.Duplicate)
+	}
 	return res, err
 }
 

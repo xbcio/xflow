@@ -80,10 +80,7 @@ func (e *Engine) notifySubWorkflowParent(ctx context.Context, childID types.Exec
 // a lost notification as a failed execution. The reclaim backstop resolves the
 // parent node either way.
 func (e *Engine) logSubWorkflowNotifyFailure(ctx context.Context, childID types.ExecutionID, err error) {
-	if e.logger == nil {
-		return
-	}
-	e.logger.Error("sub-workflow completion notification failed",
+	e.logError(ctx, "sub-workflow completion notification failed",
 		"child_execution_id", string(childID), "err", err)
 }
 

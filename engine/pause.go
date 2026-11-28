@@ -60,8 +60,8 @@ func (e *Engine) Resume(ctx context.Context, id types.ExecutionID) error {
 	if err := pauser.ResumeExecution(ctx, id); err != nil {
 		return fmt.Errorf("resume execution %q: %w", id, err)
 	}
-	if err := e.FlushOutbox(ctx, id); err != nil && e.logger != nil {
-		e.logger.Error("resumed execution's outbox delivery deferred",
+	if err := e.FlushOutbox(ctx, id); err != nil {
+		e.logError(ctx, "resumed execution's outbox delivery deferred",
 			"execution_id", string(id), "err", err)
 	}
 	return nil

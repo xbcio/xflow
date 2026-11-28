@@ -82,10 +82,8 @@ func (e *Engine) cancelSubWorkflowChildren(ctx context.Context, id types.Executi
 		nodeName := g.NodeName(idx)
 		link, found, err := store.GetSubWorkflowLink(ctx, id, nodeName)
 		if err != nil {
-			if e.logger != nil {
-				e.logger.Error("read sub-workflow link for cancel failed",
-					"execution_id", string(id), "node_name", nodeName, "err", err)
-			}
+			e.logError(ctx, "read sub-workflow link for cancel failed",
+				"execution_id", string(id), "node_name", nodeName, "err", err)
 			errs = append(errs, fmt.Errorf("read sub-workflow link %q/%q for cancel: %w", id, nodeName, err))
 			continue
 		}
@@ -113,10 +111,8 @@ func (e *Engine) cancelSubWorkflowChild(ctx context.Context, childID types.Execu
 	if err == nil || errors.Is(err, ErrExecutionInactive) {
 		return nil
 	}
-	if e.logger != nil {
-		e.logger.Error("cancel sub-workflow child failed",
-			"child_execution_id", string(childID), "err", err)
-	}
+	e.logError(ctx, "cancel sub-workflow child failed",
+		"child_execution_id", string(childID), "err", err)
 	return fmt.Errorf("cancel sub-workflow child %q: %w", childID, err)
 }
 

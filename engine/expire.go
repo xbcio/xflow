@@ -198,6 +198,7 @@ func (e *Engine) expireExecution(ctx context.Context, id types.ExecutionID, slac
 	if err := e.ackDeadlineExpired(ctx, id); err != nil {
 		return "", err
 	}
+	e.logInfo(ctx, "execution expired", "execution_id", string(id), "outcome", string(outcome))
 	return outcome, nil
 }
 

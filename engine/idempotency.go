@@ -470,8 +470,8 @@ func (e *Engine) settleIdempotency(ctx context.Context, start idempotentStart, c
 	default:
 		return
 	}
-	if err != nil && e.logger != nil {
-		e.logger.Error("idempotency claim settle failed", "execution_id", string(start.id), "err", err)
+	if err != nil {
+		e.logError(ctx, "idempotency claim settle failed", "execution_id", string(start.id), "err", err)
 	}
 }
 

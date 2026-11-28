@@ -196,7 +196,7 @@ func (e *Engine) cacheExecutionGraph(id types.ExecutionID, g *graph.Graph) {
 // outage as a failed submission would misrepresent a still-recoverable,
 // running execution and encourage callers to create duplicates.
 func (e *Engine) flushInitialOutbox(ctx context.Context, id types.ExecutionID) {
-	if err := e.FlushOutbox(ctx, id); err != nil && e.logger != nil {
-		e.logger.Error("initial durable outbox delivery deferred", "execution_id", string(id), "err", err)
+	if err := e.FlushOutbox(ctx, id); err != nil {
+		e.logError(ctx, "initial durable outbox delivery deferred", "execution_id", string(id), "err", err)
 	}
 }

@@ -294,9 +294,16 @@ func (e *Engine) commitAcyclicNodeWithReclaimEligibility(ctx context.Context, le
 		// would leave a window in which the node is terminal with a message but
 		// no detail — permanently, since nothing recomputes it.
 		ErrorDetails: cls.Details,
-		Fatal:        fatal,
-		AdvanceTask:  advanceTask,
-		Arrivals:     arrivals,
+		// The classification rides that same transition for the same reason.
+		// An empty kind/code and a nil Retryable on a non-error commit are the
+		// "not classified" state, which is what clears a previous attempt's
+		// classification rather than leaving it to be misread as this one's.
+		ErrorKind:   cls.Kind,
+		ErrorCode:   cls.Code,
+		Retryable:   cloneBoolPtr(cls.Retryable),
+		Fatal:       fatal,
+		AdvanceTask: advanceTask,
+		Arrivals:    arrivals,
 	}
 	// A fired wait_any merge with on_others: cancel retires the branches that
 	// have not reached it. The intent rides this same fenced transition as the
@@ -322,11 +329,9 @@ func (e *Engine) commitAcyclicNodeWithReclaimEligibility(ctx context.Context, le
 				ActivationID: task.ActivationID,
 			}
 		} else if e.mergeCancelWarned.CompareAndSwap(false, true) {
-			if e.logger != nil {
-				e.logger.Warn("merge on_others: cancel degrades to detach; the state store does not commit merge-cancel intents on the folded-arrivals carrier",
-					"execution_id", string(task.ExecutionID),
-					"node_name", task.NodeName)
-			}
+			e.logWarn(ctx, "merge on_others: cancel degrades to detach; the state store does not commit merge-cancel intents on the folded-arrivals carrier",
+				"execution_id", string(task.ExecutionID),
+				"node_name", task.NodeName)
 		}
 	}
 	// Observed before the fenced transition, not after it. CommitNode makes the
@@ -358,6 +363,15 @@ func (e *Engine) commitAcyclicNodeWithReclaimEligibility(ctx context.Context, le
 	if err != nil {
 		return CommitOutcomeTransientError, fmt.Errorf("atomic commit node %q/%q: %w", task.ExecutionID, task.NodeName, err)
 	}
+	// Debug, not Info: this is one line per node commit, and the outcome is
+	// already carried by the commit metrics. It exists so an operator debugging
+	// a single execution can correlate the store verdict with the ctx's
+	// namespace/trace fields without turning on store-level logging.
+	e.logDebug(ctx, "node commit applied",
+		"execution_id", string(task.ExecutionID),
+		"node_name", task.NodeName,
+		"status", string(req.Status),
+		"outcome", string(result.Outcome))
 	e.publishCommitReceipt(ctx, req, result, cls)
 	// When the downstream work rode the commit, this transition IS the advance
 	// the separate AdvanceNode call used to perform, so the advance receipt and

@@ -257,6 +257,10 @@ func (f *fakeState) CommitNode(_ context.Context, req CommitNodeRequest) (Commit
 		PrivateOutput:       privateOutput,
 		Port:                req.Port,
 		Error:               req.Error,
+		ErrorDetails:        cloneMap(req.ErrorDetails),
+		ErrorKind:           req.ErrorKind,
+		ErrorCode:           req.ErrorCode,
+		Retryable:           cloneBoolPtr(req.Retryable),
 		CommittedLeaseToken: req.LeaseToken,
 		CommittedAttempt:    req.Attempt,
 	}

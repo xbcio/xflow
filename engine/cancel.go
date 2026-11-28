@@ -98,6 +98,7 @@ func (e *Engine) Cancel(ctx context.Context, id types.ExecutionID) error {
 	}
 	e.notifyExecutionComplete(ctx, id, types.ExecutionStatusCanceled)
 	e.EvictExecution(id)
+	e.logInfo(ctx, "execution canceled", "execution_id", string(id))
 	return nil
 }
 
