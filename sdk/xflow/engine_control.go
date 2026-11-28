@@ -194,6 +194,21 @@ func (e *Engine) Rerun(ctx context.Context, id types.ExecutionID, fromNode strin
 	return e.eng.Rerun(ctx, req)
 }
 
+// RerunWithOptions is Rerun for a caller that already holds a rerun request —
+// including PatchNodeOutputs, OverrideParams and a cross-version TargetGraph.
+// It is an embedded-engine surface only: a Remote caller reaches the same
+// fields through the request's TargetWorkflowVersion, because the server
+// compiles cross-version targets from its own registry.
+func (e *Engine) RerunWithOptions(ctx context.Context, req engine.RerunRequest) (engine.RerunResult, error) {
+	if e.executionMode == ExecutionModeTransient {
+		return engine.RerunResult{}, ErrTransientRerunUnsupported
+	}
+	if req.FromNode == "" {
+		return engine.RerunResult{}, errors.New("xflow: rerun requires a from node")
+	}
+	return e.eng.Rerun(ctx, req)
+}
+
 // RerunOption adjusts one rerun request.
 type RerunOption func(*engine.RerunRequest)
 
@@ -217,6 +232,36 @@ func RerunIncludeSuccess() RerunOption {
 func RerunIdempotencyKey(key string) RerunOption {
 	return func(req *engine.RerunRequest) {
 		req.IdempotencyKey = key
+	}
+}
+
+// RerunPatchNodeOutputs supplies results for strict ancestors of the rerun
+// point (the controlled Patch-and-Resume half). The server requires the
+// separate execution.rerun.patch scope, and the engine refuses approval, wait,
+// trigger and private-output nodes regardless of any grant.
+func RerunPatchNodeOutputs(patches map[string]engine.PatchedNodeOutput) RerunOption {
+	return func(req *engine.RerunRequest) {
+		req.PatchNodeOutputs = patches
+	}
+}
+
+// RerunOverrideParams merges these keys onto a clone of the parent's submission
+// params for the new execution. The parent is never modified. Like patches, it
+// requires execution.rerun.patch on the server.
+func RerunOverrideParams(params map[string]any) RerunOption {
+	return func(req *engine.RerunRequest) {
+		req.OverrideParams = params
+	}
+}
+
+// RerunWorkflowVersion runs a specific published version of the parent's
+// workflow instead of the graph the parent ran (cross-version patch-and-resume).
+// The Remote sends the version label; the embedded Engine needs a compiled
+// TargetGraph, which its caller supplies directly. Requires
+// execution.rerun.patch on the server.
+func RerunWorkflowVersion(version string) RerunOption {
+	return func(req *engine.RerunRequest) {
+		req.TargetWorkflowVersion = version
 	}
 }
 

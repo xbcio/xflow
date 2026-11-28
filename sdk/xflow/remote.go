@@ -590,6 +590,13 @@ func (r *Remote) executionAction(ctx context.Context, id types.ExecutionID, verb
 type remoteRerunRequest struct {
 	FromNode       string `json:"from_node"`
 	IncludeSuccess bool   `json:"include_success,omitempty"`
+	// PatchNodeOutputs / OverrideParams / WorkflowVersion are the controlled
+	// patch-and-resume half. They require the execution.rerun.patch scope on
+	// the server; the SDK does not (and cannot) decide that, so a token without
+	// it receives the same flat 403 as any other under-scoped call.
+	PatchNodeOutputs map[string]engine.PatchedNodeOutput `json:"patch_node_outputs,omitempty"`
+	OverrideParams   map[string]any                      `json:"override_params,omitempty"`
+	WorkflowVersion  string                              `json:"workflow_version,omitempty"`
 }
 
 // Rerun derives a new execution from a terminal one, starting at fromNode; see
@@ -612,14 +619,44 @@ func (r *Remote) Rerun(ctx context.Context, id types.ExecutionID, fromNode strin
 	for _, opt := range opts {
 		opt(&req)
 	}
+	return r.rerun(ctx, req)
+}
+
+// RerunWithOptions is Rerun for a caller that already holds a rerun request,
+// including the high-risk patch/override/version fields. It exists so an SDK
+// consumer does not have to grow an option for every future field; the option
+// form of Rerun stays the convenient surface and remains backwards compatible.
+//
+// TargetGraph is deliberately NOT sent: a compiled graph is process-local and
+// the server resolves cross-version targets from its own registry via
+// req.TargetWorkflowVersion. A caller that sets TargetGraph on a Remote request
+// gets the version-based path (or the parent's graph when no version is set).
+func (r *Remote) RerunWithOptions(ctx context.Context, req engine.RerunRequest) (engine.RerunResult, error) {
+	if req.ExecutionID == "" {
+		return engine.RerunResult{}, errors.New("xflow: Rerun requires an execution id")
+	}
+	if req.FromNode == "" {
+		return engine.RerunResult{}, errors.New("xflow: rerun requires a from node")
+	}
+	return r.rerun(ctx, req)
+}
+
+// rerun is the shared HTTP half of Rerun and RerunWithOptions.
+func (r *Remote) rerun(ctx context.Context, req engine.RerunRequest) (engine.RerunResult, error) {
 	headers := map[string]string{}
 	if req.IdempotencyKey != "" {
 		headers["Idempotency-Key"] = req.IdempotencyKey
 	}
 	env, err := r.send(ctx, remoteRequest{
-		method:  http.MethodPost,
-		path:    "/v1/executions/" + url.PathEscape(string(id)) + "/rerun",
-		body:    remoteRerunRequest{FromNode: req.FromNode, IncludeSuccess: req.IncludeSuccess},
+		method: http.MethodPost,
+		path:   "/v1/executions/" + url.PathEscape(string(req.ExecutionID)) + "/rerun",
+		body: remoteRerunRequest{
+			FromNode:         req.FromNode,
+			IncludeSuccess:   req.IncludeSuccess,
+			PatchNodeOutputs: req.PatchNodeOutputs,
+			OverrideParams:   req.OverrideParams,
+			WorkflowVersion:  req.TargetWorkflowVersion,
+		},
 		headers: headers,
 		// Only a keyed rerun is safe to repeat.
 		retryTransport: req.IdempotencyKey != "",
@@ -631,7 +668,12 @@ func (r *Remote) Rerun(ctx context.Context, id types.ExecutionID, fromNode strin
 	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
 		return engine.RerunResult{}, fmt.Errorf("xflow: decode rerun response: %w", err)
 	}
-	res := engine.RerunResult{ExecutionID: out.ExecutionID, QueuePosition: out.QueuePosition, Duplicate: out.Duplicate}
+	res := engine.RerunResult{
+		ExecutionID:   out.ExecutionID,
+		QueuePosition: out.QueuePosition,
+		Duplicate:     out.Duplicate,
+		PatchedNodes:  append([]string(nil), out.PatchedNodes...),
+	}
 	if out.Status == types.ExecutionStatusQueued {
 		res.Queued = true
 	}
@@ -814,47 +856,63 @@ func (e *RemoteError) Retryable() bool {
 // for Status/Code/Message/RetryAfter, and an invented correspondence would be
 // worse than none.
 func (e *RemoteError) Is(target error) bool {
-	switch target {
-	case ErrRemoteUnauthenticated:
+	if target == ErrRemoteUnauthenticated {
 		return e.Status == http.StatusUnauthorized
-	case ErrRemoteForbidden:
-		return e.Status == http.StatusForbidden
 	}
+	// A code-specific answer wins over the status class. The two 403 rows are
+	// the reason: rerun_patch_forbidden is a precise permission verdict that a
+	// caller may want to handle differently from a generic missing scope, while
+	// an unmapped 403 still reads as ErrRemoteForbidden. Keeping the mapping
+	// exclusive means errors.Is never answers "yes" to two sentinels at once.
+	if mapped, ok := e.codeSentinel(); ok {
+		return target == mapped
+	}
+	return target == ErrRemoteForbidden && e.Status == http.StatusForbidden
+}
+
+// codeSentinel maps the server's stable code to the SDK sentinel it names.
+func (e *RemoteError) codeSentinel() (error, bool) {
 	switch e.Code {
 	case "workflow_not_found", "execution_not_found", "route_not_found":
-		return target == store.ErrNotFound
+		return store.ErrNotFound, true
 	case "workflow_conflict":
-		return target == backend.ErrWorkflowConflict
+		return backend.ErrWorkflowConflict, true
 	case "idempotency_key_conflict":
-		return target == engine.ErrIdempotencyConflict
+		return engine.ErrIdempotencyConflict, true
 	case "idempotency_key_in_progress":
-		return target == engine.ErrIdempotencyInProgress
+		return engine.ErrIdempotencyInProgress, true
 	case "idempotency_unsupported":
-		return target == engine.ErrIdempotencyUnsupported
+		return engine.ErrIdempotencyUnsupported, true
 	case "workflow_concurrency_limit", "workflow_concurrency_unavailable":
-		return target == engine.ErrConcurrencyLimit
+		return engine.ErrConcurrencyLimit, true
 	case "workflow_concurrency_queue_full":
-		return target == engine.ErrConcurrencyQueueFull
+		return engine.ErrConcurrencyQueueFull, true
 	case "signal_consumed":
-		return target == engine.ErrSignalConsumed
+		return engine.ErrSignalConsumed, true
 	case "execution_not_pausable":
-		return target == engine.ErrExecutionNotPausable
+		return engine.ErrExecutionNotPausable, true
 	case "execution_not_paused":
-		return target == engine.ErrExecutionNotPaused
+		return engine.ErrExecutionNotPaused, true
 	case "execution_control_unsupported":
-		return target == engine.ErrPauseUnsupported
+		return engine.ErrPauseUnsupported, true
 	case "execution_not_rerunnable":
-		return target == engine.ErrExecutionNotRerunnable
+		return engine.ErrExecutionNotRerunnable, true
 	case "rerun_node_not_found":
-		return target == engine.ErrRerunNodeNotFound
+		return engine.ErrRerunNodeNotFound, true
 	case "rerun_upstream_incomplete":
-		return target == engine.ErrRerunUpstreamIncomplete
+		return engine.ErrRerunUpstreamIncomplete, true
 	case "rerun_graph_unsupported":
-		return target == engine.ErrRerunGraphUnsupported
+		return engine.ErrRerunGraphUnsupported, true
+	case "rerun_patch_forbidden":
+		return engine.ErrRerunPatchForbidden, true
+	case "rerun_patch_invalid":
+		return engine.ErrRerunPatchInvalid, true
+	case "rerun_port_incompatible":
+		return engine.ErrRerunPortIncompatible, true
 	case "execution_rerun_unsupported":
-		return target == engine.ErrRerunUnsupported
+		return engine.ErrRerunUnsupported, true
 	}
-	return false
+	return nil, false
 }
 
 // ErrRemoteUnauthenticated reports a token the server would not accept (401):
@@ -970,6 +1028,8 @@ type remoteSubmissionResult struct {
 	Status        types.ExecutionStatus `json:"status"`
 	QueuePosition int                   `json:"queue_position"`
 	Duplicate     bool                  `json:"duplicate"`
+	// PatchedNodes is reported only by a controlled Patch-and-Resume rerun.
+	PatchedNodes []string `json:"patched_nodes,omitempty"`
 }
 
 // remoteExecuteRequest is the body of POST /v1/workflows/{id}/execute. An

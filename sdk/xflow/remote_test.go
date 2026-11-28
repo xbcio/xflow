@@ -629,7 +629,7 @@ func TestRemoteRerunSendsFromNodeAndTheKey(t *testing.T) {
 		t.Fatalf("Rerun: %v", err)
 	}
 	want := engine.RerunResult{ExecutionID: "exec-2", Queued: true, QueuePosition: 1, Duplicate: true}
-	if res != want {
+	if !reflect.DeepEqual(res, want) {
 		t.Fatalf("Rerun result = %+v, want %+v", res, want)
 	}
 	calls := f.calls()
@@ -646,6 +646,64 @@ func TestRemoteRerunSendsFromNodeAndTheKey(t *testing.T) {
 	wantBody := map[string]any{"from_node": "node-b", "include_success": true}
 	if !reflect.DeepEqual(body, wantBody) {
 		t.Fatalf("request body = %#v, want %#v", body, wantBody)
+	}
+}
+
+func TestRemoteRerunSendsPatchOverridesVersionAndDecodesPatchedNodes(t *testing.T) {
+	f := newRemoteFakeServer(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		writeRemoteOK(t, w, http.StatusOK, map[string]any{
+			"execution_id":  "exec-2",
+			"status":        "running",
+			"duplicate":     false,
+			"patched_nodes": []string{"load", "validate"},
+		})
+	})
+	r := newRemoteForTest(t, f)
+
+	patches := map[string]engine.PatchedNodeOutput{
+		"load":     {Port: "main", Output: map[string]any{"n": 1}},
+		"validate": {Output: map[string]any{"ok": true}},
+	}
+	res, err := r.Rerun(context.Background(), "exec-1", "work",
+		RerunPatchNodeOutputs(patches),
+		RerunOverrideParams(map[string]any{"retry": true}),
+		RerunWorkflowVersion("v2"),
+	)
+	if err != nil {
+		t.Fatalf("Rerun: %v", err)
+	}
+	if !reflect.DeepEqual(res.PatchedNodes, []string{"load", "validate"}) {
+		t.Fatalf("Rerun result PatchedNodes = %v, want [load validate]", res.PatchedNodes)
+	}
+	calls := f.calls()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(calls))
+	}
+	var body map[string]any
+	if err := json.Unmarshal(calls[0].body, &body); err != nil {
+		t.Fatalf("request body: %v", err)
+	}
+	want := map[string]any{
+		"from_node": "work",
+		"patch_node_outputs": map[string]any{
+			"load":     map[string]any{"port": "main", "output": map[string]any{"n": float64(1)}},
+			"validate": map[string]any{"output": map[string]any{"ok": true}},
+		},
+		"override_params":  map[string]any{"retry": true},
+		"workflow_version": "v2",
+	}
+	if !reflect.DeepEqual(body, want) {
+		t.Fatalf("request body = %#v, want %#v", body, want)
+	}
+
+	// RerunWithOptions is the same wire path for a fully-built request.
+	if _, err := r.RerunWithOptions(context.Background(), engine.RerunRequest{
+		ExecutionID: "exec-1", FromNode: "work", PatchNodeOutputs: patches,
+	}); err != nil {
+		t.Fatalf("RerunWithOptions: %v", err)
+	}
+	if calls = f.calls(); len(calls) != 2 {
+		t.Fatalf("calls after RerunWithOptions = %d, want 2", len(calls))
 	}
 }
 
@@ -738,6 +796,9 @@ func TestRemoteErrorMappingTable(t *testing.T) {
 		{"rerun node not found", http.StatusBadRequest, "rerun_node_not_found", "", engine.ErrRerunNodeNotFound, false, false},
 		{"rerun upstream incomplete", http.StatusConflict, "rerun_upstream_incomplete", "", engine.ErrRerunUpstreamIncomplete, false, false},
 		{"rerun graph unsupported", http.StatusBadRequest, "rerun_graph_unsupported", "", engine.ErrRerunGraphUnsupported, false, false},
+		{"rerun patch forbidden", http.StatusForbidden, "rerun_patch_forbidden", "", engine.ErrRerunPatchForbidden, false, false},
+		{"rerun patch invalid", http.StatusBadRequest, "rerun_patch_invalid", "", engine.ErrRerunPatchInvalid, false, false},
+		{"rerun port incompatible", http.StatusConflict, "rerun_port_incompatible", "", engine.ErrRerunPortIncompatible, false, false},
 		{"rerun unsupported", http.StatusNotImplemented, "execution_rerun_unsupported", "", engine.ErrRerunUnsupported, false, false},
 		{"unauthenticated", http.StatusUnauthorized, "unauthorized", "", ErrRemoteUnauthenticated, false, false},
 		{"forbidden", http.StatusForbidden, "forbidden", "", ErrRemoteForbidden, false, false},
