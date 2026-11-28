@@ -2059,6 +2059,197 @@ func (r *Remote) RollbackWorkflow(ctx context.Context, id types.WorkflowID, vers
 	return out, nil
 }
 
+// RemoteWorkflowDraft is one row of the workflow draft approval flow
+// (POST/GET /v1/workflows/{id}/drafts). Definition, EditorMetadata and
+// ValidationReport are raw JSON because the server stores and returns the
+// definition as submitted; Status is one of pending_review, approved, rejected
+// or published.
+type RemoteWorkflowDraft struct {
+	DraftID          string           `json:"draft_id"`
+	WorkflowID       types.WorkflowID `json:"workflow_id"`
+	Namespace        string           `json:"namespace"`
+	Status           string           `json:"status"`
+	Definition       json.RawMessage  `json:"definition"`
+	EditorMetadata   json.RawMessage  `json:"editor_metadata,omitempty"`
+	ValidationReport json.RawMessage  `json:"validation_report,omitempty"`
+	Author           string           `json:"author"`
+	Comment          string           `json:"comment,omitempty"`
+	Reviewer         string           `json:"reviewer,omitempty"`
+	ReviewComment    string           `json:"review_comment,omitempty"`
+	ReviewedAt       *time.Time       `json:"reviewed_at,omitempty"`
+	PublishedVersion string           `json:"published_version,omitempty"`
+	PublishedAt      *time.Time       `json:"published_at,omitempty"`
+	CreatedAt        time.Time        `json:"created_at"`
+	UpdatedAt        time.Time        `json:"updated_at"`
+}
+
+// RemoteWorkflowDraftPage is one page of a workflow's drafts.
+type RemoteWorkflowDraftPage struct {
+	Drafts   []RemoteWorkflowDraft
+	Total    int64
+	Page     int
+	PageSize int
+}
+
+// RemoteWorkflowDraftPublish is the result of publishing an approved draft:
+// the settled draft and the registration result.
+type RemoteWorkflowDraftPublish struct {
+	Draft    RemoteWorkflowDraft `json:"draft"`
+	Workflow json.RawMessage     `json:"workflow"`
+}
+
+// CreateWorkflowDraft proposes a definition for workflowID. The server
+// validates it strictly, records the validation report, and parks it in
+// pending_review; nothing becomes live. editorMetadata may be nil. A validation
+// failure is returned as a *RemoteError with code workflow_validation_failed
+// and the diagnostics in Details.
+func (r *Remote) CreateWorkflowDraft(ctx context.Context, workflowID types.WorkflowID, def *types.WorkflowDef, editorMetadata any, comment string) (RemoteWorkflowDraft, error) {
+	if workflowID == "" {
+		return RemoteWorkflowDraft{}, errors.New("xflow: CreateWorkflowDraft requires a workflow id")
+	}
+	if def == nil {
+		return RemoteWorkflowDraft{}, errors.New("xflow: CreateWorkflowDraft requires a definition")
+	}
+	body := map[string]any{"definition": def}
+	if editorMetadata != nil {
+		body["editor_metadata"] = editorMetadata
+	}
+	if comment != "" {
+		body["comment"] = comment
+	}
+	env, err := r.send(ctx, remoteRequest{
+		method: http.MethodPost,
+		path:   "/v1/workflows/" + url.PathEscape(string(workflowID)) + "/drafts",
+		body:   body,
+	})
+	if err != nil {
+		return RemoteWorkflowDraft{}, err
+	}
+	var out RemoteWorkflowDraft
+	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+		return RemoteWorkflowDraft{}, fmt.Errorf("xflow: decode workflow draft: %w", err)
+	}
+	return out, nil
+}
+
+// ListWorkflowDrafts returns one page of a workflow's drafts, newest first.
+// status is optional and must be empty or one of the four statuses.
+func (r *Remote) ListWorkflowDrafts(ctx context.Context, workflowID types.WorkflowID, status string, page, pageSize int) (RemoteWorkflowDraftPage, error) {
+	if workflowID == "" {
+		return RemoteWorkflowDraftPage{}, errors.New("xflow: ListWorkflowDrafts requires a workflow id")
+	}
+	q := url.Values{}
+	if status != "" {
+		q.Set("status", status)
+	}
+	if page > 0 {
+		q.Set("page", strconv.Itoa(page))
+	}
+	if pageSize > 0 {
+		q.Set("page_size", strconv.Itoa(pageSize))
+	}
+	path := "/v1/workflows/" + url.PathEscape(string(workflowID)) + "/drafts"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	env, err := r.send(ctx, remoteRequest{method: http.MethodGet, path: path, retryTransport: true})
+	if err != nil {
+		return RemoteWorkflowDraftPage{}, err
+	}
+	var out struct {
+		Drafts   []RemoteWorkflowDraft `json:"drafts"`
+		Total    int64                 `json:"total"`
+		Page     int                   `json:"page"`
+		PageSize int                   `json:"page_size"`
+	}
+	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+		return RemoteWorkflowDraftPage{}, fmt.Errorf("xflow: decode workflow drafts: %w", err)
+	}
+	return RemoteWorkflowDraftPage{Drafts: out.Drafts, Total: out.Total, Page: out.Page, PageSize: out.PageSize}, nil
+}
+
+// GetWorkflowDraft reads one draft. A wrong workflow id or namespace is the
+// same 404 as an absent draft.
+func (r *Remote) GetWorkflowDraft(ctx context.Context, workflowID types.WorkflowID, draftID string) (RemoteWorkflowDraft, error) {
+	if workflowID == "" || draftID == "" {
+		return RemoteWorkflowDraft{}, errors.New("xflow: GetWorkflowDraft requires a workflow id and a draft id")
+	}
+	env, err := r.send(ctx, remoteRequest{
+		method:         http.MethodGet,
+		path:           workflowDraftPath(workflowID, draftID, ""),
+		retryTransport: true,
+	})
+	if err != nil {
+		return RemoteWorkflowDraft{}, err
+	}
+	var out RemoteWorkflowDraft
+	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+		return RemoteWorkflowDraft{}, fmt.Errorf("xflow: decode workflow draft: %w", err)
+	}
+	return out, nil
+}
+
+// ApproveWorkflowDraft records an approval for a pending draft. The server
+// answers 409 workflow_draft_conflict when the draft is no longer pending.
+func (r *Remote) ApproveWorkflowDraft(ctx context.Context, workflowID types.WorkflowID, draftID, comment string) (RemoteWorkflowDraft, error) {
+	return r.reviewWorkflowDraft(ctx, workflowID, draftID, "approve", comment)
+}
+
+// RejectWorkflowDraft records a rejection for a pending draft.
+func (r *Remote) RejectWorkflowDraft(ctx context.Context, workflowID types.WorkflowID, draftID, comment string) (RemoteWorkflowDraft, error) {
+	return r.reviewWorkflowDraft(ctx, workflowID, draftID, "reject", comment)
+}
+
+func (r *Remote) reviewWorkflowDraft(ctx context.Context, workflowID types.WorkflowID, draftID, action, comment string) (RemoteWorkflowDraft, error) {
+	if workflowID == "" || draftID == "" {
+		return RemoteWorkflowDraft{}, errors.New("xflow: a workflow id and a draft id are required")
+	}
+	env, err := r.send(ctx, remoteRequest{
+		method: http.MethodPost,
+		path:   workflowDraftPath(workflowID, draftID, action),
+		body: struct {
+			Comment string `json:"comment,omitempty"`
+		}{Comment: comment},
+	})
+	if err != nil {
+		return RemoteWorkflowDraft{}, err
+	}
+	var out RemoteWorkflowDraft
+	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+		return RemoteWorkflowDraft{}, fmt.Errorf("xflow: decode workflow draft: %w", err)
+	}
+	return out, nil
+}
+
+// PublishWorkflowDraft installs an approved draft as the workflow's live
+// definition. Publishing a draft that is not approved is 409
+// workflow_draft_conflict.
+func (r *Remote) PublishWorkflowDraft(ctx context.Context, workflowID types.WorkflowID, draftID string) (RemoteWorkflowDraftPublish, error) {
+	if workflowID == "" || draftID == "" {
+		return RemoteWorkflowDraftPublish{}, errors.New("xflow: PublishWorkflowDraft requires a workflow id and a draft id")
+	}
+	env, err := r.send(ctx, remoteRequest{
+		method: http.MethodPost,
+		path:   workflowDraftPath(workflowID, draftID, "publish"),
+	})
+	if err != nil {
+		return RemoteWorkflowDraftPublish{}, err
+	}
+	var out RemoteWorkflowDraftPublish
+	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+		return RemoteWorkflowDraftPublish{}, fmt.Errorf("xflow: decode workflow draft publish: %w", err)
+	}
+	return out, nil
+}
+
+func workflowDraftPath(workflowID types.WorkflowID, draftID, action string) string {
+	path := "/v1/workflows/" + url.PathEscape(string(workflowID)) + "/drafts/" + url.PathEscape(draftID)
+	if action != "" {
+		path += "/" + action
+	}
+	return path
+}
+
 // RemoteCurrentUser is GET /v1/current-user's verified identity.
 type RemoteCurrentUser struct {
 	Subject          string   `json:"subject"`
