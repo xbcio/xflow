@@ -459,6 +459,10 @@ func seedRecordsTheRerunOrigin(t *testing.T, state engine.StateStore) {
 	snap.WorkflowID = "wf-seed"
 	snap.WorkflowVersion = "v5"
 	snap.DefinitionHash = "sha256:seed"
+	// The patched-node list is immutable audit evidence: a seed that dropped it
+	// would leave an execution whose inputs include fabricated results with no
+	// record of which ones.
+	snap.PatchedNodes = []string{"load", "validate"}
 	// The registration namespace must survive the seed path too: a rerun is
 	// created only here (never through CreateExecution), and its dispatch
 	// resolves sub-workflows by this value.
@@ -507,6 +511,14 @@ func seedRecordsTheRerunOrigin(t *testing.T, state engine.StateStore) {
 	}
 	if persisted.Namespace != snap.Namespace {
 		t.Fatalf("Namespace = %q, want %q", persisted.Namespace, snap.Namespace)
+	}
+	if len(persisted.PatchedNodes) != len(snap.PatchedNodes) {
+		t.Fatalf("PatchedNodes = %v, want %v", persisted.PatchedNodes, snap.PatchedNodes)
+	}
+	for i, name := range snap.PatchedNodes {
+		if persisted.PatchedNodes[i] != name {
+			t.Fatalf("PatchedNodes[%d] = %q, want %q (in order: %v)", i, persisted.PatchedNodes[i], name, snap.PatchedNodes)
+		}
 	}
 }
 
