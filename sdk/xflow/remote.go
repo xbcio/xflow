@@ -1631,6 +1631,99 @@ func (r *Remote) Inspect(ctx context.Context, id types.ExecutionID, nodeNames ..
 	return detail, nil
 }
 
+// InspectOptions selects the optional projections of InspectWithOptions.
+//
+// The zero value is exactly Inspect's payload. Include accepts the HTTP
+// selector tokens "inputs" and "history"; Nodes is the server-side node filter.
+type InspectOptions struct {
+	Nodes   []string
+	Include []string
+}
+
+// InspectWithOptions fetches an execution with the opt-in diagnostic
+// projections. Unknown Include tokens are refused by the server with 400
+// invalid_include; the client does not silently drop them.
+func (r *Remote) InspectWithOptions(ctx context.Context, id types.ExecutionID, opts InspectOptions) (engine.ExecutionDetail, error) {
+	if id == "" {
+		return engine.ExecutionDetail{}, errors.New("xflow: InspectWithOptions requires an execution id")
+	}
+	path := "/v1/executions/" + url.PathEscape(string(id))
+	q := url.Values{}
+	if len(opts.Nodes) > 0 {
+		q.Set("nodes", strings.Join(opts.Nodes, ","))
+	}
+	if len(opts.Include) > 0 {
+		q.Set("include", strings.Join(opts.Include, ","))
+	}
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	env, err := r.send(ctx, remoteRequest{method: http.MethodGet, path: path, retryTransport: true})
+	if err != nil {
+		return engine.ExecutionDetail{}, err
+	}
+	var detail engine.ExecutionDetail
+	if err := json.Unmarshal(env.envelope.Data, &detail); err != nil {
+		return engine.ExecutionDetail{}, fmt.Errorf("xflow: decode execution detail: %w", err)
+	}
+	return detail, nil
+}
+
+// RemoteChildExecution is one row of GET /v1/executions/{id}/children.
+type RemoteChildExecution struct {
+	ExecutionID types.ExecutionID     `json:"execution_id"`
+	WorkflowID  types.WorkflowID      `json:"workflow_id"`
+	Status      types.ExecutionStatus `json:"status"`
+	TriggerKind string                `json:"trigger_kind"`
+	ParentNode  string                `json:"parent_node"`
+	RerunFrom   string                `json:"rerun_from"`
+	CreatedAt   *time.Time            `json:"created_at"`
+	FinishedAt  *time.Time            `json:"finished_at"`
+}
+
+// RemoteChildExecutionPage is one page of a parent's children plus the total
+// permitted set.
+type RemoteChildExecutionPage struct {
+	Children []RemoteChildExecution
+	Total    int
+	Page     int
+	PageSize int
+}
+
+// ListChildExecutions returns one page of an execution's children — the merged
+// live and durable view. Page is 1-based; pageSize <= 0 lets the server apply
+// its default.
+func (r *Remote) ListChildExecutions(ctx context.Context, parentID types.ExecutionID, page, pageSize int) (RemoteChildExecutionPage, error) {
+	if parentID == "" {
+		return RemoteChildExecutionPage{}, errors.New("xflow: ListChildExecutions requires an execution id")
+	}
+	q := url.Values{}
+	if page > 0 {
+		q.Set("page", strconv.Itoa(page))
+	}
+	if pageSize > 0 {
+		q.Set("page_size", strconv.Itoa(pageSize))
+	}
+	path := "/v1/executions/" + url.PathEscape(string(parentID)) + "/children"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	env, err := r.send(ctx, remoteRequest{method: http.MethodGet, path: path, retryTransport: true})
+	if err != nil {
+		return RemoteChildExecutionPage{}, err
+	}
+	var out struct {
+		Children []RemoteChildExecution `json:"children"`
+		Total    int                    `json:"total"`
+		Page     int                    `json:"page"`
+		PageSize int                    `json:"page_size"`
+	}
+	if err := json.Unmarshal(env.envelope.Data, &out); err != nil {
+		return RemoteChildExecutionPage{}, fmt.Errorf("xflow: decode child executions: %w", err)
+	}
+	return RemoteChildExecutionPage{Children: out.Children, Total: out.Total, Page: out.Page, PageSize: out.PageSize}, nil
+}
+
 // InspectNodes returns an execution detail with the named nodes only, filtered
 // server-side via ?nodes=a,b. When no names are given it behaves like Inspect
 // with no filter.
