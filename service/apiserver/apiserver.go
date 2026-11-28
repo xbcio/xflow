@@ -287,6 +287,18 @@ type Config struct {
 	// bound, like the local API rate mode: it protects one replica from a
 	// tenant's fan-out rather than enforcing a fleet-wide quota.
 	MaxActiveExecutionsPerNamespace int
+	// ResumeCallbackKey is the HMAC-SHA256 key used to sign one-time
+	// xflow.wait/xflow.approval resume callback URLs. Nil or shorter than 16
+	// bytes leaves the feature unsupported: both the mint and the public
+	// consume route fail closed with 501 resume_callback_unsupported. The key
+	// is never logged, returned, or written to an execution record.
+	ResumeCallbackKey []byte
+	// PublicBaseURL is the externally reachable base URL used to build
+	// callback_url in the mint response (for example https://api.example.com).
+	// It is optional: when empty the server derives the base from the mint
+	// request's scheme and Host, which is correct behind a trusted reverse
+	// proxy but cannot be verified by the server.
+	PublicBaseURL string
 
 	// Production turns on the production posture gate in New: the server
 	// refuses to start unless every ProductionRequirement is met. Off by
@@ -461,6 +473,8 @@ func New(cfg Config, opts ...Option) (*APIServer, error) {
 	ctrlModule.paramValidation = cfg.ParamValidation.OrDefault()
 	ctrlModule.paramValidationMetrics = metrics.NewParamValidationMetrics(cfg.Metrics)
 	ctrlModule.descriptorLookup = execution.RegistryDescriptorLookup
+	ctrlModule.resumeCallbackKey = append([]byte(nil), cfg.ResumeCallbackKey...)
+	ctrlModule.publicBaseURL = cfg.PublicBaseURL
 	admission, err := apiAdmissionFor(cfg, s.cp)
 	if err != nil {
 		return nil, err
@@ -561,6 +575,16 @@ func New(cfg Config, opts ...Option) (*APIServer, error) {
 		// route above, so "this process serves webhook routes" has one answer.
 		ctrlModule.webhookRoutesHosted = true
 	}
+	// The public resume-callback route is mounted unconditionally so the path
+	// shape is stable across deployments. Without a usable HMAC key (or a store
+	// with the single-use nonce capability) every request fails closed with 501
+	// resume_callback_unsupported; a 404 would read as "this server is older
+	// than the URL", which is a different and misleading answer.
+	cb := newResumeCallbackModule(s.cp)
+	cb.key = append([]byte(nil), cfg.ResumeCallbackKey...)
+	cb.admission = admission
+	cb.log = cfg.Logger
+	s.modules = append(s.modules, cb)
 	return s, nil
 }
 

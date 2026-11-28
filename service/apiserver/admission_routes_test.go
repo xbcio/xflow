@@ -98,6 +98,14 @@ var admissionRoutes = append([]admissionRouteRow{
 		class: routeClassExecution, sample: "DELETE /v1/executions/exec-missing/signals/sig", bare: true,
 	},
 	{
+		name: "resume-callback-mint", method: http.MethodPost, pattern: PathExecutionCallbacks,
+		class: routeClassExecution, sample: "POST /v1/executions/exec-missing/callbacks", bare: true,
+	},
+	{
+		name: "resume-callback-consume", method: http.MethodPost, pattern: PathResumeCallback,
+		class: routeClassWebhook, provedBy: "TestResumeCallbackRateLimited",
+	},
+	{
 		name: "cancel", method: http.MethodPost, pattern: PathExecutionCancel,
 		class: routeClassExecution, sample: "POST /v1/executions/exec-missing/cancel", bare: true,
 	},

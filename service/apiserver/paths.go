@@ -86,7 +86,17 @@ const (
 	PathExecutionRerun      = "/v1/executions/{id}/rerun"
 	PathExecutionSignals    = "/v1/executions/{id}/signals"
 	PathExecutionSignalByID = "/v1/executions/{id}/signals/{name}"
-	PathExecutionWait       = "/v1/executions/{id}/wait"
+	// PathExecutionCallbacks mints a signed, one-time resume callback URL for a
+	// waiting node. It is authenticated (execution.signal) and scoped to the
+	// caller's namespace; the mint response carries a bearer-like token that
+	// must never be logged.
+	PathExecutionCallbacks = "/v1/executions/{id}/callbacks"
+	// PathResumeCallback is the public one-time consume route. It is mounted
+	// OUTSIDE the authz wrapper because the signed token is its authentication,
+	// mirroring PathWebhookEntry; the token is single-use through
+	// engine.ResumeNonceStore.
+	PathResumeCallback = "/v1/callbacks/resume/{token}"
+	PathExecutionWait  = "/v1/executions/{id}/wait"
 	// PathExecutionEvents is the resumable Server-Sent Events stream of node
 	// and execution lifecycle events. It is a read (OpExecutionRead) and is
 	// deliberately not part of the execute admission pool; it has its own
@@ -235,6 +245,8 @@ var UserFacingPaths = []string{
 	PathExecutionRerun,
 	PathExecutionSignals,
 	PathExecutionSignalByID,
+	PathExecutionCallbacks,
+	PathResumeCallback,
 	PathExecutionWait,
 	PathExecutionEvents,
 

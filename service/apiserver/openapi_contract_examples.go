@@ -294,8 +294,9 @@ func ExampleRerunExecutionRequest() any {
 		PatchNodeOutputs: map[string]engine.PatchedNodeOutput{
 			"Load": {Port: "main", Output: map[string]any{"order_id": "o-1"}},
 		},
-		OverrideParams:  map[string]any{"retry": true},
-		WorkflowVersion: "v2",
+		OverrideParams:        map[string]any{"retry": true},
+		WorkflowVersion:       "v2",
+		AllowCyclicCheckpoint: true,
 	}
 }
 
@@ -327,6 +328,29 @@ func ExampleSignalResponse(outcome engine.SignalOutcome) any {
 // Idempotency-Key retry.
 func ExampleSignalResponseDuplicate(outcome engine.SignalOutcome) any {
 	return newSignalResponse(engine.SignalDelivery{Outcome: outcome, Duplicate: true})
+}
+
+// ExampleResumeCallbackCreateRequest builds the mint request body with the
+// optional signal and an explicit ttl.
+func ExampleResumeCallbackCreateRequest() any {
+	return resumeCallbackRequest{Node: "wait_approval", SignalName: "approval", TTL: callbackTTL(time.Hour)}
+}
+
+// ExampleResumeCallbackResponse builds the mint response so the contract
+// validates the real token/url/expiry shape the handler writes.
+func ExampleResumeCallbackResponse() any {
+	return resumeCallbackResponse{
+		Token:       "eyJ-unsigned-example.signature",
+		CallbackURL: "https://api.example.com/v1/callbacks/resume/eyJ-unsigned-example.signature",
+		ExpiresAt:   time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC),
+		SignalName:  "approval",
+		Node:        "wait_approval",
+	}
+}
+
+// ExampleResumeCallbackDeliveryResponse builds the public consume response.
+func ExampleResumeCallbackDeliveryResponse() any {
+	return resumeCallbackDeliveryResponse{ExecutionID: "exec-01H8XG", SignalName: "approval", Status: "delivered"}
 }
 
 // ExampleExecuteWorkflowRequest builds an executeWorkflowRequest (POST

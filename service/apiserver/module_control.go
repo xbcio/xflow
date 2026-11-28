@@ -129,6 +129,12 @@ type workflowControlModule struct {
 	// first requests from racing two caches into existence.
 	overviewOnce  sync.Once
 	overviewCache *overviewCache
+	// resumeCallbackKey signs one-time resume callback URLs. Nil or shorter
+	// than minResumeCallbackKeyBytes leaves the mint route fail-closed.
+	resumeCallbackKey []byte
+	// publicBaseURL is the externally reachable base for callback_url. Empty
+	// means derive it from the mint request.
+	publicBaseURL string
 }
 
 // overviewCacheFor returns the module's overview cache, creating it on first
@@ -273,6 +279,7 @@ func (m *workflowControlModule) RegisterHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+PathExecutionWait, wrap("execution.read", m.handleWaitByID))
 	mux.HandleFunc("GET "+PathExecutionEvents, wrap("execution.read", m.handleExecutionEventsByID))
 	mux.HandleFunc("POST "+PathExecutionSignals, wrap("execution.signal", m.handleSignalByID))
+	mux.HandleFunc("POST "+PathExecutionCallbacks, wrap(OpExecutionSignal, m.handleCreateResumeCallbackByID))
 	mux.HandleFunc("POST "+PathExecutionCancel, wrap("execution.cancel", m.handleCancelByID))
 	mux.HandleFunc("POST "+PathExecutionPause, wrap("execution.pause", m.handlePauseByID))
 	mux.HandleFunc("POST "+PathExecutionResume, wrap("execution.resume", m.handleResumeByID))
@@ -429,6 +436,7 @@ func (m *workflowControlModule) registerAuthzRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+PathExecutionWait, authz(OpExecutionRead, false, m.handleWaitByID, execIDResolver("wait")))
 	mux.HandleFunc("GET "+PathExecutionEvents, authz(OpExecutionRead, false, m.handleExecutionEventsByID, execIDResolver("events")))
 	mux.HandleFunc("POST "+PathExecutionSignals, authz(OpExecutionSignal, true, m.handleSignalByID, execIDResolver("signals")))
+	mux.HandleFunc("POST "+PathExecutionCallbacks, authz(OpExecutionSignal, true, m.handleCreateResumeCallbackByID, execIDResolver("callbacks")))
 	// §9.1: revoke-signal → DELETE /v1/executions/{id}/signals/{name}. The Op
 	// (execution.revoke) is unchanged; the audit-target resource string now
 	// mirrors the new path (execution/{id}/signals/{name}) so the audit row is
@@ -558,6 +566,10 @@ func (m *workflowControlModule) handleWaitByID(w http.ResponseWriter, r *http.Re
 
 func (m *workflowControlModule) handleSignalByID(w http.ResponseWriter, r *http.Request) {
 	m.handleSignal(w, r, types.ExecutionID(r.PathValue("id")))
+}
+
+func (m *workflowControlModule) handleCreateResumeCallbackByID(w http.ResponseWriter, r *http.Request) {
+	m.handleCreateResumeCallback(w, r, types.ExecutionID(r.PathValue("id")))
 }
 
 func (m *workflowControlModule) handleCancelByID(w http.ResponseWriter, r *http.Request) {
@@ -4513,12 +4525,13 @@ func (m *workflowControlModule) handleRerun(w http.ResponseWriter, r *http.Reque
 	// that cannot be read leaves the child unattributed rather than guessing.
 	ctx = m.withParentWorkflowDef(ctx, id)
 	engineReq := engine.RerunRequest{
-		ExecutionID:      id,
-		FromNode:         req.FromNode,
-		IncludeSuccess:   req.IncludeSuccess,
-		IdempotencyKey:   idemKey,
-		PatchNodeOutputs: req.PatchNodeOutputs,
-		OverrideParams:   req.OverrideParams,
+		ExecutionID:           id,
+		FromNode:              req.FromNode,
+		IncludeSuccess:        req.IncludeSuccess,
+		AllowCyclicCheckpoint: req.AllowCyclicCheckpoint,
+		IdempotencyKey:        idemKey,
+		PatchNodeOutputs:      req.PatchNodeOutputs,
+		OverrideParams:        req.OverrideParams,
 	}
 	if req.WorkflowVersion != "" {
 		// Cross-version patch-and-resume: the engine has no registry, so this
@@ -4566,7 +4579,8 @@ func (m *workflowControlModule) handleRerun(w http.ResponseWriter, r *http.Reque
 // prefix. An ordinary rerun of the same graph with the parent's own inputs does
 // not.
 func rerunRequestsHighRiskWork(req rerunRequest) bool {
-	return len(req.PatchNodeOutputs) > 0 || len(req.OverrideParams) > 0 || req.WorkflowVersion != ""
+	return len(req.PatchNodeOutputs) > 0 || len(req.OverrideParams) > 0 ||
+		req.WorkflowVersion != "" || req.AllowCyclicCheckpoint
 }
 
 // authorizeRerunPatch decides the body-dependent patch operation.
@@ -4702,6 +4716,11 @@ type rerunRequest struct {
 	// definition against a fabricated prefix is the combination this gate
 	// exists for.
 	WorkflowVersion string `json:"workflow_version,omitempty"`
+	// AllowCyclicCheckpoint opts a cyclic graph into a checkpoint rerun. It is
+	// refused by default and carries the same execution.rerun.patch grant as
+	// the other high-risk rerun forms: it is an explicit bypass of the graph
+	// shape the ordinary rerun refuses.
+	AllowCyclicCheckpoint bool `json:"allow_cyclic_checkpoint,omitempty"`
 }
 
 // rerunExecutionResponse reports the execution a rerun created.

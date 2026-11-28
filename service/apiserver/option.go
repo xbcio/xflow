@@ -36,6 +36,24 @@ func WithControlPlane(cp *control.ControlPlane) Option {
 	}
 }
 
+// WithResumeCallbackKey sets the HMAC key for one-time resume callback URLs.
+// The key must be at least 16 bytes; an empty or shorter key leaves the feature
+// fail-closed with 501 resume_callback_unsupported rather than signing with a
+// weak secret. The caller's slice is copied.
+func WithResumeCallbackKey(key []byte) Option {
+	return func(s *APIServer) {
+		s.cfg.ResumeCallbackKey = append([]byte(nil), key...)
+	}
+}
+
+// WithPublicBaseURL sets the externally reachable base URL used in minted
+// callback URLs. It is optional; see Config.PublicBaseURL.
+func WithPublicBaseURL(base string) Option {
+	return func(s *APIServer) {
+		s.cfg.PublicBaseURL = base
+	}
+}
+
 // WithManagement registers the management (ops read-only) module. Opt-in:
 // management is NOT registered by default to avoid exposing the runner
 // directory, leader state, and execution inspect surface without an auth

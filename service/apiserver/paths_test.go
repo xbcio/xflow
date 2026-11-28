@@ -155,6 +155,11 @@ var guardSamples = []guardSample{
 	{"PathExecutionRerun", PathExecutionRerun, http.MethodPost, "/v1/executions/ex-1/rerun"},
 	{"PathExecutionSignals", PathExecutionSignals, http.MethodPost, "/v1/executions/ex-1/signals"},
 	{"PathExecutionSignalByID", PathExecutionSignalByID, http.MethodDelete, "/v1/executions/ex-1/signals/s1"},
+	{"PathExecutionCallbacks", PathExecutionCallbacks, http.MethodPost, "/v1/executions/ex-1/callbacks"},
+	// The public resume route is authenticated by its signed token, not by the
+	// authz wrapper. The sample's token is deliberately invalid, so the
+	// behavioral guard sees the route's own 401 rather than a 404.
+	{"PathResumeCallback", PathResumeCallback, http.MethodPost, "/v1/callbacks/resume/not-a-token"},
 	{"PathExecutionWait", PathExecutionWait, http.MethodGet, "/v1/executions/ex-1/wait"},
 	{"PathExecutionEvents", PathExecutionEvents, http.MethodGet, "/v1/executions/ex-1/events"},
 
@@ -224,11 +229,12 @@ func newFullGuardMux(t *testing.T) *http.ServeMux {
 	dir := t.TempDir()
 	as := store.NewArtifactStore(objectstore.NewFSStore(dir), &memArtifactIndex{})
 	srv, err := New(Config{
-		PrincipalAuth: staticPrincipalAuth{err: ErrWorkflowUnauthenticated},
-		Authorizer:    ScopeAuthorizer{},
-		AuditSink:     NewInMemoryAuditSink(),
-		Supplies:      memstore.New(),
-		Artifacts:     as,
+		PrincipalAuth:     staticPrincipalAuth{err: ErrWorkflowUnauthenticated},
+		Authorizer:        ScopeAuthorizer{},
+		AuditSink:         NewInMemoryAuditSink(),
+		Supplies:          memstore.New(),
+		Artifacts:         as,
+		ResumeCallbackKey: []byte("guard-callback-key-0123456789"),
 	}, WithManagement())
 	if err != nil {
 		t.Fatalf("apiserver.New: %v", err)
