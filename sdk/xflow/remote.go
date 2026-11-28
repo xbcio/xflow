@@ -1,6 +1,7 @@
 package xflow
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -1466,6 +1467,125 @@ const (
 
 // remoteWaitUntilMax mirrors the server's ?timeout= cap on the wait route.
 const remoteWaitUntilMax = 10 * time.Minute
+
+// StreamExecutionEvents opens GET /v1/executions/{id}/events and exposes the
+// Server-Sent Events stream as a channel of engine.ExecutionStreamEvent.
+//
+// lastEventID resumes strictly after that event; an empty value replays the
+// server's retained tail. The channel is closed when the server ends the
+// stream (the terminal execution event), the underlying connection ends, or
+// ctx is canceled. A failure to establish the stream is returned as an error;
+// a mid-stream transport failure closes the channel — the caller reconnects
+// with the last id it received.
+func (r *Remote) StreamExecutionEvents(ctx context.Context, executionID types.ExecutionID, lastEventID string) (<-chan engine.ExecutionStreamEvent, error) {
+	if executionID == "" {
+		return nil, errors.New("xflow: StreamExecutionEvents requires an execution id")
+	}
+	path := "/v1/executions/" + url.PathEscape(string(executionID)) + "/events"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, r.endpoint+path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("xflow: build event stream request: %w", err)
+	}
+	httpReq.Header.Set("Accept", "text/event-stream")
+	if r.token != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+r.token)
+	}
+	if lastEventID != "" {
+		httpReq.Header.Set("Last-Event-ID", lastEventID)
+	}
+
+	resp, err := r.client.Do(httpReq)
+	if err != nil {
+		return nil, &remoteTransportError{err: fmt.Errorf("xflow: remote GET %s: %w", path, err)}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		var env remoteEnvelope
+		decoded := json.Unmarshal(raw, &env) == nil && env.Code != ""
+		return nil, remoteErrorFrom(resp, raw, decoded, env)
+	}
+	if contentType := resp.Header.Get("Content-Type"); !strings.HasPrefix(contentType, "text/event-stream") {
+		_ = resp.Body.Close()
+		return nil, &RemoteError{
+			Status:  resp.StatusCode,
+			Message: fmt.Sprintf("unexpected event stream content type %q", contentType),
+		}
+	}
+
+	out := make(chan engine.ExecutionStreamEvent, 16)
+	go func() {
+		defer close(out)
+		defer resp.Body.Close()
+		readRemoteSSE(ctx, resp.Body, out)
+	}()
+	return out, nil
+}
+
+// readRemoteSSE parses SSE frames (id/event/data, comments and blank-line
+// dispatch) and forwards each event until the body or ctx ends.
+func readRemoteSSE(ctx context.Context, body io.Reader, out chan<- engine.ExecutionStreamEvent) {
+	reader := bufio.NewReader(body)
+	var id, eventName string
+	var data []string
+
+	dispatch := func() bool {
+		if len(data) == 0 {
+			return true
+		}
+		payload := strings.Join(data, "\n")
+		var event engine.ExecutionStreamEvent
+		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+			return true // a malformed frame is dropped; the stream stays live
+		}
+		if event.ID == "" {
+			event.ID = id
+		}
+		if event.Type == "" && eventName != "" {
+			event.Type = engine.ExecutionStreamEventType(eventName)
+		}
+		select {
+		case out <- event:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+
+	for {
+		line, readErr := reader.ReadString('\n')
+		if len(line) > 0 {
+			line = strings.TrimRight(line, "\r\n")
+			switch {
+			case line == "":
+				if !dispatch() {
+					return
+				}
+				id, eventName, data = "", "", nil
+			case strings.HasPrefix(line, ":"):
+				// keepalive comment
+			case strings.HasPrefix(line, "id:"):
+				id = strings.TrimSpace(line[len("id:"):])
+			case strings.HasPrefix(line, "event:"):
+				eventName = strings.TrimSpace(line[len("event:"):])
+			case strings.HasPrefix(line, "data:"):
+				data = append(data, strings.TrimPrefix(line[len("data:"):], " "))
+			}
+		}
+		if readErr != nil {
+			// A frame that ended without a trailing blank line is still a frame.
+			if len(data) > 0 {
+				dispatch()
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+	}
+}
 
 // Inspect returns execution and node status details for audit and UI flows.
 //
