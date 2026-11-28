@@ -790,6 +790,10 @@ func (s *memoryState) createExecutionLocked(e *engine.ExecutionSnapshot) {
 	delete(s.rolledBack, e.ID)
 	delete(s.mirrorConflict, e.ID)
 	cp := *e
+	// The patched-node list is immutable audit data, so the stored snapshot
+	// gets its own slice: a caller mutating the request must not rewrite the
+	// execution's record of which results were fabricated.
+	cp.PatchedNodes = append([]string(nil), e.PatchedNodes...)
 	// The execution's clock belongs to the backend, not to the caller: every
 	// store stamps creation so the inspect API can time a run even when the
 	// submission carried no client timestamp. A snapshot that already carries
@@ -914,6 +918,7 @@ func (s *memoryState) GetExecution(_ context.Context, id types.ExecutionID) (*en
 		return nil, nil
 	}
 	cp := entry.snap
+	cp.PatchedNodes = append([]string(nil), entry.snap.PatchedNodes...)
 	return &cp, nil
 }
 

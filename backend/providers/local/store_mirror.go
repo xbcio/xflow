@@ -631,6 +631,13 @@ func buildMirrorExecutionRecord(ctx context.Context, e *engine.ExecutionSnapshot
 		}
 		rec.Runtime = runtimeJSON
 	}
+	if len(e.PatchedNodes) > 0 {
+		patchedJSON, err := json.Marshal(e.PatchedNodes)
+		if err != nil {
+			return nil, fmt.Errorf("marshal patched nodes for %q: %w", e.ID, err)
+		}
+		rec.PatchedNodes = patchedJSON
+	}
 	rec.TraceID = e.TraceID
 	rec.SpanID = e.SpanID
 	return rec, nil
@@ -746,6 +753,13 @@ func (s *memoryState) buildSeededExecutionRecord(ctx context.Context, status typ
 			s.logMirrorEncodeFailure(snap.ID, "runtime", err)
 		} else {
 			rec.Runtime = runtimeJSON
+		}
+	}
+	if len(snap.PatchedNodes) > 0 {
+		if patchedJSON, err := json.Marshal(snap.PatchedNodes); err != nil {
+			s.logMirrorEncodeFailure(snap.ID, "patched_nodes", err)
+		} else {
+			rec.PatchedNodes = patchedJSON
 		}
 	}
 	return rec
