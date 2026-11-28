@@ -59,6 +59,20 @@ func signalIdemIndexKey(t namespace.Namespace, id types.ExecutionID) string {
 	return execKey(t, id, "sig_idem_keys")
 }
 
+// eventsKey is the execution's bounded append-only event log behind the
+// resumable SSE endpoint. It is written by AppendExecutionEvent (XADD
+// MAXLEN ~ 200) and read by StreamExecutionEvents.
+//
+// It shares the execution's {id} hash tag and its retention: every append
+// re-EXPIREs the key with getExecTTL, and completion-time shortening brings it
+// down to the completion TTL for a transient execution. It is part of
+// createdExecutionKeys so rollback and completion shortening cover it even
+// though creation itself writes nothing to it (DEL/EXPIRE on an absent key is
+// a no-op).
+func eventsKey(t namespace.Namespace, id types.ExecutionID) string {
+	return execKey(t, id, "events")
+}
+
 // activityAtKey is the execution's activity clock: the wall time of the newest
 // node lease acquisition, lease renewal, or accepted node commit. It is the
 // second half of the orphan-reclaim age anchor (see engine.DefaultOrphanReclaimGrace):

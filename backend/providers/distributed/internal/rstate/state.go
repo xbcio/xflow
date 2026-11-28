@@ -691,7 +691,9 @@ func (s *Store) refreshTransientTTL(_ context.Context, _ types.ExecutionID, _ ..
 }
 
 // createdExecutionKeys enumerates every key createExecution writes for an
-// execution, before any node/outbox transition runs. Creation used to enumerate
+// execution, before any node/outbox transition runs, plus the append-only event
+// stream whose first write comes from the first streamed transition. Creation
+// used to enumerate
 // its optional keys inline while cleanupCreatedExecution and completion-time TTL
 // shortening each re-derived the set by hand; the three drifted, so scope/
 // parent/parent_node/depth/rerun_from were written but never rolled back or
@@ -747,6 +749,10 @@ func createdExecutionKeys(t namespace.Namespace, id types.ExecutionID, g *graph.
 		// The index of signal idempotency keys. The per-key keys themselves are
 		// dynamic; cleanup and completion shortening read this set to reach them.
 		signalIdemIndexKey(t, id),
+		// The bounded event stream. Creation writes nothing here, but the first
+		// AppendExecutionEvent does, and it must be rolled back and shortened
+		// with the rest of the execution's keys.
+		eventsKey(t, id),
 	}
 	if g == nil {
 		return keys

@@ -264,6 +264,16 @@ var absentWriteCases = map[string]absentCase{
 	"PublishExecutionEvent": func(ctx context.Context, h *absentHarness, id types.ExecutionID) {
 		_ = h.s.PublishExecutionEvent(ctx, engine.ExecutionEvent{ExecutionID: id, Status: types.ExecutionStatusTimeout})
 	},
+	// The event log is its own bounded stream key, written by the first
+	// append. It must not create the execution's status key on the way.
+	"AppendExecutionEvent": func(ctx context.Context, h *absentHarness, id types.ExecutionID) {
+		_, _ = h.s.AppendExecutionEvent(ctx, engine.ExecutionStreamEvent{
+			Type:        engine.ExecutionStreamEventNodeClaimed,
+			ExecutionID: id,
+			Node:        "a",
+			Timestamp:   time.Now(),
+		})
+	},
 
 	// The sweepers take no execution; they reach one through state they find. Each
 	// case plants the dangling state for the ID and lets the sweep act on it.
@@ -351,6 +361,7 @@ var exemptStoreMethods = map[string]string{
 	"PeekResumeTarget":           "reader",
 	"ConcurrencyQueuePosition":   "reader",
 	"WatchExecution":             "subscribes to the done channel",
+	"StreamExecutionEvents":      "subscribes to and replays the bounded event stream; writes nothing",
 
 	// Batch-item blobs. ExternalizeItems writes a blob and its link under the
 	// execution's key space, never a status key, and does nothing at all (no
