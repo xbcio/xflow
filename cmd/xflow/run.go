@@ -39,6 +39,50 @@ addresses an existing <run-id>.`,
 	cmd.AddCommand(newRunResumeCommand(a))
 	cmd.AddCommand(newRunRerunCommand(a))
 	cmd.AddCommand(newRunChildrenCommand(a))
+	cmd.AddCommand(newRunCallbackCommand(a))
+	return cmd
+}
+
+func newRunCallbackCommand(a *app) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "callback",
+		Short: "Manage one-time resume callback URLs",
+	}
+	cmd.AddCommand(newRunCallbackCreateCommand(a))
+	return cmd
+}
+
+func newRunCallbackCreateCommand(a *app) *cobra.Command {
+	var node, signalName string
+	var ttl time.Duration
+	cmd := &cobra.Command{
+		Use:   "create <run-id> --node <node>",
+		Short: "Mint a one-time signed resume callback URL",
+		Long: `Mint a signed URL that delivers one signal to a waiting node.
+
+The URL is single-use: the first successful POST consumes its nonce, and every
+replay is refused. The token is a credential — do not log it or share it beyond
+the callback sender.`,
+		Args: exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if node == "" {
+				return usageError("--node is required", "Pass the waiting node's name, e.g. --node wait_approval.")
+			}
+			remote, err := a.remote()
+			if err != nil {
+				return err
+			}
+			defer remote.Stop()
+			res, err := remote.CreateResumeCallback(cmd.Context(), types.ExecutionID(args[0]), node, signalName, ttl)
+			if err != nil {
+				return fromRemoteError(err)
+			}
+			return a.emit(res)
+		},
+	}
+	cmd.Flags().StringVar(&node, "node", "", "Waiting node the callback resumes (required)")
+	cmd.Flags().StringVar(&signalName, "signal", "", "Signal name (default: resolve the node's own signal)")
+	cmd.Flags().DurationVar(&ttl, "ttl", time.Hour, "Token lifetime (maximum 168h)")
 	return cmd
 }
 
