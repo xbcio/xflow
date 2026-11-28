@@ -45,6 +45,15 @@ type memoryState struct {
 	replayReceipts map[types.ExecutionID]map[string]*memoryReplayReceipt
 	replayEntryIdx map[types.ExecutionID]map[string]string
 	outputs        map[string]map[string]any // key: execID+"/"+name
+	// Diagnostic snapshots are separate from outputs and node snapshots: they
+	// are opt-in, and keeping them out of the hot-path maps preserves the same
+	// property rstate's dedicated keys have.
+	nodeInputs  map[string]map[string]any              // key: execID+"/"+name
+	nodeHistory map[string][]engine.NodeAttemptSummary // key: execID+"/"+name
+	// children is the live parent→child index. It is rebuilt from
+	// createExecutionLocked; the durable SQL mirror is the completeness
+	// backstop once a child's in-memory records are gone.
+	children map[types.ExecutionID][]types.ExecutionID
 	// privateOutputs is an execution-local, monotonic privacy marker for runtime
 	// output keys. It is separate from nodes because group and entry exits have
 	// runtime outputs without necessarily materializing a NodeSnapshot.
@@ -184,6 +193,9 @@ func newMemoryState() *memoryState {
 		replayReceipts:         make(map[types.ExecutionID]map[string]*memoryReplayReceipt),
 		replayEntryIdx:         make(map[types.ExecutionID]map[string]string),
 		outputs:                make(map[string]map[string]any),
+		nodeInputs:             make(map[string]map[string]any),
+		nodeHistory:            make(map[string][]engine.NodeAttemptSummary),
+		children:               make(map[types.ExecutionID][]types.ExecutionID),
 		privateOutputs:         make(map[string]bool),
 		suspended:              make(map[string]*types.SuspendSpec),
 		signals:                make(map[string]map[string]any),
@@ -789,6 +801,9 @@ func (s *memoryState) createExecutionLocked(e *engine.ExecutionSnapshot) {
 		cp.UpdatedAt = cp.CreatedAt
 	}
 	s.executions[e.ID] = &execEntry{snap: cp}
+	if cp.ParentID != "" {
+		s.indexChildExecutionLocked(cp.ParentID, cp.ID)
+	}
 	if !cp.Deadline.IsZero() {
 		s.deadlines[e.ID] = cp.Deadline
 	}

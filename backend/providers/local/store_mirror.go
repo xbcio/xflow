@@ -578,12 +578,15 @@ func buildMirrorExecutionRecord(ctx context.Context, e *engine.ExecutionSnapshot
 		ns = string(namespace.FromContext(ctx))
 	}
 	rec := &store.ExecutionRecord{
-		ExecutionID: e.ID,
-		Namespace:   ns,
-		Status:      status,
-		TriggerKind: engine.ExecutionTriggerKind(e),
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ExecutionID:       e.ID,
+		Namespace:         ns,
+		Status:            status,
+		TriggerKind:       engine.ExecutionTriggerKind(e),
+		ParentExecutionID: e.ParentID,
+		ParentNode:        e.ParentNode,
+		RerunFrom:         e.RerunFrom,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 	// The compiled graph's size is the node-progress denominator; a nil graph is
 	// UNKNOWN (0), not "zero nodes".
@@ -699,14 +702,17 @@ func (s *memoryState) mirrorSeededEntryExecution(ctx context.Context, req engine
 func (s *memoryState) buildSeededExecutionRecord(ctx context.Context, status types.ExecutionStatus, snap *engine.ExecutionSnapshot) *store.ExecutionRecord {
 	now := time.Now()
 	rec := &store.ExecutionRecord{
-		ExecutionID: snap.ID,
-		Status:      status,
-		TriggerKind: engine.ExecutionTriggerKind(snap),
-		TraceID:     snap.TraceID,
-		SpanID:      snap.SpanID,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-		WorkflowDef: mirrorEmptyWorkflowDef,
+		ExecutionID:       snap.ID,
+		Status:            status,
+		TriggerKind:       engine.ExecutionTriggerKind(snap),
+		ParentExecutionID: snap.ParentID,
+		ParentNode:        snap.ParentNode,
+		RerunFrom:         snap.RerunFrom,
+		TraceID:           snap.TraceID,
+		SpanID:            snap.SpanID,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+		WorkflowDef:       mirrorEmptyWorkflowDef,
 	}
 	rec.Namespace = snap.Namespace
 	if rec.Namespace == "" {
@@ -847,6 +853,10 @@ func (s *memoryState) rollbackCreatedExecution(id types.ExecutionID) {
 	s.releaseWorkflowSlotLocked(id)
 
 	entry := s.executions[id]
+	if entry != nil && entry.snap.ParentID != "" {
+		s.unindexChildExecutionLocked(entry.snap.ParentID, id)
+	}
+	delete(s.children, id)
 	delete(s.executions, id)
 	delete(s.activityAt, id)
 	if done, ok := s.doneCh[id]; ok {
@@ -890,6 +900,16 @@ func (s *memoryState) rollbackCreatedExecution(id types.ExecutionID) {
 	for key := range s.outputs {
 		if strings.HasPrefix(key, prefix) {
 			delete(s.outputs, key)
+		}
+	}
+	for key := range s.nodeInputs {
+		if strings.HasPrefix(key, prefix) {
+			delete(s.nodeInputs, key)
+		}
+	}
+	for key := range s.nodeHistory {
+		if strings.HasPrefix(key, prefix) {
+			delete(s.nodeHistory, key)
 		}
 	}
 	deleteKeysWithPrefix(s.privateOutputs, prefix)

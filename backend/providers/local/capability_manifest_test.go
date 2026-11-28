@@ -53,6 +53,8 @@ var memoryCapabilities = []statestoretest.Capability{
 	statestoretest.CapabilityOutboxFailureRecorder,
 	statestoretest.CapabilityReplayReceiptReader,
 	statestoretest.CapabilitySubWorkflowLinkStore,
+	statestoretest.CapabilityDiagnosticSnapshotStore,
+	statestoretest.CapabilityChildExecutionReader,
 }
 
 // memoryCapabilityManifest returns a fresh manifest for one contract run.
