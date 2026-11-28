@@ -2999,6 +2999,19 @@ paths:
             embedded Engine.Inspect contract.
           schema:
             type: string
+        - name: include
+          in: query
+          required: false
+          description: |
+            Opt-in diagnostic projections, comma-separated. `inputs` adds each
+            node's sanitized `resolved_input`; `history` adds its bounded
+            `attempt_history`. Unknown tokens are `400 invalid_include`. Both
+            are absent unless the deployment enabled diagnostic snapshots, and
+            `resolved_input` is withheld when the node or any upstream/$nodes
+            dependency is private.
+          schema:
+            type: string
+            description: Comma-separated subset of `inputs` and `history`.
         - $ref: "#/components/parameters/XRequestId"
       responses:
         "200":
@@ -3015,6 +3028,57 @@ paths:
                     properties:
                       data:
                         $ref: "#/components/schemas/ExecutionDetail"
+        default:
+          $ref: "#/components/responses/DefaultError"
+
+  /v1/executions/{id}/children:
+    get:
+      operationId: listExecutionChildren
+      summary: List an execution's child executions
+      description: |
+        Returns the executions derived from the named parent — sub-workflow
+        children and reruns — merged from the live backend index and the
+        durable SQL projection, de-duplicated by `execution_id` and sorted by
+        `created_at` descending.
+
+        The parent must exist in the caller's namespace, and a caller restricted
+        by allowed workflows sees only children of workflows it may access; an
+        unknown or disallowed parent is the same 404, so existence does not
+        leak. Pagination is offset-based (`page`, `page_size`, default 20, cap
+        200).
+      tags: [Executions]
+      parameters:
+        - $ref: "#/components/parameters/ExecutionId"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: One page of child executions.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ExecutionChildrenResponse"
+        "400":
+          description: Malformed pagination parameters.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such execution in the caller's namespace (or not allowed).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         default:
           $ref: "#/components/responses/DefaultError"
 
@@ -5047,6 +5111,25 @@ components:
       description: Execution id.
       schema:
         type: string
+    Page:
+      name: page
+      in: query
+      required: false
+      description: 1-based page number. Malformed values degrade to 1.
+      schema:
+        type: integer
+        minimum: 1
+    PageSize:
+      name: page_size
+      in: query
+      required: false
+      description: |
+        Page size (default 20, hard cap 200). An oversized value is clamped,
+        never rejected.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
     SignalName:
       name: name
       in: path
@@ -6173,6 +6256,118 @@ components:
             duplicate terminal write and a cyclic reactivation keep the first
             value. Absent while the node has not finished, under the same
             "unknown, never guess" rule as `started_at`.
+        resolved_input:
+          type: object
+          additionalProperties: true
+          description: |
+            Sanitized, bounded snapshot of the parameters that were resolved
+            and passed to this node. Present only when the caller requests
+            `?include=inputs` AND the deployment enabled diagnostic snapshots.
+
+            Secret/auth keys (`authorization`, `headers`, `credentials`,
+            `secret`, `token`, `password`, `api_key`, …) are removed, URL
+            userinfo and query strings are stripped, and a payload over 32 KiB
+            is replaced by `{"_truncated": true, "original_bytes": N}`.
+
+            Withheld entirely — absent, never partially populated — when the
+            compiled graph cannot be loaded or when this node has a private
+            (`PrivateOutput`) ancestor or `$nodes` reference. That is a
+            fail-closed privacy rule, not an error.
+        attempt_history:
+          type: array
+          description: |
+            Bounded attempt history, newest last, at most 5 entries and 32 KiB
+            total. Present only when the caller requests `?include=history` AND
+            the deployment enabled diagnostic snapshots. Withheld for a node
+            whose output policy is private.
+          items:
+            $ref: "#/components/schemas/NodeAttemptSummary"
+
+    NodeAttemptSummary:
+      type: object
+      required: [attempt, status]
+      additionalProperties: false
+      properties:
+        attempt:
+          type: integer
+          description: Per-activation attempt number.
+        status:
+          $ref: "#/components/schemas/NodeStatus"
+        port:
+          type: string
+        error:
+          type: string
+        error_kind:
+          type: string
+          enum: [transient, permanent, business, error_port]
+        error_code:
+          type: string
+        retryable:
+          type: boolean
+          description: |
+            Whether the failure may be retried. Absent means the failure was
+            never classified, which is distinct from an explicit false.
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+
+    ExecutionChildrenResponse:
+      type: object
+      required: [children, total, page, page_size]
+      additionalProperties: false
+      properties:
+        children:
+          type: array
+          description: The requested page; empty pages are `[]`, never `null`.
+          items:
+            $ref: "#/components/schemas/ExecutionChild"
+        total:
+          type: integer
+          description: The whole permitted child set, not just this page.
+        page:
+          type: integer
+        page_size:
+          type: integer
+
+    ExecutionChild:
+      type: object
+      required: [execution_id, status]
+      additionalProperties: false
+      properties:
+        execution_id:
+          type: string
+        workflow_id:
+          type: string
+          maxLength: 64
+          description: |
+            The child's workflow identity. Absent when the child was submitted
+            without a definition id (unattributed); a restricted caller's
+            allow-list filter then fails closed and hides it.
+        status:
+          $ref: "#/components/schemas/ExecutionStatus"
+        trigger_kind:
+          type: string
+          description: |
+            Server-derived path that started the child (rerun/subworkflow/…),
+            empty when unknown.
+        parent_node:
+          type: string
+          description: The parent's sub-workflow node that started this child.
+        rerun_from:
+          type: string
+          description: The node a rerun-derived child starts at.
+        created_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+          description: |
+            The child's first terminal instant. Absent while it is live or when
+            the projected record predates the column.
 
     ExecutionStreamEvent:
       type: object

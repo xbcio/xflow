@@ -124,6 +124,16 @@ func TestSchemasMatchHandlerTypes(t *testing.T) {
 			},
 		},
 		{
+			name:   "execution detail with diagnostics",
+			schema: "ExecutionDetail",
+			value:  apiserver.ExampleExecutionDetailWithDiagnostics(),
+		},
+		{
+			name:   "execution children response",
+			schema: "ExecutionChildrenResponse",
+			value:  apiserver.ExampleExecutionChildrenResponse(),
+		},
+		{
 			// The final-output shape: both new fields are omitempty, so without
 			// this case a renamed tag or a dropped schema property would not be
 			// exercised by TestSchemasMatchHandlerTypes.
