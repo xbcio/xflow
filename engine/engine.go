@@ -68,6 +68,20 @@ var ErrLeaseNotRecoverable = errors.New("lease is not recoverable")
 // Option configures an Engine at construction time.
 type Option func(*Engine)
 
+// WithDiagnosticSnapshots enables (or disables) the opt-in diagnostic
+// snapshots: a sanitized copy of each node's resolved input and a bounded
+// attempt history.
+//
+// It is OFF by default and that default is load-bearing. When disabled, the
+// engine never type-asserts or calls the diagnostic capability, so the hot
+// lease/commit path performs zero extra Redis or memory writes and no
+// serialization work. A deployment that wants `?include=inputs,history` turns
+// it on explicitly; the data is then bounded per node (MaxDiagnosticAttempts,
+// MaxDiagnosticSnapshotBytes) and stored outside `node:<name>:meta`.
+func WithDiagnosticSnapshots(enabled bool) Option {
+	return func(e *Engine) { e.diagnosticSnapshots = enabled }
+}
+
 // WithHooks sets the lifecycle hook receiver.
 func WithHooks(h Hooks) Option {
 	return func(e *Engine) { e.hooks = h }
@@ -274,6 +288,10 @@ type Engine struct {
 	outerDeadline            time.Time
 	artifactUses             *types.ArtifactUseCollector
 	namespace                namespace.Namespace
+	// diagnosticSnapshots is the opt-in switch for ResolvedInput/AttemptHistory
+	// capture. False (the default) means the hot path never touches the
+	// optional DiagnosticSnapshotStore capability at all.
+	diagnosticSnapshots bool
 
 	// descendants bounds cumulative spawns per root execution tree; nil is
 	// only possible for a zero-value Engine, which the constructors avoid.

@@ -102,6 +102,19 @@ type NodeDetail struct {
 	ErrorCode string          `json:"error_code,omitempty"`
 	Retryable *bool           `json:"retryable,omitempty"`
 	Output    map[string]any  `json:"output,omitempty"`
+	// ResolvedInput is the sanitized, bounded snapshot of the parameters that
+	// were actually resolved and passed to this node. It is projected only when
+	// the caller asks for it (InspectWithOptions.IncludeInputs, the HTTP
+	// ?include=inputs selector) and only when diagnostic snapshots were captured
+	// for the execution. It is withheld entirely when any upstream node or any
+	// $nodes reference is marked PrivateOutput, and when the compiled graph
+	// cannot be loaded — both fail closed rather than persist or serve a value
+	// that may quote a private node.
+	ResolvedInput map[string]any `json:"resolved_input,omitempty"`
+	// AttemptHistory is the bounded, newest-first-safe list of this node's most
+	// recent attempts (at most MaxDiagnosticAttempts). Like ResolvedInput it is
+	// opt-in diagnostics, never part of the default Inspect payload.
+	AttemptHistory []NodeAttemptSummary `json:"attempt_history,omitempty"`
 	// ChildExecutionID is the child execution a sub-workflow node waited on,
 	// empty on every other node. It survives the node's commit, so a finished
 	// node's child is still drillable, and it is metadata rather than node
@@ -171,9 +184,39 @@ func timePtr(t time.Time) *time.Time {
 	return &t
 }
 
+// InspectOptions selects the extra projections InspectWithOptions may add.
+//
+// The zero value is exactly Inspect's payload: node status/output only. Both
+// diagnostic projections are opt-in because they are much larger than a status,
+// and because ResolvedInput is derived from node parameters that may be
+// sensitive even after scrubbing.
+type InspectOptions struct {
+	// IncludeInputs projects NodeDetail.ResolvedInput.
+	IncludeInputs bool
+	// IncludeHistory projects NodeDetail.AttemptHistory.
+	IncludeHistory bool
+	// Nodes limits the per-node rows to these names. Empty means every node in
+	// the compiled graph.
+	Nodes []string
+}
+
 // Inspect returns execution status and, when requested or discoverable from the
 // stored graph, per-node status/output details for audit and approval flows.
 func (e *Engine) Inspect(ctx context.Context, id types.ExecutionID, nodeNames ...string) (ExecutionDetail, error) {
+	return e.InspectWithOptions(ctx, id, InspectOptions{Nodes: nodeNames})
+}
+
+// InspectWithOptions is Inspect plus the opt-in diagnostic projections.
+//
+// The default Inspect (and every InspectWithOptions whose flags are false)
+// remains byte-for-byte the status/output payload it always was: no diagnostic
+// store read happens, and no ResolvedInput/AttemptHistory field is serialized.
+//
+// Cross-node privacy is enforced here as well as at capture time. A resolved
+// input is withheld when the compiled graph cannot be loaded, and when the node
+// has any private-output ancestor or $nodes reference — the graph is the only
+// authority for that decision, so an unavailable graph fails closed.
+func (e *Engine) InspectWithOptions(ctx context.Context, id types.ExecutionID, opts InspectOptions) (ExecutionDetail, error) {
 	detail, err := e.InspectStatus(ctx, id)
 	if err != nil {
 		return ExecutionDetail{}, err
@@ -184,7 +227,7 @@ func (e *Engine) Inspect(ctx context.Context, id types.ExecutionID, nodeNames ..
 		return ExecutionDetail{}, fmt.Errorf("inspect graph %q: %w", id, err)
 	}
 
-	names := nodeNames
+	names := opts.Nodes
 	if len(names) == 0 {
 		if g == nil {
 			return detail, nil
@@ -194,6 +237,9 @@ func (e *Engine) Inspect(ctx context.Context, id types.ExecutionID, nodeNames ..
 			names = append(names, g.NodeAt(i).Name)
 		}
 	}
+
+	diagnostics, diagnosticsOK := e.diagnosticsStore()
+	includeDiagnostics := diagnosticsOK && (opts.IncludeInputs || opts.IncludeHistory)
 
 	detail.Nodes = make([]NodeDetail, 0, len(names))
 	for _, name := range names {
@@ -214,12 +260,59 @@ func (e *Engine) Inspect(ctx context.Context, id types.ExecutionID, nodeNames ..
 		if err := e.markExpiredTransientGroupNode(ctx, id, g, detail.Status, &node); err != nil {
 			return ExecutionDetail{}, err
 		}
+		if includeDiagnostics {
+			if err := e.projectDiagnostics(ctx, diagnostics, id, name, g, graphPolicyResolved, graphPrivateOutput, opts, &node); err != nil {
+				return ExecutionDetail{}, err
+			}
+		}
 		detail.Nodes = append(detail.Nodes, node)
 	}
 	if err := e.projectFinalOutput(ctx, id, g, &detail); err != nil {
 		return ExecutionDetail{}, err
 	}
 	return detail, nil
+}
+
+// projectDiagnostics loads the opt-in diagnostic projections for one node.
+//
+// It is called after inspectNode's privacy fence: a private-output node keeps
+// neither its input nor its attempt history, exactly like ErrorDetails. Input
+// additionally fails closed when the graph is unavailable or an ancestor /
+// $nodes reference is private; history carries no payload, so only the node's
+// own policy gates it.
+func (e *Engine) projectDiagnostics(
+	ctx context.Context,
+	store DiagnosticSnapshotStore,
+	id types.ExecutionID,
+	name string,
+	g *graph.Graph,
+	graphPolicyResolved bool,
+	graphPrivateOutput bool,
+	opts InspectOptions,
+	node *NodeDetail,
+) error {
+	if !graphPolicyResolved || graphPrivateOutput {
+		return nil
+	}
+	if opts.IncludeInputs && diagnosticInputAllowed(g, name) {
+		input, err := store.GetNodeInput(ctx, id, name)
+		if err != nil {
+			return fmt.Errorf("inspect node input %q/%q: %w", id, name, err)
+		}
+		if input != nil {
+			node.ResolvedInput = SanitizeResolvedInput(input)
+		}
+	}
+	if opts.IncludeHistory {
+		history, err := store.GetNodeAttemptHistory(ctx, id, name)
+		if err != nil {
+			return fmt.Errorf("inspect node history %q/%q: %w", id, name, err)
+		}
+		if len(history) > 0 {
+			node.AttemptHistory = CapNodeAttemptHistory(history)
+		}
+	}
+	return nil
 }
 
 // endNodeType is the builtin terminal node whose outputs define the workflow's

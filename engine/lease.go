@@ -247,6 +247,9 @@ func (e *Engine) BuildTaskLease(ctx context.Context, t *Task) (*TaskLease, error
 		return nil, fmt.Errorf("build input for %q/%q: %w", t.ExecutionID, t.NodeName, err)
 	}
 	lease.Input = input
+	// Opt-in diagnostic snapshot. captureDiagnosticInput is a no-op (and does
+	// not touch the store) unless WithDiagnosticSnapshots(true) was set.
+	e.captureDiagnosticInput(ctx, t, g, input)
 	lease.NodeType = meta.Type
 	lease.NodeVersion = meta.Version
 	// Stamp the absolute deadline from the resolved input timeout. Deriving it

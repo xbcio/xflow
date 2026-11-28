@@ -32,6 +32,13 @@ func (e *Engine) CommitTaskResultWithOutcome(ctx context.Context, lease *TaskLea
 		if outcome == CommitOutcomeExecutionInactive {
 			e.notifyCommitDiscarded(ctx, CommitDiscardKindNode, outcome, lease)
 		}
+		if outcome == CommitOutcomeAccepted && lease != nil && lease.SubgraphPayload == nil && lease.Task.Type != TaskTypeGroupExec {
+			// Opt-in and best effort: no store call at all unless diagnostics
+			// are enabled. A batch's items and a group's members have their own
+			// execution records, so the node-level history here would duplicate
+			// (and misattribute) them.
+			e.captureDiagnosticAttempt(ctx, lease, result)
+		}
 	}()
 
 	if lease == nil {

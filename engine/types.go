@@ -542,6 +542,37 @@ type NodeSnapshot struct {
 	ChildExecutionID types.ExecutionID
 }
 
+// NodeAttemptSummary is one bounded attempt record in a node's diagnostic
+// history. It is captured only when diagnostic snapshots are enabled (see
+// WithDiagnosticSnapshots) and is deliberately payload-free: a status, port,
+// error classification and timings, never the node's input or output.
+//
+// Attempt is the per-activation attempt number (the same value the runner sees
+// on its lease). Retryable is a pointer because "never classified" is a
+// different fact from an explicit non-retryable verdict.
+type NodeAttemptSummary struct {
+	Attempt    int              `json:"attempt"`
+	Status     types.NodeStatus `json:"status"`
+	Port       string           `json:"port,omitempty"`
+	Error      string           `json:"error,omitempty"`
+	ErrorKind  types.ErrorKind  `json:"error_kind,omitempty"`
+	ErrorCode  string           `json:"error_code,omitempty"`
+	Retryable  *bool            `json:"retryable,omitempty"`
+	StartedAt  *time.Time       `json:"started_at,omitempty"`
+	FinishedAt *time.Time       `json:"finished_at,omitempty"`
+}
+
+// Diagnostic snapshot bounds. They are exported so every backend stores the
+// same ceiling instead of choosing its own.
+const (
+	// MaxDiagnosticAttempts is the number of most-recent attempts kept per node.
+	MaxDiagnosticAttempts = 5
+	// MaxDiagnosticSnapshotBytes caps one resolved-input or attempt-history
+	// JSON payload. An input over the cap is replaced by a truncation summary;
+	// an attempt history is trimmed oldest-first until it fits.
+	MaxDiagnosticSnapshotBytes = 32 * 1024
+)
+
 // ExpiredLease describes a node whose lease has passed its deadline and is
 // eligible for reclamation by the sweeper.
 type ExpiredLease struct {

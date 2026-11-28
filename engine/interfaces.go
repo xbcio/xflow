@@ -274,6 +274,37 @@ type ExecutionEventStreamer interface {
 	StreamExecutionEvents(ctx context.Context, id types.ExecutionID, lastEventID string) (<-chan ExecutionStreamEvent, error)
 }
 
+// DiagnosticSnapshotStore is the optional StateStore capability behind the
+// opt-in diagnostic projections (InspectWithOptions IncludeInputs/IncludeHistory).
+//
+// It is deliberately separate from Nodes: the ordinary node snapshot is read by
+// every dispatch and commit, so the potentially large input/history payloads
+// live in their own keys and are never part of GetNode's hot-path hash. A
+// backend without this capability keeps serving the default Inspect payload;
+// the extra fields are simply absent.
+//
+// Implementations MUST store the resolved input and attempt history outside the
+// node metadata record, bound the history to MaxDiagnosticAttempts, and cap a
+// single serialized payload at MaxDiagnosticSnapshotBytes. They should also
+// sanitize on read (defense in depth), because a future writer may not.
+type DiagnosticSnapshotStore interface {
+	SaveNodeInput(ctx context.Context, id types.ExecutionID, name string, input map[string]any) error
+	AppendNodeAttempt(ctx context.Context, id types.ExecutionID, name string, attempt NodeAttemptSummary) error
+	GetNodeInput(ctx context.Context, id types.ExecutionID, name string) (map[string]any, error)
+	GetNodeAttemptHistory(ctx context.Context, id types.ExecutionID, name string) ([]NodeAttemptSummary, error)
+}
+
+// ChildExecutionReader is the optional StateStore capability that returns the
+// live/transient child executions of one parent. It covers children whose Redis
+// or memory records are still alive; the durable SQL projection is merged by
+// the API layer so a child that outlived its runtime keys is still discoverable.
+//
+// Ordering is unspecified: the caller merges, de-duplicates and sorts. An empty
+// result means "no live children", never "the parent does not exist".
+type ChildExecutionReader interface {
+	ListChildExecutions(ctx context.Context, parentID types.ExecutionID) ([]types.ExecutionID, error)
+}
+
 // StateStore is the complete persistence abstraction used by the Engine.
 type StateStore interface {
 	Executions
