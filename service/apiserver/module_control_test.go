@@ -52,6 +52,11 @@ type fakeControlFacade struct {
 	inspectByID map[types.ExecutionID]engine.ExecutionDetail
 	// lastInspectNodes records the node filter the handler passed to Inspect.
 	lastInspectNodes []string
+	// lastInspectOptions records the options the handler passed to
+	// InspectWithOptions.
+	lastInspectOptions engine.InspectOptions
+	// childrenByParent is the live child index fixture.
+	childrenByParent map[types.ExecutionID][]types.ExecutionID
 
 	// Streaming fixtures. streamEvents is replayed into a channel when
 	// StreamExecutionEvents runs; nil yields an immediately closed channel.
@@ -134,6 +139,19 @@ func (f *fakeControlFacade) Inspect(_ context.Context, id types.ExecutionID, nod
 	}
 	detail.Nodes = filtered
 	return detail, nil
+}
+
+// InspectWithOptions records the requested projections and answers through the
+// same fixture as Inspect. It makes the handler's forwarding observable without
+// a real store.
+func (f *fakeControlFacade) InspectWithOptions(ctx context.Context, id types.ExecutionID, opts engine.InspectOptions) (engine.ExecutionDetail, error) {
+	f.lastInspectOptions = opts
+	return f.Inspect(ctx, id, opts.Nodes...)
+}
+
+// ListChildExecutions answers from the live-index fixture.
+func (f *fakeControlFacade) ListChildExecutions(_ context.Context, parentID types.ExecutionID) ([]types.ExecutionID, error) {
+	return f.childrenByParent[parentID], nil
 }
 
 // InspectStatus answers from the same fixture as Inspect, so a test that sets

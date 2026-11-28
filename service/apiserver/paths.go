@@ -61,8 +61,13 @@ const (
 	// created_before) window, plus an optional UTC-aligned histogram. It is a
 	// literal segment at the depth where {id} lives, and Go 1.22's mux prefers
 	// the literal, so no execution may be addressed by the id "stats".
-	PathExecutionStats      = "/v1/executions/stats"
-	PathExecutionByID       = "/v1/executions/{id}"
+	PathExecutionStats = "/v1/executions/stats"
+	PathExecutionByID  = "/v1/executions/{id}"
+	// PathExecutionChildren is the parent→children read: live backend children
+	// merged with the durable SQL projection, de-duplicated and paged. It is a
+	// read (OpExecutionRead) and enforces the same AllowedWorkflows filter as
+	// the parent inspect.
+	PathExecutionChildren   = "/v1/executions/{id}/children"
 	PathExecutionCancel     = "/v1/executions/{id}/cancel"
 	PathExecutionPause      = "/v1/executions/{id}/pause"
 	PathExecutionResume     = "/v1/executions/{id}/resume"
@@ -206,6 +211,7 @@ var UserFacingPaths = []string{
 	PathExecutions,
 	PathExecutionStats,
 	PathExecutionByID,
+	PathExecutionChildren,
 	PathExecutionCancel,
 	PathExecutionPause,
 	PathExecutionResume,

@@ -143,6 +143,7 @@ var guardSamples = []guardSample{
 
 	{"PathExecutionStats", PathExecutionStats, http.MethodGet, "/v1/executions/stats"},
 	{"PathExecutionByID", PathExecutionByID, http.MethodGet, "/v1/executions/ex-1"},
+	{"PathExecutionChildren", PathExecutionChildren, http.MethodGet, "/v1/executions/ex-1/children"},
 	{"PathExecutionCancel", PathExecutionCancel, http.MethodPost, "/v1/executions/ex-1/cancel"},
 	{"PathExecutionPause", PathExecutionPause, http.MethodPost, "/v1/executions/ex-1/pause"},
 	{"PathExecutionResume", PathExecutionResume, http.MethodPost, "/v1/executions/ex-1/resume"},

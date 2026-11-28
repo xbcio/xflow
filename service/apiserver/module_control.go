@@ -253,6 +253,7 @@ func (m *workflowControlModule) RegisterHTTP(mux *http.ServeMux) {
 	// read scope through its own operation; see authz.go's OpOverviewRead.
 	mux.HandleFunc("GET "+PathOverview, wrap("overview.read", m.handleOverview))
 	mux.HandleFunc("GET "+PathExecutionByID, wrap("execution.read", m.handleInspectByID))
+	mux.HandleFunc("GET "+PathExecutionChildren, wrap("execution.read", m.handleExecutionChildrenByID))
 	mux.HandleFunc("GET "+PathExecutionWait, wrap("execution.read", m.handleWaitByID))
 	mux.HandleFunc("GET "+PathExecutionEvents, wrap("execution.read", m.handleExecutionEventsByID))
 	mux.HandleFunc("POST "+PathExecutionSignals, wrap("execution.signal", m.handleSignalByID))
@@ -397,6 +398,7 @@ func (m *workflowControlModule) registerAuthzRoutes(mux *http.ServeMux) {
 	// segment is a second, in-handler decision on OpManagementRunnerList.
 	mux.HandleFunc("GET "+PathOverview, authz(OpOverviewRead, false, m.handleOverview, nil))
 	mux.HandleFunc("GET "+PathExecutionByID, authz(OpExecutionRead, false, m.handleInspectByID, execIDResolver("")))
+	mux.HandleFunc("GET "+PathExecutionChildren, authz(OpExecutionRead, false, m.handleExecutionChildrenByID, execIDResolver("children")))
 	mux.HandleFunc("GET "+PathExecutionWait, authz(OpExecutionRead, false, m.handleWaitByID, execIDResolver("wait")))
 	mux.HandleFunc("GET "+PathExecutionEvents, authz(OpExecutionRead, false, m.handleExecutionEventsByID, execIDResolver("events")))
 	mux.HandleFunc("POST "+PathExecutionSignals, authz(OpExecutionSignal, true, m.handleSignalByID, execIDResolver("signals")))
@@ -3838,7 +3840,23 @@ func (m *workflowControlModule) handleInspect(w http.ResponseWriter, r *http.Req
 // an unclassified error collapses to 500 internal_error — never leaking Redis
 // text, internal paths, or node output (spec §3.5).
 func inspectExecution(w http.ResponseWriter, r *http.Request, eng control.EngineFacade, id types.ExecutionID) {
-	detail, err := eng.Inspect(r.Context(), id, inspectNodeFilter(r)...)
+	opts, ok := inspectOptionsFromRequest(w, r)
+	if !ok {
+		return
+	}
+	var detail engine.ExecutionDetail
+	var err error
+	if opts.IncludeInputs || opts.IncludeHistory {
+		if extended, supported := eng.(inspectOptionsEngine); supported {
+			detail, err = extended.InspectWithOptions(r.Context(), id, opts)
+		} else {
+			writeFail(w, r, http.StatusNotImplemented, "diagnostic_inspection_unsupported",
+				"this deployment cannot project diagnostic snapshots")
+			return
+		}
+	} else {
+		detail, err = eng.Inspect(r.Context(), id, opts.Nodes...)
+	}
 	if err != nil {
 		writeExecEngineFail(w, r, err)
 		return
@@ -3875,6 +3893,247 @@ func inspectNodeFilter(r *http.Request) []string {
 		return nil
 	}
 	return names
+}
+
+// executionChildItem is one row of GET /v1/executions/{id}/children. It is
+// deliberately narrower than an execution list row: a child is identified by
+// its parent link, not by a full execution projection.
+type executionChildItem struct {
+	ExecutionID types.ExecutionID     `json:"execution_id"`
+	WorkflowID  types.WorkflowID      `json:"workflow_id,omitempty"`
+	Status      types.ExecutionStatus `json:"status"`
+	TriggerKind string                `json:"trigger_kind,omitempty"`
+	ParentNode  string                `json:"parent_node,omitempty"`
+	RerunFrom   string                `json:"rerun_from,omitempty"`
+	CreatedAt   *time.Time            `json:"created_at,omitempty"`
+	FinishedAt  *time.Time            `json:"finished_at,omitempty"`
+}
+
+type executionChildrenResponse struct {
+	Children []executionChildItem `json:"children"`
+	Total    int                  `json:"total"`
+	Page     int                  `json:"page"`
+	PageSize int                  `json:"page_size"`
+}
+
+// childExecutionEngine is the optional engine surface for the live child index.
+type childExecutionEngine interface {
+	ListChildExecutions(ctx context.Context, parentID types.ExecutionID) ([]types.ExecutionID, error)
+}
+
+func (m *workflowControlModule) handleExecutionChildrenByID(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodGet) {
+		return
+	}
+	parentID := types.ExecutionID(r.PathValue("id"))
+	// The shared per-execution guard is a no-op for an unrestricted caller and
+	// otherwise loads the parent and enforces AllowedWorkflows with the same
+	// 404 an unknown execution gets.
+	if !m.restrictExecution(w, r, parentID) {
+		return
+	}
+	parent, err := m.eng.InspectStatus(r.Context(), parentID)
+	if err != nil {
+		writeExecEngineFail(w, r, err)
+		return
+	}
+	// Namespace isolation is enforced by InspectStatus (the state store is
+	// scoped to the request ctx); AllowedWorkflows is the second fence, and an
+	// unknown or disallowed parent is the same 404 (IDOR defense).
+	if !executionAllowedByRequest(r, string(parent.WorkflowID)) {
+		writeExecutionNotAllowed(w, r)
+		return
+	}
+	page, pageSize := pageParams(r)
+	items, err := m.childExecutions(r.Context(), parentID)
+	if err != nil {
+		if m.log != nil {
+			m.log.Error("list_child_executions_failed", "execution_id", string(parentID), "err", err)
+		}
+		writeFail(w, r, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	principal, _ := principalFromRequest(r)
+	permitted := make([]executionChildItem, 0, len(items))
+	for _, item := range items {
+		if !principal.AllowsWorkflow(string(item.WorkflowID)) {
+			continue
+		}
+		permitted = append(permitted, item)
+	}
+	sort.SliceStable(permitted, func(i, j int) bool {
+		a, b := permitted[i], permitted[j]
+		var at, bt time.Time
+		if a.CreatedAt != nil {
+			at = *a.CreatedAt
+		}
+		if b.CreatedAt != nil {
+			bt = *b.CreatedAt
+		}
+		if !at.Equal(bt) {
+			return at.After(bt)
+		}
+		return a.ExecutionID > b.ExecutionID
+	})
+	total := len(permitted)
+	offset := pageOffset(page, pageSize)
+	if offset >= total {
+		permitted = []executionChildItem{}
+	} else {
+		end := offset + pageSize
+		if end > total {
+			end = total
+		}
+		permitted = permitted[offset:end]
+	}
+	writeData(w, r, http.StatusOK, executionChildrenResponse{
+		Children: permitted,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+	})
+}
+
+// childExecutions merges the live backend index with the durable SQL
+// projection, de-duplicated by execution id. The durable row wins when both
+// exist because it carries trigger_kind and finished_at; records for live-only
+// children are projected from InspectStatus (the status-only, graph-free read).
+func (m *workflowControlModule) childExecutions(ctx context.Context, parentID types.ExecutionID) ([]executionChildItem, error) {
+	byID := make(map[types.ExecutionID]executionChildItem)
+	var durableIDs map[types.ExecutionID]bool
+	if reader, ok := m.executions.(store.ChildExecutionReader); ok {
+		ns := namespace.FromContext(ctx)
+		if err := store.ValidateNamespaceScope(ns); err != nil {
+			return nil, err
+		}
+		recs, _, err := reader.ListChildExecutions(ctx, ns, parentID, 1, 0)
+		if err != nil {
+			return nil, err
+		}
+		durableIDs = make(map[types.ExecutionID]bool, len(recs))
+		for _, rec := range recs {
+			if rec.Namespace != string(ns) || rec.ParentExecutionID != parentID {
+				continue
+			}
+			durableIDs[rec.ExecutionID] = true
+			byID[rec.ExecutionID] = executionChildItem{
+				ExecutionID: rec.ExecutionID,
+				WorkflowID:  rec.WorkflowID,
+				Status:      rec.Status,
+				TriggerKind: rec.TriggerKind,
+				ParentNode:  rec.ParentNode,
+				RerunFrom:   rec.RerunFrom,
+				CreatedAt:   timePtr(rec.CreatedAt),
+				FinishedAt:  rec.FinishedAt,
+			}
+		}
+	}
+
+	live, err := m.liveChildExecutions(ctx, parentID)
+	if err != nil {
+		return nil, err
+	}
+	for _, childID := range live {
+		if durableIDs[childID] {
+			continue
+		}
+		if _, exists := byID[childID]; exists {
+			continue
+		}
+		detail, err := m.eng.InspectStatus(ctx, childID)
+		if err != nil {
+			// A child whose records expired between the index read and this
+			// projection is simply not reportable; the durable row (if any) was
+			// already merged above.
+			continue
+		}
+		trigger := detail.RerunFrom != ""
+		kind := ""
+		switch {
+		case trigger:
+			kind = types.TriggerKindRerun
+		case detail.ParentNode != "":
+			kind = types.TriggerKindSubWorkflow
+		}
+		item := executionChildItem{
+			ExecutionID: childID,
+			WorkflowID:  detail.WorkflowID,
+			Status:      detail.Status,
+			TriggerKind: kind,
+			ParentNode:  detail.ParentNode,
+			RerunFrom:   detail.RerunFrom,
+			CreatedAt:   detail.CreatedAt,
+		}
+		if types.IsTerminalExecutionStatus(detail.Status) {
+			item.FinishedAt = detail.UpdatedAt
+		}
+		byID[childID] = item
+	}
+
+	out := make([]executionChildItem, 0, len(byID))
+	for _, item := range byID {
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func (m *workflowControlModule) liveChildExecutions(ctx context.Context, parentID types.ExecutionID) ([]types.ExecutionID, error) {
+	reader, ok := m.eng.(childExecutionEngine)
+	if !ok {
+		return nil, nil
+	}
+	return reader.ListChildExecutions(ctx, parentID)
+}
+
+func timePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+// inspectOptionsEngine is the optional engine surface behind ?include=. It is
+// asserted rather than added to control.EngineFacade so every existing facade
+// fake stays valid; a facade without it answers 501 for a requested projection,
+// never a silently incomplete payload.
+type inspectOptionsEngine interface {
+	InspectWithOptions(ctx context.Context, id types.ExecutionID, opts engine.InspectOptions) (engine.ExecutionDetail, error)
+}
+
+// inspectOptionsFromRequest parses ?include=inputs,history and ?nodes=a,b.
+//
+// Only the two known tokens are accepted; an unknown one is 400 invalid_include
+// rather than being ignored, because a caller that asks for a projection and
+// receives a status-only payload cannot tell "no data" from "typo". Duplicate
+// and empty tokens are harmless and collapsed.
+func inspectOptionsFromRequest(w http.ResponseWriter, r *http.Request) (engine.InspectOptions, bool) {
+	opts := engine.InspectOptions{Nodes: inspectNodeFilter(r)}
+	raw := strings.TrimSpace(r.URL.Query().Get("include"))
+	if raw == "" {
+		return opts, true
+	}
+	seen := make(map[string]bool)
+	for _, part := range strings.Split(raw, ",") {
+		token := strings.TrimSpace(part)
+		if token == "" {
+			continue
+		}
+		if seen[token] {
+			continue
+		}
+		switch token {
+		case "inputs":
+			opts.IncludeInputs = true
+		case "history":
+			opts.IncludeHistory = true
+		default:
+			writeFail(w, r, http.StatusBadRequest, "invalid_include",
+				fmt.Sprintf("unknown include projection %q; valid values are inputs and history", token))
+			return engine.InspectOptions{}, false
+		}
+		seen[token] = true
+	}
+	return opts, true
 }
 
 // handleSignal serves POST /v1/executions/{id}/signals (spec §7). A request

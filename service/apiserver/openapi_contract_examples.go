@@ -952,3 +952,54 @@ func ExampleConcurrencyResetPreview(id types.ExecutionID) any {
 		},
 	}
 }
+
+// ExampleExecutionDetailWithDiagnostics builds the ?include=inputs,history
+// payload. It exercises both opt-in fields plus the tri-state retryable inside
+// an attempt summary, so a renamed JSON tag or a lost omitempty surfaces in the
+// contract test.
+func ExampleExecutionDetailWithDiagnostics() any {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	retryable := false
+	return engine.ExecutionDetail{
+		ExecutionID: "exec-01H8XG",
+		Status:      types.ExecutionStatusRunning,
+		CreatedAt:   &now,
+		UpdatedAt:   &now,
+		Nodes: []engine.NodeDetail{{
+			Name:          "Fetch",
+			Status:        types.NodeStatusFailed,
+			Attempt:       2,
+			ResolvedInput: map[string]any{"order_id": "ord_1", "amount": 12.5},
+			AttemptHistory: []engine.NodeAttemptSummary{{
+				Attempt:    1,
+				Status:     types.NodeStatusFailed,
+				Error:      "http.timeout",
+				ErrorKind:  types.ErrorKindTransient,
+				ErrorCode:  "http.timeout",
+				Retryable:  &retryable,
+				StartedAt:  &now,
+				FinishedAt: &now,
+			}},
+		}},
+	}
+}
+
+// ExampleExecutionChildrenResponse builds the GET
+// /v1/executions/{id}/children data payload.
+func ExampleExecutionChildrenResponse() any {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	return executionChildrenResponse{
+		Children: []executionChildItem{{
+			ExecutionID: "exec-child",
+			WorkflowID:  "wf-01H8XG",
+			Status:      types.ExecutionStatusSuccess,
+			TriggerKind: types.TriggerKindSubWorkflow,
+			ParentNode:  "sub",
+			CreatedAt:   &now,
+			FinishedAt:  &now,
+		}},
+		Total:    1,
+		Page:     1,
+		PageSize: 20,
+	}
+}
