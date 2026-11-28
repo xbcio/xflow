@@ -125,3 +125,7 @@ docs/xflow-verification-findings.md
 # 唯一的例外：项目级 skill 是刻意入库的（见 CLAUDE.md 的 worktree_paths）。
 !/.omc/skills/
 !/.omc/skills/**
+
+# Python bytecode from the generated SDK's stdlib-only test suite
+__pycache__/
+*.py[cod]
