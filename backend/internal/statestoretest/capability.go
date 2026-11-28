@@ -111,6 +111,9 @@ const (
 	// CapabilityChildExecutionReader is engine.ChildExecutionReader: the live
 	// parent→children index behind GET /v1/executions/{id}/children.
 	CapabilityChildExecutionReader Capability = "ChildExecutionReader"
+	// CapabilityResumeNonceStore is engine.ResumeNonceStore: the atomic
+	// single-use claim behind POST /v1/callbacks/resume/{token}.
+	CapabilityResumeNonceStore Capability = "ResumeNonceStore"
 )
 
 // capabilitySpec is the machine-checkable half of a capability: the engine
@@ -440,6 +443,14 @@ var capabilitySpecs = map[Capability]capabilitySpec{
 		summary: "live parent→children index (ListChildExecutions)",
 		implements: func(v any) bool {
 			_, ok := v.(engine.ChildExecutionReader)
+			return ok
+		},
+	},
+	CapabilityResumeNonceStore: {
+		iface:   "engine.ResumeNonceStore",
+		summary: "atomic single-use claims for signed resume callbacks (ConsumeResumeNonce)",
+		implements: func(v any) bool {
+			_, ok := v.(engine.ResumeNonceStore)
 			return ok
 		},
 	},
