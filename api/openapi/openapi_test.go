@@ -124,6 +124,21 @@ func TestSchemasMatchHandlerTypes(t *testing.T) {
 			},
 		},
 		{
+			// The patched-rerun shape: the immutable proof of which ancestor
+			// results were supplied. omitempty means a renamed tag or a dropped
+			// property would otherwise validate vacuously.
+			name:   "execution detail of a patched rerun",
+			schema: "ExecutionDetail",
+			value: engine.ExecutionDetail{
+				ExecutionID:  execID,
+				Status:       types.ExecutionStatusRunning,
+				ParentID:     "exec-parent",
+				RerunFrom:    "Fetch",
+				PatchedNodes: []string{"Load", "Validate"},
+				Nodes:        []engine.NodeDetail{{Name: "Fetch", Status: types.NodeStatusRunning}},
+			},
+		},
+		{
 			name:   "execution detail with diagnostics",
 			schema: "ExecutionDetail",
 			value:  apiserver.ExampleExecutionDetailWithDiagnostics(),

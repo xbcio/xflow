@@ -5884,6 +5884,49 @@ components:
           description: |
             Accept a `success` source execution. `failed`, `canceled` and
             `timeout` sources are accepted either way.
+        patch_node_outputs:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/PatchedNodeOutput"
+          description: |
+            Supply results for strict ancestors of `from_node` instead of
+            copying them from the source execution. Requires the
+            `execution.rerun.patch` scope. Unknown names, the from-node itself,
+            downstream nodes, approval/wait/trigger nodes, and private-output
+            nodes are refused — approval and trigger results are facts an
+            execution must establish, not values a caller may assert.
+        override_params:
+          type: object
+          additionalProperties: true
+          description: |
+            Merge these keys onto a clone of the source execution's submission
+            params for the new execution. The source is never modified.
+            Requires the `execution.rerun.patch` scope.
+        workflow_version:
+          type: string
+          description: |
+            Run this published version of the source execution's workflow
+            instead of the graph the source ran (cross-version patch-and-resume).
+            The server resolves and compiles it; a missing or disallowed version
+            is `404 workflow_version_not_found` / `workflow_not_found`. Requires
+            the `execution.rerun.patch` scope.
+
+    PatchedNodeOutput:
+      type: object
+      description: |
+        One caller-supplied result for an ancestor of a rerun point.
+      properties:
+        port:
+          type: string
+          description: |
+            Output port the supplied result leaves through. Omitted defaults to
+            the source's recorded port when it succeeded and that port still
+            exists in the graph that will run, otherwise `main`. A port the
+            graph does not define is `409 rerun_port_incompatible`.
+        output:
+          type: object
+          additionalProperties: true
+          description: The node result data as a downstream expression reads it.
 
     RerunExecutionResponse:
       type: object
@@ -5909,6 +5952,16 @@ components:
             execution was created, and `execution_id` and `status` describe the
             rerun the first request created. Absent (or false) on a fresh
             rerun and on every request without a key.
+        patched_nodes:
+          type: array
+          items:
+            type: string
+          description: |
+            Sorted, immutable list of ancestor node names whose results this
+            rerun was given instead of copying from the source execution.
+            Absent on an ordinary rerun. The same list is persisted on the new
+            execution and returned by `GET /v1/executions/{id}` as
+            `patched_nodes`.
 
     AcceptedResponse:
       type: object
@@ -6138,6 +6191,16 @@ components:
             copied from `parent_execution_id` rather than run again. Set
             together with `parent_execution_id`, absent on every other
             execution.
+        patched_nodes:
+          type: array
+          items:
+            type: string
+          description: |
+            Sorted, immutable list of ancestor node names whose results a
+            controlled Patch-and-Resume rerun was GIVEN rather than copied from
+            `parent_execution_id`. Absent on every execution that was not a
+            patched rerun. It is audit evidence: it says which inputs to the
+            resumed work were fabricated by a caller.
         parent_node:
           type: string
           description: |
