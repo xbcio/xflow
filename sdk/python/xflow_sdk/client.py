@@ -276,6 +276,17 @@ class XFlowClient:
             expect="headers",
         )
 
+    # POST /v1/callbacks/resume/{token} -- Deliver a one-time resume callback
+    def deliver_resume_callback(self, token: str, *, body: Optional[dict[str, Any]] = None, x_request_id: Optional[str] = None, idempotency_key: str | None = None) -> "ResumeCallbackDeliveryResponse":
+        return self._request(
+            "POST",
+            f"/v1/callbacks/resume/{_quote(token)}",
+            body=body,
+            headers={"X-Request-Id": x_request_id},
+            idempotency_key=idempotency_key,
+            authenticated=False,
+        )
+
     # GET /v1/current-user -- Read the caller's own verified identity
     def get_current_user(self, *, x_request_id: Optional[str] = None) -> "CurrentUserResponse":
         return self._request(
@@ -309,6 +320,16 @@ class XFlowClient:
             f"/v1/executions/{_quote(id)}",
             query={"nodes": nodes, "include": include},
             headers={"X-Request-Id": x_request_id},
+        )
+
+    # POST /v1/executions/{id}/callbacks -- Mint a one-time resume callback URL
+    def create_resume_callback(self, id: str, *, body: "ResumeCallbackCreateRequest", x_request_id: Optional[str] = None, idempotency_key: str | None = None) -> "ResumeCallbackResponse":
+        return self._request(
+            "POST",
+            f"/v1/executions/{_quote(id)}/callbacks",
+            body=body,
+            headers={"X-Request-Id": x_request_id},
+            idempotency_key=idempotency_key,
         )
 
     # POST /v1/executions/{id}/cancel -- Cancel an execution

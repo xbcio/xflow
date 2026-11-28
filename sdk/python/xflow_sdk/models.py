@@ -632,6 +632,7 @@ class _RerunExecutionRequestRequired(TypedDict):
 
 
 class RerunExecutionRequest(_RerunExecutionRequestRequired, total=False):
+    allow_cyclic_checkpoint: bool
     include_success: bool
     override_params: dict[str, Any]
     patch_node_outputs: dict[str, "PatchedNodeOutput"]
@@ -646,6 +647,26 @@ class RerunExecutionResponse(_RerunExecutionResponseRequired, total=False):
     patched_nodes: list[str]
     queue_position: int
     status: "ExecutionStatus"
+
+class _ResumeCallbackCreateRequestRequired(TypedDict):
+    node: str
+
+
+class ResumeCallbackCreateRequest(_ResumeCallbackCreateRequestRequired, total=False):
+    signal_name: str
+    ttl: Union[str, float]
+
+class ResumeCallbackDeliveryResponse(TypedDict):
+    execution_id: str
+    signal_name: str
+    status: Literal["delivered"]
+
+class ResumeCallbackResponse(TypedDict):
+    callback_url: str
+    expires_at: str
+    node: str
+    signal_name: str
+    token: str
 
 class RetrySettings(TypedDict, total=False):
     enabled: bool
@@ -1207,6 +1228,9 @@ __all__ = [
     "RemovedResponse",
     "RerunExecutionRequest",
     "RerunExecutionResponse",
+    "ResumeCallbackCreateRequest",
+    "ResumeCallbackDeliveryResponse",
+    "ResumeCallbackResponse",
     "RetrySettings",
     "RevokedResponse",
     "RollbackWorkflowRequest",
