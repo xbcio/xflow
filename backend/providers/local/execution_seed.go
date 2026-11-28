@@ -19,6 +19,37 @@ var _ engine.ExecutionSeeder = (*memoryState)(nil)
 // unit was skipped and "execute" that it is due.
 const seedScheduledMarker = "seed"
 
+// stampCyclicSeedActivationLocked gives the tasks a cyclic seed just scheduled
+// a fresh activation. A cyclic acquire refuses activation <= 0, and a seeded
+// execution starts its activation sequence at 1 exactly like a cyclic
+// submission's start task. Without this, every arrival the seed applies would
+// persist a task the runner's acquire refuses.
+func (s *memoryState) stampCyclicSeedActivationLocked(id types.ExecutionID, outboxIDs []string) {
+	for _, outboxID := range outboxIDs {
+		held, ok := s.outbox[id][outboxID]
+		if !ok || held.entry.Task.ActivationID != 0 {
+			continue
+		}
+		if held.entry.Task.Type == engine.TaskTypeNodeExec {
+			held.entry.Task.ActivationID = 1
+			s.outbox[id][outboxID] = held
+		}
+	}
+}
+
+// stampCyclicSeedEntries is the entries half of
+// stampCyclicSeedActivationLocked.
+func stampCyclicSeedEntries(entries []engine.OutboxEntry) []engine.OutboxEntry {
+	out := make([]engine.OutboxEntry, len(entries))
+	copy(out, entries)
+	for i := range out {
+		if out[i].Task.Type == engine.TaskTypeNodeExec && out[i].Task.ActivationID == 0 {
+			out[i].Task.ActivationID = 1
+		}
+	}
+	return out
+}
+
 // SeedExecution implements engine.ExecutionSeeder: an execution created around
 // units whose outcome is already decided, admitted and scheduled in one
 // critical section.
@@ -130,13 +161,21 @@ func (s *memoryState) seedExecution(ctx context.Context, req engine.SeedExecutio
 	// ready. This is the same transition a commit's fan-in runs, and it is what
 	// decides execute vs skip for each successor.
 	var result engine.SeedExecutionResponse
+	cyclic := req.Execution.Graph != nil && req.Execution.Graph.AllowCycles()
 	for _, unit := range req.Units {
-		_, skipped := s.applyGroupDownstreamLocked(id, unit.Downstream)
+		outboxIDs, skipped := s.applyGroupDownstreamLocked(id, unit.Downstream)
 		result.Skipped = append(result.Skipped, skipped...)
+		if cyclic {
+			s.stampCyclicSeedActivationLocked(id, outboxIDs)
+		}
 	}
 
 	// Step 6: the caller's own entries, for units no arrival can reach.
-	s.writeInitialIntentsLocked(id, req.Entries, time.Time{})
+	entries := req.Entries
+	if cyclic {
+		entries = stampCyclicSeedEntries(entries)
+	}
+	s.writeInitialIntentsLocked(id, entries, time.Time{})
 
 	// Step 7: an execution with nothing left to run completes here rather than
 	// sitting at zero remaining with nothing queued.

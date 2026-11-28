@@ -164,6 +164,12 @@ type memoryState struct {
 	// (the state contract leases bare nodes) and is not listed here.
 	rolledBack map[types.ExecutionID]bool
 
+	// resumeNonces holds the single-use claims behind signed resume callback
+	// tokens (engine.ResumeNonceStore). Key: namespace + "\x00" + nonce; value:
+	// the instant the claim may be forgotten. Claims are pruned lazily so an
+	// abandoned callback cannot grow the map without bound.
+	resumeNonces map[string]time.Time
+
 	// deadlines indexes the executions that carry a settings.timeout deadline,
 	// for engine.ExecutionDeadlineExpirer. It is recorded in the same locked
 	// step that creates the execution (register-before-write, atomic under mu).
@@ -214,6 +220,7 @@ func newMemoryState() *memoryState {
 		mirrorConflict:         make(map[types.ExecutionID]bool),
 		rolledBack:             make(map[types.ExecutionID]bool),
 		deadlines:              make(map[types.ExecutionID]time.Time),
+		resumeNonces:           make(map[string]time.Time),
 		subWorkflowConclusions: make(map[string]*engine.SubWorkflowConclusion),
 		slotChargedAt:          make(map[types.ExecutionID]time.Time),
 		queuedAt:               make(map[types.ExecutionID]time.Time),
