@@ -210,6 +210,31 @@ func TestSchemasMatchHandlerTypes(t *testing.T) {
 			value:  apiserver.ExampleValidateWorkflowResponse(),
 		},
 		{
+			name:   "workflow draft create request",
+			schema: "WorkflowDraftCreateRequest",
+			value:  apiserver.ExampleWorkflowDraftCreateRequest(),
+		},
+		{
+			name:   "workflow draft",
+			schema: "WorkflowDraft",
+			value:  apiserver.ExampleWorkflowDraft(),
+		},
+		{
+			name:   "workflow draft list response",
+			schema: "WorkflowDraftListResponse",
+			value:  apiserver.ExampleWorkflowDraftListResponse(),
+		},
+		{
+			name:   "workflow draft review request",
+			schema: "WorkflowDraftReviewRequest",
+			value:  apiserver.ExampleWorkflowDraftReviewRequest(),
+		},
+		{
+			name:   "workflow draft publish response",
+			schema: "WorkflowDraftPublishResponse",
+			value:  apiserver.ExampleWorkflowDraftPublishResponse(),
+		},
+		{
 			name:   "param invalid error envelope",
 			schema: "ParamInvalidErrorEnvelope",
 			value:  apiserver.ExampleParamInvalidErrorEnvelope(),

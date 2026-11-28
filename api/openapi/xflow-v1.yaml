@@ -1467,6 +1467,440 @@ paths:
         default:
           $ref: "#/components/responses/DefaultError"
 
+  /v1/workflows/{id}/drafts:
+    post:
+      operationId: createWorkflowDraft
+      summary: Submit a workflow draft for review
+      description: |
+        Validates a proposed definition strictly and parks it in
+        `pending_review`; nothing becomes live. The route requires the
+        `workflow.draft.write` scope, which is implied by `workflow.write` and
+        the legacy `workflow` scope but never grants either: an authoring agent
+        cannot publish by holding it.
+
+        The body is `{definition: WorkflowDef, editor_metadata?, comment?}`;
+        `workflow` is accepted as an alias for `definition`, and a bare
+        `WorkflowDef` body (JSON or YAML) is accepted too. The definition is
+        compiled with the same strict checks as `POST /v1/workflows/validate`
+        plus the server's AgentSafe node-type policy. An invalid definition
+        returns 422 `workflow_validation_failed` with the full report in
+        `details`, and no draft is created.
+
+        Namespace comes from the authenticated principal. A cross-namespace
+        workflow id resolves to 404, never to another tenant's drafts.
+      tags: [Workflows]
+      parameters:
+        - $ref: "#/components/parameters/WorkflowId"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkflowDraftCreateRequest"
+          application/yaml:
+            schema:
+              $ref: "#/components/schemas/WorkflowDraftCreateRequest"
+      responses:
+        "201":
+          description: The draft was validated and stored in `pending_review`.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/WorkflowDraft"
+        "400":
+          description: |
+            The body is unreadable, carries no definition (`workflow_invalid`),
+            or the definition's `id` does not match the path workflow id
+            (`workflow_id_mismatch`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: |
+            The workflow id is not addressable in the authenticated namespace
+            (`workflow_not_found`). A restricted token sees this for an id
+            outside its allowlist as well.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: |
+            The definition did not pass strict validation or the AgentSafe
+            node-type policy (`workflow_validation_failed`). Nothing was
+            stored; `details` carries the same report `POST
+            /v1/workflows/validate` returns.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "501":
+          description: No draft store is configured on this server (`workflow_draft_unsupported`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        default:
+          $ref: "#/components/responses/DefaultError"
+    get:
+      operationId: listWorkflowDrafts
+      summary: List a workflow's drafts
+      description: |
+        Returns one page of the addressed workflow's drafts, newest first,
+        optionally narrowed by `status`. The route requires `workflow.read`
+        (the same read grant the definition reads use). `total` is the whole
+        filtered set, not the page length.
+      tags: [Workflows]
+      parameters:
+        - $ref: "#/components/parameters/WorkflowId"
+        - name: status
+          in: query
+          required: false
+          description: |
+            Review status filter. Omitted means every status; any other value
+            is refused with 400 `workflow_draft_status_invalid`.
+          schema:
+            type: string
+            enum: [pending_review, approved, rejected, published]
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: One page of drafts.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/WorkflowDraftListResponse"
+        "400":
+          description: The `status` query value is not a declared status (`workflow_draft_status_invalid`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: The workflow id is not addressable in the authenticated namespace (`workflow_not_found`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "501":
+          description: No draft store is configured on this server (`workflow_draft_unsupported`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        default:
+          $ref: "#/components/responses/DefaultError"
+
+  /v1/workflows/{id}/drafts/{draft_id}:
+    get:
+      operationId: getWorkflowDraft
+      summary: Read one workflow draft
+      description: |
+        Returns one draft of the addressed workflow. A wrong workflow id, a
+        wrong draft id, or a draft belonging to another namespace all resolve
+        to the same 404 `workflow_draft_not_found` — the caller cannot tell
+        "exists elsewhere" from "does not exist". Requires `workflow.read`.
+      tags: [Workflows]
+      parameters:
+        - $ref: "#/components/parameters/WorkflowId"
+        - $ref: "#/components/parameters/DraftId"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: The addressed draft.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/WorkflowDraft"
+        "404":
+          description: No such draft for this namespace and workflow (`workflow_draft_not_found`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "501":
+          description: No draft store is configured on this server (`workflow_draft_unsupported`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        default:
+          $ref: "#/components/responses/DefaultError"
+
+  /v1/workflows/{id}/drafts/{draft_id}/approve:
+    post:
+      operationId: approveWorkflowDraft
+      summary: Approve a pending workflow draft
+      description: |
+        Atomically moves a `pending_review` draft to `approved`, recording the
+        reviewer and the optional comment. Requires `workflow.draft.approve`,
+        which is implied by `workflow.write` and the legacy `workflow` scope but
+        neither implies `workflow.draft.write` nor `workflow.write` — an
+        approver is not automatically an author or a publisher.
+
+        Only a pending draft can be decided. A second decision, or one on a
+        rejected/published draft, is 409 `workflow_draft_conflict` and leaves
+        the first decision intact.
+      tags: [Workflows]
+      parameters:
+        - $ref: "#/components/parameters/WorkflowId"
+        - $ref: "#/components/parameters/DraftId"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkflowDraftReviewRequest"
+      responses:
+        "200":
+          description: The draft is now `approved`.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/WorkflowDraft"
+        "404":
+          description: No such draft for this namespace and workflow (`workflow_draft_not_found`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: The draft is not `pending_review` (`workflow_draft_conflict`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "501":
+          description: No draft store is configured on this server (`workflow_draft_unsupported`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        default:
+          $ref: "#/components/responses/DefaultError"
+
+  /v1/workflows/{id}/drafts/{draft_id}/reject:
+    post:
+      operationId: rejectWorkflowDraft
+      summary: Reject a pending workflow draft
+      description: |
+        Atomically moves a `pending_review` draft to `rejected`, recording the
+        reviewer and the optional comment. Requires `workflow.draft.approve`.
+        A draft that is not pending is 409 `workflow_draft_conflict`; a
+        rejected draft is terminal and is never published.
+      tags: [Workflows]
+      parameters:
+        - $ref: "#/components/parameters/WorkflowId"
+        - $ref: "#/components/parameters/DraftId"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkflowDraftReviewRequest"
+      responses:
+        "200":
+          description: The draft is now `rejected`.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/WorkflowDraft"
+        "404":
+          description: No such draft for this namespace and workflow (`workflow_draft_not_found`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: The draft is not `pending_review` (`workflow_draft_conflict`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "501":
+          description: No draft store is configured on this server (`workflow_draft_unsupported`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        default:
+          $ref: "#/components/responses/DefaultError"
+
+  /v1/workflows/{id}/drafts/{draft_id}/publish:
+    post:
+      operationId: publishWorkflowDraft
+      summary: Publish an approved workflow draft
+      description: |
+        Installs an `approved` draft's definition as the workflow's live
+        definition and marks the draft `published`. It reuses the same
+        registry upsert/replace semantics as `POST /v1/workflows` and
+        `PUT /v1/workflows/{id}`, preserving the path id. Requires
+        `workflow.write`: an approver alone cannot publish, and a
+        `workflow.draft.write`-only agent cannot either.
+
+        Publishing a draft that is pending, rejected or already published is
+        409 `workflow_draft_conflict`. The registry write happens first and the
+        draft transition second, so a crash between them leaves an approved
+        draft that a retry can publish (the registry is idempotent on the
+        runtime hash).
+      tags: [Workflows]
+      parameters:
+        - $ref: "#/components/parameters/WorkflowId"
+        - $ref: "#/components/parameters/DraftId"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: The draft is `published` and the workflow is live.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/WorkflowDraftPublishResponse"
+        "400":
+          description: The stored definition no longer compiles (`workflow_compile_failed`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such draft for this namespace and workflow (`workflow_draft_not_found`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: |
+            The draft is not `approved` (`workflow_draft_conflict`), or the
+            registration conflicts with an existing workflow
+            (`workflow_conflict` / `workflow_name_conflict` /
+            `workflow_version_immutable`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "501":
+          description: No draft store is configured on this server (`workflow_draft_unsupported`).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        default:
+          $ref: "#/components/responses/DefaultError"
+
   /v1/workflows/{name}/concurrency/reset:
     post:
       operationId: resetWorkflowConcurrency
@@ -5104,6 +5538,15 @@ components:
         definition it was published with.
       schema:
         type: string
+    DraftId:
+      name: draft_id
+      in: path
+      required: true
+      description: |
+        Server-assigned workflow draft id (`draft-<hex>`). A draft is addressed
+        only together with its workflow id and the caller's namespace.
+      schema:
+        type: string
     ExecutionId:
       name: id
       in: path
@@ -8240,6 +8683,118 @@ components:
           properties:
             editor_metadata:
               $ref: "#/components/schemas/WorkflowEditorMetadata"
+
+    WorkflowDraftCreateRequest:
+      type: object
+      description: |
+        Body of `POST /v1/workflows/{id}/drafts`. The canonical form wraps the
+        definition under `definition`; `workflow` is accepted as an alias, and a
+        bare `WorkflowDef` body is accepted when neither is present. An invalid
+        definition is refused with 422 `workflow_validation_failed` and no draft
+        is stored.
+      additionalProperties: true
+      properties:
+        definition:
+          $ref: "#/components/schemas/WorkflowDef"
+        workflow:
+          $ref: "#/components/schemas/WorkflowDef"
+        editor_metadata:
+          $ref: "#/components/schemas/WorkflowEditorMetadata"
+        comment:
+          type: string
+          description: Submission note for the reviewer.
+
+    WorkflowDraft:
+      type: object
+      description: |
+        One proposed workflow definition and its review state. `definition` is
+        the definition as submitted; `validation_report` is the report captured
+        at submission time, so a later validator change does not silently
+        reinterpret an approved draft.
+      additionalProperties: false
+      required: [draft_id, workflow_id, namespace, status, definition, author, created_at, updated_at]
+      properties:
+        draft_id:
+          type: string
+          example: draft-01H8XG
+        workflow_id:
+          type: string
+        namespace:
+          type: string
+        status:
+          type: string
+          enum: [pending_review, approved, rejected, published]
+        definition:
+          $ref: "#/components/schemas/WorkflowDef"
+        editor_metadata:
+          $ref: "#/components/schemas/WorkflowEditorMetadata"
+        validation_report:
+          type: object
+          description: The validation response captured when the draft was submitted.
+          additionalProperties: true
+        author:
+          type: string
+        comment:
+          type: string
+        reviewer:
+          type: string
+        review_comment:
+          type: string
+        reviewed_at:
+          type: string
+          format: date-time
+        published_version:
+          type: string
+        published_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    WorkflowDraftListResponse:
+      type: object
+      description: One page of a workflow's drafts, newest first.
+      additionalProperties: false
+      required: [drafts, total, page, page_size]
+      properties:
+        drafts:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkflowDraft"
+        total:
+          type: integer
+          format: int64
+          description: The whole filtered set, not the page length.
+        page:
+          type: integer
+        page_size:
+          type: integer
+
+    WorkflowDraftReviewRequest:
+      type: object
+      description: Optional review body for approve/reject.
+      additionalProperties: false
+      properties:
+        comment:
+          type: string
+          description: Reviewer note retained with the decision.
+
+    WorkflowDraftPublishResponse:
+      type: object
+      description: |
+        The settled draft plus the registration result, so a caller sees both
+        the draft's new state and the live workflow without a second read.
+      additionalProperties: false
+      required: [draft, workflow]
+      properties:
+        draft:
+          $ref: "#/components/schemas/WorkflowDraft"
+        workflow:
+          $ref: "#/components/schemas/RegisterWorkflowResponse"
 
     WorkflowSummary:
       type: object
