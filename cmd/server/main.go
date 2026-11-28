@@ -19,6 +19,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -224,6 +225,11 @@ type serverConfig struct {
 	// masterKeyPreviousFile holds the KEK being rotated out; set only during a
 	// rotation window. XFLOW_MASTER_KEY_PREVIOUS takes precedence.
 	masterKeyPreviousFile string
+	// resumeCallbackKeyFile holds the HMAC-SHA256 key (>= 16 bytes) for one-time
+	// resume callback URLs. XFLOW_RESUME_CALLBACK_KEY takes precedence.
+	resumeCallbackKeyFile string
+	publicBaseURL         string
+	diagnosticSnapshots   bool
 	logFormat             string
 	metricsAddr           string
 	metricsPath           string
@@ -364,6 +370,9 @@ func parseServerConfig(args []string) (serverConfig, error) {
 	fs.StringVar(&cfg.tlsClientCA, "tls-client-ca", "", "Path to CA bundle to verify runner certs (enables mTLS); SIGHUP re-reads this file without a restart")
 	fs.StringVar(&cfg.masterKeyFile, "master-key-file", "", "Path to a 0600 file holding the base64-encoded 32-byte master encryption key; XFLOW_MASTER_KEY takes precedence. Required in production: without it supply content is stored in plaintext. Generate with: openssl rand -base64 32")
 	fs.StringVar(&cfg.masterKeyPreviousFile, "master-key-previous-file", "", "KEK rotation only: path to a 0600 file holding the master key being rotated out; XFLOW_MASTER_KEY_PREVIOUS takes precedence. Rows sealed under it stay readable until `xflow supply reseal` rewrites them; remove it afterwards")
+	fs.StringVar(&cfg.resumeCallbackKeyFile, "resume-callback-key-file", "", "Path to a 0600 file holding the HMAC key (>= 16 bytes) for one-time resume callback URLs; XFLOW_RESUME_CALLBACK_KEY takes precedence")
+	fs.StringVar(&cfg.publicBaseURL, "public-base-url", "", "Externally reachable base URL used when minting one-time resume callback URLs")
+	fs.BoolVar(&cfg.diagnosticSnapshots, "diagnostic-snapshots", false, "Capture opt-in scrubbed resolved-input and attempt-history diagnostic snapshots")
 	fs.StringVar(&cfg.logFormat, "log-format", "text", "Log format: text or json")
 	fs.StringVar(&cfg.metricsAddr, "metrics-addr", "", "Prometheus metrics listen address (empty disables metrics)")
 	fs.StringVar(&cfg.metricsPath, "metrics-path", "/metrics", "Prometheus metrics path")
@@ -1027,6 +1036,7 @@ type serverDeps struct {
 	singleToken           bool
 	durableAudit          bool
 	supplyAtRest          *supplyenc.AtRest
+	resumeCallbackKey     []byte
 }
 
 // buildServerOptions translates cfg and deps into the xflowsdk.ServerOption
@@ -1077,6 +1087,9 @@ func buildServerOptions(cfg serverConfig, deps serverDeps) []xflowsdk.ServerOpti
 		// for while the inbox is off.
 		xflowsdk.WithServerRunnerMetricsInterval(cfg.runnerMetricsInterval),
 		xflowsdk.WithServerRunnerInstancePruning(cfg.runnerInstanceIdleTTL, cfg.runnerInstancePruneInterval),
+		xflowsdk.WithServerDiagnosticSnapshots(cfg.diagnosticSnapshots),
+		xflowsdk.WithServerResumeCallbackKey(deps.resumeCallbackKey),
+		xflowsdk.WithServerPublicBaseURL(cfg.publicBaseURL),
 	}
 	if cfg.enableRunnerMetricsProxy {
 		serverOpts = append(serverOpts, xflowsdk.WithServerRunnerMetricsProxy())
@@ -1237,6 +1250,10 @@ func runServer(ctx context.Context, cfg serverConfig) error {
 		// explicitly asked for encryption.
 		return mkErr
 	}
+	resumeCallbackKey, cbErr := loadResumeCallbackKey(os.Getenv("XFLOW_RESUME_CALLBACK_KEY"), cfg.resumeCallbackKeyFile)
+	if cbErr != nil {
+		return cbErr
+	}
 
 	// G1 audit projection. When --mysql-dsn is set, a durable SQL sink is the
 	// authoritative audit target (admission audit persisted before mutations,
@@ -1355,6 +1372,7 @@ func runServer(ctx context.Context, cfg serverConfig) error {
 		singleToken:           singleToken,
 		durableAudit:          durableAudit,
 		supplyAtRest:          supplyAtRest,
+		resumeCallbackKey:     resumeCallbackKey,
 	})
 	// The blob option needs enrollDB, which exists only here: buildServerOptions
 	// runs from tests with no database, so the option is appended after it.
@@ -1511,10 +1529,11 @@ func loadAuthTokenMappings(cfg serverConfig) ([]apiserver.TokenPrincipalMapping,
 		return nil, fmt.Errorf("auth-tokens-file: %w", err)
 	}
 	var raw []struct {
-		Token     string   `json:"token"`
-		Subject   string   `json:"subject"`
-		Namespace string   `json:"namespace"`
-		Scopes    []string `json:"scopes"`
+		Token            string   `json:"token"`
+		Subject          string   `json:"subject"`
+		Namespace        string   `json:"namespace"`
+		Scopes           []string `json:"scopes"`
+		AllowedWorkflows []string `json:"allowed_workflows,omitempty"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("auth-tokens-file: invalid JSON: %w", err)
@@ -1538,10 +1557,42 @@ func loadAuthTokenMappings(cfg serverConfig) ([]apiserver.TokenPrincipalMapping,
 			return nil, fmt.Errorf("auth-tokens-file: namespace %q is not a legal namespace name: %w", r.Namespace, err)
 		}
 		out = append(out, apiserver.TokenPrincipalMapping{
-			Token: r.Token, Subject: r.Subject, Namespace: r.Namespace, Scopes: r.Scopes,
+			Token: r.Token, Subject: r.Subject, Namespace: r.Namespace, Scopes: r.Scopes, AllowedWorkflows: r.AllowedWorkflows,
 		})
 	}
 	return out, nil
+}
+
+// loadResumeCallbackKey loads the HMAC key for one-time resume callbacks from
+// XFLOW_RESUME_CALLBACK_KEY or a 0600 file. Absence is not fatal (leaving the
+// callback endpoints fail-closed 501); a supplied key shorter than 16 bytes or
+// from a group/world-readable file is rejected at startup.
+func loadResumeCallbackKey(envVal, filePath string) ([]byte, error) {
+	if s := strings.TrimSpace(envVal); s != "" {
+		if len(s) < 16 {
+			return nil, fmt.Errorf("XFLOW_RESUME_CALLBACK_KEY must be at least 16 bytes")
+		}
+		return []byte(s), nil
+	}
+	if filePath == "" {
+		return nil, nil
+	}
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("resume-callback-key-file: %w", err)
+	}
+	if mode := info.Mode().Perm(); mode&0077 != 0 {
+		return nil, fmt.Errorf("resume-callback-key-file %s is group/world readable (mode %o); chmod 0600", filePath, mode)
+	}
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("resume-callback-key-file: %w", err)
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) < 16 {
+		return nil, fmt.Errorf("resume-callback-key-file %s must hold at least 16 bytes", filePath)
+	}
+	return trimmed, nil
 }
 
 // productionDeclaration derives the three facts apiserver's production gate
