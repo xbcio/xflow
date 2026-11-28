@@ -31,6 +31,7 @@ var _ store.Nodes = (*nodeRepo)(nil)
 // read, and dropping a column here failed nothing.
 var upsertNodeUpdateColumns = []string{
 	"node_type", "status", "lease_id", "lease_token", "attempt", "output", "port",
+	"error_kind", "error_code", "retryable",
 	"signal_name", "signal_config", "timeout_at", "updated_at",
 }
 

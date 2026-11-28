@@ -282,6 +282,9 @@ type dbNode struct {
 	Attempt      int               `gorm:"column:attempt"`
 	Output       jsonBytes         `gorm:"column:output;type:json"`
 	Port         string            `gorm:"column:port;type:varchar(50)"`
+	ErrorKind    types.ErrorKind   `gorm:"column:error_kind;type:varchar(32)"`
+	ErrorCode    string            `gorm:"column:error_code;type:varchar(128)"`
+	Retryable    *bool             `gorm:"column:retryable"`
 	SignalName   string            `gorm:"column:signal_name;type:varchar(255)"`
 	SignalConfig jsonBytes         `gorm:"column:signal_config;type:json"`
 	Timeout      *time.Time        `gorm:"column:timeout_at"`
@@ -305,6 +308,9 @@ func toDBNode(r *store.NodeRecord) *dbNode {
 		Attempt:      r.Attempt,
 		Output:       jsonBytes(r.Output),
 		Port:         r.Port,
+		ErrorKind:    r.ErrorKind,
+		ErrorCode:    r.ErrorCode,
+		Retryable:    cloneBool(r.Retryable),
 		SignalName:   r.SignalName,
 		SignalConfig: jsonBytes(r.SignalConfig),
 		Timeout:      r.Timeout,
@@ -327,6 +333,9 @@ func fromDBNode(d *dbNode) *store.NodeRecord {
 		Attempt:      d.Attempt,
 		Output:       []byte(d.Output),
 		Port:         d.Port,
+		ErrorKind:    d.ErrorKind,
+		ErrorCode:    d.ErrorCode,
+		Retryable:    cloneBool(d.Retryable),
 		SignalName:   d.SignalName,
 		SignalConfig: []byte(d.SignalConfig),
 		Timeout:      d.Timeout,

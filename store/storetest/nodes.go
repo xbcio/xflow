@@ -139,6 +139,9 @@ func NodesContract(t *testing.T, s store.Nodes) {
 			Attempt:      2,
 			Output:       []byte(`{"ok":true}`),
 			Port:         "main",
+			ErrorKind:    types.ErrorKindPermanent,
+			ErrorCode:    "http.denied",
+			Retryable:    boolPtr(false),
 			SignalName:   "approve",
 			SignalConfig: []byte(`{"mode":"any"}`),
 			Timeout:      &timeout,
@@ -174,6 +177,15 @@ func NodesContract(t *testing.T, s store.Nodes) {
 		if got.Port != "main" {
 			t.Fatalf("Port = %q, want main", got.Port)
 		}
+		if got.ErrorKind != types.ErrorKindPermanent {
+			t.Fatalf("ErrorKind = %q, want %q", got.ErrorKind, types.ErrorKindPermanent)
+		}
+		if got.ErrorCode != "http.denied" {
+			t.Fatalf("ErrorCode = %q, want http.denied", got.ErrorCode)
+		}
+		if got.Retryable == nil || *got.Retryable {
+			t.Fatalf("Retryable = %v, want a non-nil false", got.Retryable)
+		}
 		if got.SignalName != "approve" {
 			t.Fatalf("SignalName = %q, want approve", got.SignalName)
 		}
@@ -208,6 +220,9 @@ func NodesContract(t *testing.T, s store.Nodes) {
 			Attempt:      1,
 			Output:       []byte(`{"v":1}`),
 			Port:         "main",
+			ErrorKind:    types.ErrorKindPermanent,
+			ErrorCode:    "first.code",
+			Retryable:    boolPtr(true),
 			SignalName:   "approve",
 			SignalConfig: []byte(`{"n":1}`),
 			Timeout:      &firstTimeout,
@@ -227,6 +242,9 @@ func NodesContract(t *testing.T, s store.Nodes) {
 			Attempt:     3,
 			Output:      []byte(`{"v":2}`),
 			Port:        "error",
+			ErrorKind:   types.ErrorKindTransient,
+			ErrorCode:   "second.code",
+			Retryable:   boolPtr(false),
 		}); err != nil {
 			t.Fatalf("second UpsertNode() error = %v", err)
 		}
@@ -252,6 +270,15 @@ func NodesContract(t *testing.T, s store.Nodes) {
 		if got.Port != "error" {
 			t.Fatalf("Port after upsert = %q, want error", got.Port)
 		}
+		if got.ErrorKind != types.ErrorKindTransient {
+			t.Fatalf("ErrorKind after upsert = %q, want %q", got.ErrorKind, types.ErrorKindTransient)
+		}
+		if got.ErrorCode != "second.code" {
+			t.Fatalf("ErrorCode after upsert = %q, want second.code", got.ErrorCode)
+		}
+		if got.Retryable == nil || *got.Retryable {
+			t.Fatalf("Retryable after upsert = %v, want a non-nil false", got.Retryable)
+		}
 		if got.SignalName != "" || len(got.SignalConfig) != 0 {
 			t.Fatalf("signal fields after upsert = (%q, %s), want both cleared", got.SignalName, got.SignalConfig)
 		}
@@ -267,6 +294,39 @@ func NodesContract(t *testing.T, s store.Nodes) {
 		}
 		if got.UpdatedAt.Before(first.UpdatedAt) {
 			t.Fatalf("UpdatedAt moved backwards: %v -> %v", first.UpdatedAt, got.UpdatedAt)
+		}
+	})
+
+	// A retry to success (or any later non-classified transition) writes the
+	// same row with no classification. Both backends' update sets include the
+	// three columns, so the absent values must overwrite the old failure
+	// rather than leaving it to be misread as the current attempt's verdict.
+	t.Run("UpsertClearsStaleClassification", func(t *testing.T) {
+		id := types.ExecutionID("nodes-contract/classification-clear")
+		if err := s.UpsertNode(ctx, &store.NodeRecord{
+			ExecutionID: id,
+			NodeName:    "retry",
+			Status:      types.NodeStatusFailed,
+			ErrorKind:   types.ErrorKindPermanent,
+			ErrorCode:   "http.denied",
+			Retryable:   boolPtr(false),
+		}); err != nil {
+			t.Fatalf("first UpsertNode() error = %v", err)
+		}
+		if err := s.UpsertNode(ctx, &store.NodeRecord{
+			ExecutionID: id,
+			NodeName:    "retry",
+			Status:      types.NodeStatusSuccess,
+		}); err != nil {
+			t.Fatalf("second UpsertNode() error = %v", err)
+		}
+		got, err := s.GetNode(ctx, id, "retry")
+		if err != nil {
+			t.Fatalf("GetNode() error = %v", err)
+		}
+		if got.ErrorKind != "" || got.ErrorCode != "" || got.Retryable != nil {
+			t.Fatalf("classification after a non-classified upsert = (%q, %q, %v), want all cleared",
+				got.ErrorKind, got.ErrorCode, got.Retryable)
 		}
 	})
 
@@ -410,6 +470,8 @@ func NodesContract(t *testing.T, s store.Nodes) {
 		}
 	})
 }
+
+func boolPtr(v bool) *bool { return &v }
 
 func nodeNames(recs []*store.NodeRecord) []string {
 	names := make([]string, len(recs))

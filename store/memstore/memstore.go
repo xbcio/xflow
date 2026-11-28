@@ -98,6 +98,7 @@ func cloneNodes(m map[string]*store.NodeRecord) map[string]*store.NodeRecord {
 	out := make(map[string]*store.NodeRecord, len(m))
 	for k, v := range m {
 		cp := *v
+		cp.Retryable = copyBool(v.Retryable)
 		out[k] = &cp
 	}
 	return out
@@ -382,6 +383,9 @@ func (s *Store) UpsertNode(_ context.Context, rec *store.NodeRecord) error {
 		existing.Attempt = rec.Attempt
 		existing.Output = rec.Output
 		existing.Port = rec.Port
+		existing.ErrorKind = rec.ErrorKind
+		existing.ErrorCode = rec.ErrorCode
+		existing.Retryable = copyBool(rec.Retryable)
 		existing.SignalName = rec.SignalName
 		existing.SignalConfig = rec.SignalConfig
 		existing.Timeout = rec.Timeout
@@ -404,6 +408,7 @@ func (s *Store) UpsertNode(_ context.Context, rec *store.NodeRecord) error {
 		cp := *rec
 		cp.StartedAt = copyTime(rec.StartedAt)
 		cp.FinishedAt = copyTime(rec.FinishedAt)
+		cp.Retryable = copyBool(rec.Retryable)
 		s.nodes[key] = &cp
 	}
 	return nil
@@ -420,6 +425,17 @@ func copyTime(t *time.Time) *time.Time {
 	return &cp
 }
 
+// copyBool detaches a tri-state classification pointer from the caller's value,
+// for the same reason copyTime detaches a timestamp: the store hands out
+// shallow copies and must not let a caller mutate stored history.
+func copyBool(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
+}
+
 func (s *Store) GetNode(_ context.Context, id types.ExecutionID, name string) (*store.NodeRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -430,6 +446,7 @@ func (s *Store) GetNode(_ context.Context, id types.ExecutionID, name string) (*
 	cp := *rec
 	cp.StartedAt = copyTime(rec.StartedAt)
 	cp.FinishedAt = copyTime(rec.FinishedAt)
+	cp.Retryable = copyBool(rec.Retryable)
 	return &cp, nil
 }
 
@@ -440,6 +457,7 @@ func (s *Store) ListNodes(_ context.Context, id types.ExecutionID, opts store.Li
 	for _, rec := range s.nodes {
 		if rec.ExecutionID == id {
 			cp := *rec
+			cp.Retryable = copyBool(rec.Retryable)
 			all = append(all, &cp)
 		}
 	}
@@ -453,6 +471,7 @@ func (s *Store) ListSuspendedBySignal(_ context.Context, id types.ExecutionID, s
 	for _, rec := range s.nodes {
 		if rec.ExecutionID == id && rec.Status == types.NodeStatusSuspended && rec.SignalName == signal {
 			cp := *rec
+			cp.Retryable = copyBool(rec.Retryable)
 			result = append(result, &cp)
 		}
 	}
@@ -466,6 +485,7 @@ func (s *Store) ListExpiredSuspensions(_ context.Context, now time.Time, opts st
 	for _, rec := range s.nodes {
 		if rec.Status == types.NodeStatusSuspended && rec.Timeout != nil && !rec.Timeout.After(now) {
 			cp := *rec
+			cp.Retryable = copyBool(rec.Retryable)
 			all = append(all, &cp)
 		}
 	}

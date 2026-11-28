@@ -71,16 +71,24 @@ type ExecutionRecord struct {
 // NodeRecord holds the persistent state of a single node within an execution.
 // Domain record; ORM schema lives in store/sqlstore.dbNode.
 type NodeRecord struct {
-	ID           uint64
-	ExecutionID  types.ExecutionID
-	NodeName     string
-	NodeType     string
-	Status       types.NodeStatus
-	LeaseID      string
-	LeaseToken   string
-	Attempt      int
-	Output       []byte
-	Port         string
+	ID          uint64
+	ExecutionID types.ExecutionID
+	NodeName    string
+	NodeType    string
+	Status      types.NodeStatus
+	LeaseID     string
+	LeaseToken  string
+	Attempt     int
+	Output      []byte
+	Port        string
+	// ErrorKind, ErrorCode and Retryable are the node failure's machine-readable
+	// classification, projected from the engine snapshot exactly as they are
+	// stored there. Retryable is a pointer because nil ("never classified") is
+	// a different fact from false ("classified non-retryable"); SQL persists it
+	// as a nullable column and the memstore keeps the pointer tri-state.
+	ErrorKind    types.ErrorKind
+	ErrorCode    string
+	Retryable    *bool
 	SignalName   string
 	SignalConfig []byte
 	Timeout      *time.Time

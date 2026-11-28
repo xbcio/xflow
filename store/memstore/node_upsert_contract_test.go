@@ -30,6 +30,12 @@ func setDistinct(t *testing.T, v reflect.Value, name string, seed int) {
 	case v.Kind() == reflect.Ptr && v.Type().Elem() == reflect.TypeOf(time.Time{}):
 		ts := time.Unix(1700000000, 0).UTC().Add(time.Duration(seed) * time.Minute)
 		v.Set(reflect.ValueOf(&ts))
+	case v.Kind() == reflect.Ptr && v.Type().Elem().Kind() == reflect.Bool:
+		// Retryable is a tri-state *bool; seed even/odd so the two records
+		// differ by value — comparing two zero (nil) pointers would prove
+		// nothing.
+		b := seed%2 == 0
+		v.Set(reflect.ValueOf(&b))
 	default:
 		t.Fatalf("setDistinct has no case for NodeRecord.%s of type %s; add one rather "+
 			"than letting the contract check compare two zero values", name, v.Type())
