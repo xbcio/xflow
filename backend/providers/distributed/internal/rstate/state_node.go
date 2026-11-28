@@ -146,7 +146,7 @@ func (s *Store) UpsertNode(ctx context.Context, n *engine.NodeSnapshot) error {
 			keys = append(keys, outKey)
 		}
 		refreshMeta := n.PrivateOutput
-		if n.LeaseID != "" || n.LeaseToken != "" || n.Attempt != 0 || n.ActivationID != 0 || n.AutoDepth != 0 || !n.LeaseIssuedAt.IsZero() || n.Port != "" || n.Error != "" || errorDetailsJSON != "" || n.CommittedLeaseToken != "" || n.CommittedAttempt != 0 {
+		if n.LeaseID != "" || n.LeaseToken != "" || n.Attempt != 0 || n.ActivationID != 0 || n.AutoDepth != 0 || !n.LeaseIssuedAt.IsZero() || n.Port != "" || n.Error != "" || errorDetailsJSON != "" || n.ErrorKind != "" || n.ErrorCode != "" || n.Retryable != nil || n.CommittedLeaseToken != "" || n.CommittedAttempt != 0 {
 			meta := map[string]any{
 				"lease_id":         string(n.LeaseID),
 				"lease_token":      string(n.LeaseToken),
@@ -175,6 +175,19 @@ func (s *Store) UpsertNode(ctx context.Context, n *engine.NodeSnapshot) error {
 			}
 			if errorDetailsJSON != "" {
 				meta["error_details"] = errorDetailsJSON
+			}
+			// The classification companions. Retryable is written whenever the
+			// pointer is non-nil, so a classified non-retryable failure (false)
+			// is persisted as the distinct state it is rather than dropped like
+			// an unclassified one.
+			if n.ErrorKind != "" {
+				meta["error_kind"] = string(n.ErrorKind)
+			}
+			if n.ErrorCode != "" {
+				meta["error_code"] = n.ErrorCode
+			}
+			if n.Retryable != nil {
+				meta["retryable"] = retryableWireValue(n.Retryable)
 			}
 			if n.CommittedLeaseToken != "" {
 				meta["committed_lease_token"] = string(n.CommittedLeaseToken)
@@ -234,6 +247,9 @@ func (s *Store) UpsertNode(ctx context.Context, n *engine.NodeSnapshot) error {
 			Attempt:     n.Attempt,
 			Output:      outBytes,
 			Port:        n.Port,
+			ErrorKind:   n.ErrorKind,
+			ErrorCode:   n.ErrorCode,
+			Retryable:   cloneBoolPtr(n.Retryable),
 			UpdatedAt:   time.Now(),
 		}
 		// Only an accepted write may establish a timing fact; a stale snapshot
@@ -393,6 +409,19 @@ func (s *Store) GetNode(ctx context.Context, id types.ExecutionID, name string) 
 			return nil, fmt.Errorf("decode node error details %q/%q: %w", id, name, err)
 		}
 		ns.ErrorDetails = details
+	}
+	// Same write/read pair as ErrorDetails, written by commitNodeLua on every
+	// accepted commit and by UpsertNode's meta block. An absent field and an
+	// empty string both mean "not classified"; "true"/"false" are real verdicts.
+	ns.ErrorKind = types.ErrorKind(meta["error_kind"])
+	ns.ErrorCode = meta["error_code"]
+	switch meta["retryable"] {
+	case "true":
+		v := true
+		ns.Retryable = &v
+	case "false":
+		v := false
+		ns.Retryable = &v
 	}
 	ns.CommittedLeaseToken = engine.LeaseToken(meta["committed_lease_token"])
 	if committedAttempt := meta["committed_attempt"]; committedAttempt != "" {

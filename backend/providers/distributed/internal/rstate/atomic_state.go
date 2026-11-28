@@ -35,14 +35,16 @@ var commitNodeLua = redis.NewScript(`
 -- variable-length cyclic-outbox pairs, then eight slots per folded arrival
 -- (ArrivalCount, ActiveCount, MergeMode, executeID, executeJSON, skipID,
 -- skipJSON, NodeName -- the same shape advanceNodeLua reads), then the arrival
--- count itself, and finally three trailing arguments.
+-- count itself, and finally six trailing arguments.
 --
--- The three trailing arguments and the arrival count are addressed from the END
+-- The six trailing arguments and the arrival count are addressed from the END
 -- so they cannot perturb the cyclic base index (ARGV[23] onward is the outbox
--- suffix): ARGV[#ARGV] = error detail, [#ARGV-1] = privacy bit, [#ARGV-2] =
--- reclaim count, [#ARGV-3] = arrival count. The arrival block therefore starts
--- at #ARGV - 3 - arrivalCount*8 (its first slot) and the engine's side of that
--- layout is the comment on the args slice in state_commit.go.
+-- suffix): ARGV[#ARGV] = retryable ("true"/"false"/""), [#ARGV-1] = error code,
+-- [#ARGV-2] = error kind, [#ARGV-3] = error detail, [#ARGV-4] = privacy bit,
+-- [#ARGV-5] = reclaim count, [#ARGV-6] = arrival count. The arrival block
+-- therefore starts at #ARGV - 6 - arrivalCount*8 (its first slot) and the
+-- engine's side of that layout is the comment on the args slice in
+-- state_commit.go.
 --
 -- KEYS layout: KEYS[1..12] is the fixed header, KEYS[13..12+reclaimCount] are
 -- source outputs this commit may delete, and the arrival counter triplets
@@ -54,10 +56,13 @@ var commitNodeLua = redis.NewScript(`
 -- it carries the execution's {id} hash tag like the rest, so the write is
 -- cluster-safe.
 local existingPrivate = redis.call('HGET', KEYS[6], 'private_output') == '1'
-local errorDetails = ARGV[#ARGV] or ''
-local requestedPrivate = tonumber(ARGV[#ARGV - 1] or '0') == 1
-local reclaimCount = tonumber(ARGV[#ARGV - 2] or '0')
-local arrivalCount = tonumber(ARGV[#ARGV - 3] or '0')
+local retryable = ARGV[#ARGV] or ''
+local errorCode = ARGV[#ARGV - 1] or ''
+local errorKind = ARGV[#ARGV - 2] or ''
+local errorDetails = ARGV[#ARGV - 3] or ''
+local requestedPrivate = tonumber(ARGV[#ARGV - 4] or '0') == 1
+local reclaimCount = tonumber(ARGV[#ARGV - 5] or '0')
+local arrivalCount = tonumber(ARGV[#ARGV - 6] or '0')
 local effectivePrivate = (existingPrivate or requestedPrivate) and 1 or 0
 local executionStatus = redis.call('GET', KEYS[1])
 if executionStatus == false then
@@ -157,6 +162,12 @@ redis.call('HSET', KEYS[6],
     -- attempt's detail, and HGET of an absent field and of '' both yield ''
     -- here, so a reader can treat the empty string as "no detail".
     'error_details', errorDetails,
+    -- The classification follows the same overwrite rule, for the same reason.
+    -- Retryable is "true"/"false" only when the failure was classified; '' is
+    -- "not classified", which is distinct from a deliberate false.
+    'error_kind', errorKind,
+    'error_code', errorCode,
+    'retryable', retryable,
     'committed_lease_token', ARGV[3],
     'committed_attempt', ARGV[4])
 -- The first terminal commit fixes finished_at. HSETNX keeps a later accepted
@@ -270,9 +281,9 @@ if arrivalCount > 0 and tonumber(ARGV[16]) == 0 and done == 0 and tonumber(ARGV[
     and redis.call('GET', KEYS[1]) ~= 'canceling' then
     -- First arrival's in-degree key: the 12 fixed keys, then the reclaim keys,
     -- then the triplets. Each arrival's eight ARGV slots live immediately
-    -- before the arrival count, so the first slot is #ARGV - 3 - arrivalCount*8.
+    -- before the arrival count, so the first slot is #ARGV - 6 - arrivalCount*8.
     local keypos = 13 + reclaimCount
-    local argpos = #ARGV - 3 - arrivalCount * 8
+    local argpos = #ARGV - 6 - arrivalCount * 8
     for i = 1, arrivalCount do
         local inDegreeKey = KEYS[keypos]
         local activeKey = KEYS[keypos + 1]

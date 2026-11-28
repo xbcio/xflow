@@ -287,12 +287,16 @@ func (s *Store) CommitNode(ctx context.Context, req engine.CommitNodeRequest) (e
 	// commit: the orphan sweep anchors "recently active" on it, and a commit is
 	// exactly the progress that updated_at_ms cannot see.
 	keys = append(keys, activityAtKey(t, req.ExecutionID))
-	// Three trailing arguments live after the variable-length cyclic outbox and
+	// Six trailing arguments live after the variable-length cyclic outbox and
 	// arrival suffixes, and commitNodeLua reads them from the END of ARGV so
-	// neither the reclaim count nor the privacy/error-detail fields can perturb
-	// either fixed base index. Their order is the contract: reclaim count,
-	// privacy bit, then the node's structured error detail.
-	args = append(args, len(reclaimKeys), privateOutput, errorDetailsJSON)
+	// neither the reclaim count nor the privacy/classification fields can
+	// perturb either fixed base index. Their order is the contract: reclaim
+	// count, privacy bit, structured error detail, error kind, error code, then
+	// retryable. Appending new fields here (rather than in the fixed header)
+	// keeps every earlier ARGV slot — and the cyclic/arrival bases derived from
+	// them — byte-identical to what older scripts and tests expect.
+	args = append(args, len(reclaimKeys), privateOutput, errorDetailsJSON,
+		string(req.ErrorKind), req.ErrorCode, retryableWireValue(req.Retryable))
 	result, err := commitNodeLua.Run(ctx, s.rdb, keys, args...).Slice()
 	if err != nil {
 		return engine.CommitNodeResult{}, fmt.Errorf("commit node %q/%q: %w", req.ExecutionID, req.NodeName, err)
@@ -425,6 +429,9 @@ func (s *Store) CommitNode(ctx context.Context, req engine.CommitNodeRequest) (e
 			Attempt:     req.Attempt,
 			Output:      output,
 			Port:        req.Port,
+			ErrorKind:   req.ErrorKind,
+			ErrorCode:   req.ErrorCode,
+			Retryable:   cloneBoolPtr(req.Retryable),
 			UpdatedAt:   time.Now(),
 		}
 		// The terminal commit is the node's end line. started_at was written by
@@ -589,6 +596,30 @@ func runAdvanceNodeLua(ctx context.Context, script *redis.Script, rdb redis.Univ
 		return nil, err
 	}
 	return []any{applied}, nil
+}
+
+// retryableWireValue encodes the tri-state retryable classification for the
+// node meta hash: "true" and "false" are real verdicts, "" means the failure
+// was never classified. A bool cannot express that third state, which is why
+// the engine carries *bool.
+func retryableWireValue(v *bool) string {
+	if v == nil {
+		return ""
+	}
+	if *v {
+		return "true"
+	}
+	return "false"
+}
+
+// cloneBoolPtr detaches a classification pointer from the caller's value so a
+// snapshot handed to the store and one read back do not alias it.
+func cloneBoolPtr(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
 }
 
 // skippedUnitsFromLua decodes the flat {name, count, name, count, ...} list the

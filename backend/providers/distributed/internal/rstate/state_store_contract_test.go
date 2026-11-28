@@ -89,6 +89,26 @@ func TestRedisArrivalFoldingContract(t *testing.T) {
 	statestoretest.RunArrivalFoldingContract(t, rstateCapabilityManifest(), New(freshRealRedis(t, addr), nil, time.Minute))
 }
 
+// Node error classification is written by commitNodeLua into the node meta
+// hash. The shared contract is what pins that the trailing ARGV layout
+// round-trips it and that a non-classified success overwrites a stale slot.
+func TestMiniredisNodeErrorClassificationContract(t *testing.T) {
+	srv, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("miniredis.Run() error = %v", err)
+	}
+	t.Cleanup(srv.Close)
+	rdb := redis.NewClient(&redis.Options{Addr: srv.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	state := New(rdb, nil, time.Minute)
+	statestoretest.RunNodeErrorClassificationContract(t, rstateCapabilityManifest(), state)
+}
+
+func TestRedisNodeErrorClassificationContract(t *testing.T) {
+	addr := realRedisAddr(t)
+	statestoretest.RunNodeErrorClassificationContract(t, rstateCapabilityManifest(), New(freshRealRedis(t, addr), nil, time.Minute))
+}
+
 // Node lease renewal is what keeps a handler that legitimately outruns the
 // engine's default lease TTL from being reclaimed mid-flight. On this backend
 // the expiry scan reads a separate ZSET, so renewal has to move the index and
