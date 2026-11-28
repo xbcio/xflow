@@ -37,6 +37,37 @@ addresses an existing <run-id>.`,
 	cmd.AddCommand(newRunPauseCommand(a))
 	cmd.AddCommand(newRunResumeCommand(a))
 	cmd.AddCommand(newRunRerunCommand(a))
+	cmd.AddCommand(newRunChildrenCommand(a))
+	return cmd
+}
+
+func newRunChildrenCommand(a *app) *cobra.Command {
+	var limit, page int
+	cmd := &cobra.Command{
+		Use:   "children <run-id>",
+		Short: "List an execution's child executions",
+		Args:  exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := a.api()
+			if err != nil {
+				return err
+			}
+			q := url.Values{}
+			if limit > 0 {
+				q.Set("page_size", fmt.Sprint(limit))
+			}
+			if page > 0 {
+				q.Set("page", fmt.Sprint(page))
+			}
+			out, err := client.get(cmd.Context(), "/v1/executions/"+url.PathEscape(args[0])+"/children", q)
+			if err != nil {
+				return err
+			}
+			return a.emit(out)
+		},
+	}
+	cmd.Flags().IntVar(&limit, "limit", 0, "Page size")
+	cmd.Flags().IntVar(&page, "page", 0, "1-based page number")
 	return cmd
 }
 

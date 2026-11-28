@@ -898,3 +898,39 @@ func TestNodeFormatsAndSchemaDiscovery(t *testing.T) {
 		t.Fatalf("schema expr: code %d, out %s, stderr %s", code, out, errOut)
 	}
 }
+
+func TestRunChildrenAndIncludeFlags(t *testing.T) {
+	testEnv(t)
+	var seenPath, seenQuery string
+	srv := serverWithToken(t, func(w http.ResponseWriter, r *http.Request) {
+		seenPath, seenQuery = r.URL.Path, r.URL.Query().Encode()
+		writeEnvelope(w, 200, map[string]any{
+			"children":  []any{map[string]any{"execution_id": "child-1", "status": "success"}},
+			"total":     1,
+			"page":      2,
+			"page_size": 10,
+		})
+	})
+	code, stdout, stderr := runCmd(t, "", "run", "children", "run-1", "--api", srv.URL, "--page", "2", "--limit", "10")
+	if code != exitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	if seenPath != "/v1/executions/run-1/children" {
+		t.Fatalf("path = %q", seenPath)
+	}
+	if !strings.Contains(seenQuery, "page=2") || !strings.Contains(seenQuery, "page_size=10") {
+		t.Fatalf("query = %q", seenQuery)
+	}
+	if got := mustJSON(t, stdout)["total"]; got != float64(1) && got != json.Number("1") {
+		t.Fatalf("total = %v", got)
+	}
+
+	seenQuery = ""
+	code, _, stderr = runCmd(t, "", "run", "get", "run-1", "--api", srv.URL, "--include", "inputs,history")
+	if code != exitOK {
+		t.Fatalf("get include code=%d stderr=%s", code, stderr)
+	}
+	if !strings.Contains(seenQuery, "include=inputs%2Chistory") {
+		t.Fatalf("include query = %q", seenQuery)
+	}
+}
