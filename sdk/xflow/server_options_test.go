@@ -239,3 +239,22 @@ func TestWithServerRunnerInstancePruningReachesTheAPIConfig(t *testing.T) {
 			cfg.RunnerInstanceIdleTTL, cfg.RunnerInstancePruneInterval)
 	}
 }
+
+func TestWithServerAgentRuntimeOptionsReachAPIConfig(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	sc := &serverConfig{}
+	WithServerDiagnosticSnapshots(true)(sc)
+	WithServerResumeCallbackKey(key)(sc)
+	WithServerPublicBaseURL("https://xflow.example")(sc)
+
+	cfg := buildServerAPIConfig(ServerConfig{}, sc)
+	if !cfg.DiagnosticSnapshots {
+		t.Error("DiagnosticSnapshots = false, want true")
+	}
+	if string(cfg.ResumeCallbackKey) != string(key) {
+		t.Errorf("ResumeCallbackKey = %q, want %q", cfg.ResumeCallbackKey, key)
+	}
+	if cfg.PublicBaseURL != "https://xflow.example" {
+		t.Errorf("PublicBaseURL = %q, want https://xflow.example", cfg.PublicBaseURL)
+	}
+}

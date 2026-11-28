@@ -144,7 +144,10 @@ type serverConfig struct {
 	paramValidation types.ParamValidationMode
 	// apiLimits is WithServerAPILimits' admission configuration; the zero value
 	// is apiserver's default posture.
-	apiLimits apiserver.APILimits
+	apiLimits           apiserver.APILimits
+	diagnosticSnapshots bool
+	resumeCallbackKey   []byte
+	publicBaseURL       string
 }
 
 // ServerOption configures a Server.
@@ -721,6 +724,24 @@ func WithServerSupplyKeyRotation(d time.Duration) ServerOption {
 	return func(c *serverConfig) { c.supplyKeyRotation = d }
 }
 
+// WithServerDiagnosticSnapshots toggles opt-in node resolved-input and
+// attempt-history snapshots on the server engine. Off by default.
+func WithServerDiagnosticSnapshots(enabled bool) ServerOption {
+	return func(c *serverConfig) { c.diagnosticSnapshots = enabled }
+}
+
+// WithServerResumeCallbackKey sets the HMAC-SHA256 signing key for one-time
+// resume callback URLs (>= 16 bytes; copied so callers cannot mutate it).
+func WithServerResumeCallbackKey(key []byte) ServerOption {
+	return func(c *serverConfig) { c.resumeCallbackKey = append([]byte(nil), key...) }
+}
+
+// WithServerPublicBaseURL sets the externally reachable base URL used when
+// minting one-time resume callback URLs.
+func WithServerPublicBaseURL(base string) ServerOption {
+	return func(c *serverConfig) { c.publicBaseURL = base }
+}
+
 // WithServerHTTPMiddleware wraps the server's HTTP handler, outermost first.
 //
 // The management API is the case that needs it: /v1/management/* is registered
@@ -1053,6 +1074,9 @@ func buildServerAPIConfig(cfg ServerConfig, sc *serverConfig) apiserver.Config {
 		// it on. cmd/server sets it the same way for the same reason.
 		EnableSupplyEncryption:  true,
 		SupplyKeyRotationPeriod: sc.supplyKeyRotation,
+		DiagnosticSnapshots:     sc.diagnosticSnapshots,
+		ResumeCallbackKey:       append([]byte(nil), sc.resumeCallbackKey...),
+		PublicBaseURL:           sc.publicBaseURL,
 	}
 }
 
