@@ -79,6 +79,9 @@ import type {
   RemovedResponse,
   RerunExecutionRequest,
   RerunExecutionResponse,
+  ResumeCallbackCreateRequest,
+  ResumeCallbackDeliveryResponse,
+  ResumeCallbackResponse,
   RetrySettings,
   RevokedResponse,
   RollbackWorkflowRequest,
@@ -406,6 +409,16 @@ export class XFlowClient {
     });
   }
 
+  // POST /v1/callbacks/resume/{token} -- Deliver a one-time resume callback
+  async deliverResumeCallback(token: string, opts: { body?: Record<string, unknown>; xRequestId?: string; idempotencyKey?: string } = {}): Promise<ResumeCallbackDeliveryResponse> {
+    return this.request("POST", `/v1/callbacks/resume/${encodeURIComponent(String(token))}`, {
+      body: opts.body,
+      headers: { "X-Request-Id": opts.xRequestId },
+      idempotencyKey: opts.idempotencyKey,
+      authenticated: false,
+    });
+  }
+
   // GET /v1/current-user -- Read the caller's own verified identity
   async getCurrentUser(opts: { xRequestId?: string } = {}): Promise<CurrentUserResponse> {
     return this.request("GET", "/v1/current-user", {
@@ -434,6 +447,15 @@ export class XFlowClient {
     return this.request("GET", `/v1/executions/${encodeURIComponent(String(id))}`, {
       query: { nodes: opts.nodes, include: opts.include },
       headers: { "X-Request-Id": opts.xRequestId },
+    });
+  }
+
+  // POST /v1/executions/{id}/callbacks -- Mint a one-time resume callback URL
+  async createResumeCallback(id: string, opts: { body: ResumeCallbackCreateRequest; xRequestId?: string; idempotencyKey?: string }): Promise<ResumeCallbackResponse> {
+    return this.request("POST", `/v1/executions/${encodeURIComponent(String(id))}/callbacks`, {
+      body: opts.body,
+      headers: { "X-Request-Id": opts.xRequestId },
+      idempotencyKey: opts.idempotencyKey,
     });
   }
 

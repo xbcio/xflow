@@ -583,6 +583,7 @@ export interface RemovedResponse {
 
 export interface RerunExecutionRequest {
   from_node: string;
+  allow_cyclic_checkpoint?: boolean;
   include_success?: boolean;
   override_params?: Record<string, unknown>;
   patch_node_outputs?: Record<string, PatchedNodeOutput>;
@@ -595,6 +596,26 @@ export interface RerunExecutionResponse {
   patched_nodes?: Array<string>;
   queue_position?: number;
   status?: ExecutionStatus;
+}
+
+export interface ResumeCallbackCreateRequest {
+  node: string;
+  signal_name?: string;
+  ttl?: string | number;
+}
+
+export interface ResumeCallbackDeliveryResponse {
+  execution_id: string;
+  signal_name: string;
+  status: "delivered";
+}
+
+export interface ResumeCallbackResponse {
+  callback_url: string;
+  expires_at: string;
+  node: string;
+  signal_name: string;
+  token: string;
 }
 
 export interface RetrySettings {
