@@ -23,8 +23,11 @@ type Store struct {
 	// scheduleOverrides keyed by "namespace/workflowID/node" — see
 	// scheduleOverrideKey.
 	scheduleOverrides map[string]*store.ScheduleOverride
-	audit             []*store.AuditRecord
-	nextID            uint64
+	// workflowDrafts keyed by "namespace/workflowID/draftID" — see
+	// workflowDraftKey.
+	workflowDrafts map[string]*store.WorkflowDraftRecord
+	audit          []*store.AuditRecord
+	nextID         uint64
 }
 
 type signalEntry struct {
@@ -40,6 +43,7 @@ var (
 	_ store.ScopedAuditReconciler = (*Store)(nil)
 	_ store.Supplies              = (*Store)(nil)
 	_ store.ScheduleOverrideStore = (*Store)(nil)
+	_ store.WorkflowDraftStore    = (*Store)(nil)
 	_ store.LatestExecutionReader = (*Store)(nil)
 )
 
@@ -53,6 +57,7 @@ func New() *Store {
 		signals:           make(map[string]*signalEntry),
 		supplies:          make(map[string]*store.SupplyResource),
 		scheduleOverrides: make(map[string]*store.ScheduleOverride),
+		workflowDrafts:    make(map[string]*store.WorkflowDraftRecord),
 	}
 }
 
@@ -67,6 +72,7 @@ func (s *Store) Transaction(_ context.Context, fn func(st store.Set) error) erro
 	snapSignals := cloneSignals(s.signals)
 	snapSupplies := cloneSupplies(s.supplies)
 	snapOverrides := cloneScheduleOverrides(s.scheduleOverrides)
+	snapDrafts := cloneWorkflowDrafts(s.workflowDrafts)
 	snapAudit := cloneAudit(s.audit)
 	snapID := s.nextID
 	s.mu.Unlock()
@@ -79,6 +85,7 @@ func (s *Store) Transaction(_ context.Context, fn func(st store.Set) error) erro
 		s.signals = snapSignals
 		s.supplies = snapSupplies
 		s.scheduleOverrides = snapOverrides
+		s.workflowDrafts = snapDrafts
 		s.audit = snapAudit
 		s.nextID = snapID
 		s.mu.Unlock()

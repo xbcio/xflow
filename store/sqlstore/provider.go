@@ -26,6 +26,7 @@ type Provider struct {
 	*auditRepo
 	*supplyRepo
 	*scheduleOverrideRepo
+	*workflowDraftRepo
 	artifactBlobs *artifactBlobRepo
 	artifactIndex *artifactIndexRepo
 }
@@ -53,6 +54,7 @@ var (
 	_ store.Store                 = (*Provider)(nil)
 	_ store.Transactor            = (*Provider)(nil)
 	_ store.ScheduleOverrideStore = (*Provider)(nil)
+	_ store.WorkflowDraftStore    = (*Provider)(nil)
 )
 
 // SupplyEncryption is the minimal at-rest transform required by the supply
@@ -122,6 +124,7 @@ func New(db *gorm.DB, opts ...Option) *Provider {
 		auditRepo:            &auditRepo{db: db},
 		supplyRepo:           &supplyRepo{db: db, atRest: o.supplyAtRest},
 		scheduleOverrideRepo: &scheduleOverrideRepo{db: db},
+		workflowDraftRepo:    &workflowDraftRepo{db: db},
 		artifactBlobs:        &artifactBlobRepo{db: db},
 		artifactIndex:        &artifactIndexRepo{db: db},
 	}
@@ -201,6 +204,7 @@ var autoMigrateModels = []any{
 	&dbAuditEvent{},
 	&dbSupply{},
 	&dbScheduleOverride{},
+	&dbWorkflowDraft{},
 	&dbArtifactBlob{},
 	&dbArtifact{},
 	&dbBlobObject{},

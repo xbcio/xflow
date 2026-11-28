@@ -642,6 +642,89 @@ type dbScheduleOverride struct {
 
 func (dbScheduleOverride) TableName() string { return "xflow_schedule_overrides" }
 
+// dbWorkflowDraft is the internal GORM persistence type for
+// store.WorkflowDraftRecord. Like every other model here it carries the schema
+// annotations while the domain type stays free of ORM concerns; JSON payloads
+// use jsonBytes so they are sent as JSON text and read back as raw bytes.
+//
+// reviewed_at and published_at are nullable on purpose: NULL means the
+// transition never happened, which is a different fact from the zero time
+// (MySQL 8 strict mode rejects '0000-00-00' outright).
+type dbWorkflowDraft struct {
+	ID               uint64                    `gorm:"column:id;primaryKey;autoIncrement"`
+	DraftID          string                    `gorm:"column:draft_id;type:varchar(64);not null;uniqueIndex:uk_draft_id"`
+	Namespace        string                    `gorm:"column:namespace;type:varchar(64);not null;default:'';index:idx_ns_wf_created,priority:1;index:idx_ns_status_created,priority:1"`
+	WorkflowID       types.WorkflowID          `gorm:"column:workflow_id;type:varchar(64);not null;index:idx_ns_wf_created,priority:2"`
+	Status           store.WorkflowDraftStatus `gorm:"column:status;type:varchar(24);not null;default:'pending_review';index:idx_ns_status_created,priority:2"`
+	Definition       jsonBytes                 `gorm:"column:definition;type:json;not null"`
+	EditorMetadata   jsonBytes                 `gorm:"column:editor_metadata;type:json"`
+	ValidationReport jsonBytes                 `gorm:"column:validation_report;type:json"`
+	Author           string                    `gorm:"column:author;type:varchar(255);not null;default:''"`
+	Comment          string                    `gorm:"column:comment;type:text"`
+	Reviewer         string                    `gorm:"column:reviewer;type:varchar(255);not null;default:''"`
+	ReviewComment    string                    `gorm:"column:review_comment;type:text"`
+	ReviewedAt       *time.Time                `gorm:"column:reviewed_at"`
+	PublishedVersion string                    `gorm:"column:published_version;type:varchar(64);not null;default:''"`
+	PublishedAt      *time.Time                `gorm:"column:published_at"`
+	CreatedAt        time.Time                 `gorm:"column:created_at;autoCreateTime:milli"`
+	UpdatedAt        time.Time                 `gorm:"column:updated_at;autoUpdateTime:milli"`
+}
+
+func (dbWorkflowDraft) TableName() string { return "xflow_workflow_drafts" }
+
+func fromDBWorkflowDraft(d *dbWorkflowDraft) *store.WorkflowDraftRecord {
+	return &store.WorkflowDraftRecord{
+		ID:               d.ID,
+		DraftID:          d.DraftID,
+		Namespace:        d.Namespace,
+		WorkflowID:       d.WorkflowID,
+		Status:           d.Status,
+		Definition:       append([]byte(nil), d.Definition...),
+		EditorMetadata:   append([]byte(nil), d.EditorMetadata...),
+		ValidationReport: append([]byte(nil), d.ValidationReport...),
+		Author:           d.Author,
+		Comment:          d.Comment,
+		Reviewer:         d.Reviewer,
+		ReviewComment:    d.ReviewComment,
+		ReviewedAt:       cloneTime(d.ReviewedAt),
+		PublishedVersion: d.PublishedVersion,
+		PublishedAt:      cloneTime(d.PublishedAt),
+		CreatedAt:        d.CreatedAt,
+		UpdatedAt:        d.UpdatedAt,
+	}
+}
+
+func dbWorkflowDraftFromRecord(rec *store.WorkflowDraftRecord) *dbWorkflowDraft {
+	return &dbWorkflowDraft{
+		ID:               rec.ID,
+		DraftID:          rec.DraftID,
+		Namespace:        rec.Namespace,
+		WorkflowID:       rec.WorkflowID,
+		Status:           rec.Status,
+		Definition:       jsonBytes(rec.Definition),
+		EditorMetadata:   jsonBytes(rec.EditorMetadata),
+		ValidationReport: jsonBytes(rec.ValidationReport),
+		Author:           rec.Author,
+		Comment:          rec.Comment,
+		Reviewer:         rec.Reviewer,
+		ReviewComment:    rec.ReviewComment,
+		ReviewedAt:       cloneTime(rec.ReviewedAt),
+		PublishedVersion: rec.PublishedVersion,
+		PublishedAt:      cloneTime(rec.PublishedAt),
+		CreatedAt:        rec.CreatedAt,
+		UpdatedAt:        rec.UpdatedAt,
+	}
+}
+
+// cloneTime detaches an optional timestamp from the struct it was read from.
+func cloneTime(v *time.Time) *time.Time {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
+}
+
 func fromDBScheduleOverride(d *dbScheduleOverride) *store.ScheduleOverride {
 	return &store.ScheduleOverride{
 		Namespace:  namespace.Namespace(d.Namespace),

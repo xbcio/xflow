@@ -134,6 +134,79 @@ type SignalRecord struct {
 	UpdatedAt   time.Time
 }
 
+// WorkflowDraftStatus is the review lifecycle of a WorkflowDraftRecord.
+//
+// The transitions are deliberately one-way and narrow: a draft is created
+// pending_review, a reviewer may move it to approved or rejected, and only an
+// approved draft may be published. There is no path back from published, and a
+// rejected draft is never resurrected — a new draft is created instead, which
+// keeps the review history append-only in practice.
+type WorkflowDraftStatus string
+
+const (
+	WorkflowDraftStatusPendingReview WorkflowDraftStatus = "pending_review"
+	WorkflowDraftStatusApproved      WorkflowDraftStatus = "approved"
+	WorkflowDraftStatusRejected      WorkflowDraftStatus = "rejected"
+	WorkflowDraftStatusPublished     WorkflowDraftStatus = "published"
+)
+
+// IsValid reports whether s is one of the four declared statuses. An empty
+// status is NOT valid on read-back: a stored row always carries one, and a
+// store that returned "" would hide a corrupted row behind a permissive filter.
+func (s WorkflowDraftStatus) IsValid() bool {
+	switch s {
+	case WorkflowDraftStatusPendingReview, WorkflowDraftStatusApproved,
+		WorkflowDraftStatusRejected, WorkflowDraftStatusPublished:
+		return true
+	}
+	return false
+}
+
+// WorkflowDraftRecord is one proposed workflow definition awaiting review.
+//
+// It is a domain record: ORM schema concerns live in store/sqlstore's dbWorkflowDraft.
+// The JSON columns are kept as raw bytes for the same reason ExecutionRecord
+// keeps WorkflowDef as bytes — the store is not the authority on their shape,
+// and the API layer decodes and re-validates them at the boundary.
+//
+// The definition is stored even when it is invalid? No: the API rejects an
+// invalid definition before creating a draft, so a stored draft always has a
+// validation_report that says valid=true. The report is retained anyway because
+// it is the evidence of WHAT was checked at submission time, and a later
+// validator change must not silently reinterpret an approved draft.
+type WorkflowDraftRecord struct {
+	ID        uint64
+	DraftID   string
+	Namespace string
+	// WorkflowID is the workflow the draft proposes a definition for. It is
+	// the path id the caller addressed; publishing installs the definition
+	// under this identity rather than minting a new one.
+	WorkflowID types.WorkflowID
+	Status     WorkflowDraftStatus
+	// Definition is the submitted WorkflowDef JSON.
+	Definition []byte
+	// EditorMetadata is the optional WorkflowEditorMetadata JSON.
+	EditorMetadata []byte
+	// ValidationReport is the validation response JSON captured when the draft
+	// was submitted.
+	ValidationReport []byte
+	// Author is the principal subject that created the draft.
+	Author string
+	// Comment is the author's submission note.
+	Comment string
+	// Reviewer and ReviewComment are set by the approve/reject transition.
+	Reviewer      string
+	ReviewComment string
+	// ReviewedAt is when the approve/reject decision landed. nil until then.
+	ReviewedAt *time.Time
+	// PublishedVersion is the version label the definition was published as.
+	PublishedVersion string
+	// PublishedAt is when the publish transition landed. nil until then.
+	PublishedAt *time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
 // AuditRecord holds one append-only authorization / mutation audit event.
 // It is the durable projection of the in-process authz decision: identity
 // (subject/namespace), operation, resource ids, decision, reason, outcome, and

@@ -353,6 +353,52 @@ const (
 	AuditOutcomeFailed = "failed"
 )
 
+// WorkflowDraftStore persists proposed workflow definitions awaiting review.
+//
+// It is an OPTIONAL capability, deliberately not part of Store: a deployment
+// that never serves the draft endpoints has nothing to implement, and widening
+// Store would force every test double and backend to grow five methods for a
+// control-plane feature they may never see. A server without a draft store
+// still registers the routes and answers 501, so a client can tell "this
+// deployment does not support drafts" from "this server is older than the
+// route".
+//
+// Every method takes a required namespace scope and refuses an empty or
+// malformed one with ErrInvalidNamespace (the same fail-closed rule
+// ListExecutions applies). The scope is never widened: a row written without
+// a namespace is invisible, and a caller cannot ask about "all namespaces".
+type WorkflowDraftStore interface {
+	// CreateWorkflowDraft inserts one pending-review draft. The caller supplies
+	// DraftID; a duplicate is a write conflict. A zero Status defaults to
+	// pending_review, and zero timestamps are set by the store.
+	CreateWorkflowDraft(ctx context.Context, rec *WorkflowDraftRecord) error
+
+	// GetWorkflowDraft reads one draft. It returns ErrWorkflowDraftNotFound
+	// (which wraps ErrNotFound) when the (namespace, workflow, draft id) triple
+	// does not exist; both first-party backends agree on that shape.
+	GetWorkflowDraft(ctx context.Context, ns namespace.Namespace, workflowID types.WorkflowID, draftID string) (*WorkflowDraftRecord, error)
+
+	// ListWorkflowDrafts returns one page of a workflow's drafts, newest
+	// first, narrowed by status when non-empty. The returned total is the
+	// whole filtered set, not the page length. An unknown status is refused
+	// rather than silently matching nothing, because a typo would otherwise be
+	// indistinguishable from "no drafts in that state".
+	ListWorkflowDrafts(ctx context.Context, ns namespace.Namespace, workflowID types.WorkflowID, status WorkflowDraftStatus, opts ListOptions) ([]*WorkflowDraftRecord, int64, error)
+
+	// ReviewWorkflowDraft atomically moves a draft from pending_review to
+	// approved or rejected. Every other combination — another target status,
+	// or a draft already in a terminal state — returns ErrWorkflowDraftConflict
+	// and leaves the row untouched. A missing draft returns
+	// ErrWorkflowDraftNotFound.
+	ReviewWorkflowDraft(ctx context.Context, ns namespace.Namespace, workflowID types.WorkflowID, draftID string, nextStatus WorkflowDraftStatus, reviewer, comment string, reviewedAt time.Time) (*WorkflowDraftRecord, error)
+
+	// MarkWorkflowDraftPublished atomically moves an approved draft to
+	// published, stamping the version label and instant. Any other current
+	// status returns ErrWorkflowDraftConflict; a missing draft returns
+	// ErrWorkflowDraftNotFound.
+	MarkWorkflowDraftPublished(ctx context.Context, ns namespace.Namespace, workflowID types.WorkflowID, draftID, publishedVersion string, publishedAt time.Time) (*WorkflowDraftRecord, error)
+}
+
 // Store is the full persistence surface, composing the per-domain interfaces.
 // Consumers that only need one domain should depend on the narrower interface
 // (Executions, Nodes, Signals, or Audit) instead.

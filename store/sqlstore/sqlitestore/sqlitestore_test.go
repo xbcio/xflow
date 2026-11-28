@@ -306,6 +306,10 @@ func TestScheduleOverrideContract(t *testing.T) {
 	storetest.ScheduleOverrideContract(t, newTestProvider(t), "sqlitesched")
 }
 
+func TestWorkflowDraftContract(t *testing.T) {
+	storetest.WorkflowDraftContract(t, newTestProvider(t), "sqlitedraft")
+}
+
 func TestScopedAuditReconcilerContract(t *testing.T) {
 	storecontract.RunScopedAuditReconcilerContract(t, func(t *testing.T) storecontract.ScopedAuditStore {
 		return newTestProvider(t)
