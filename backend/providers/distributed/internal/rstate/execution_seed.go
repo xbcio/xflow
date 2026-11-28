@@ -604,6 +604,11 @@ func (s *Store) SeedExecution(ctx context.Context, req engine.SeedExecutionReque
 	}
 
 	s.markOutboxReadyIndex(ctx, t, execID)
+	if req.Execution.ParentID != "" {
+		// Parent-owned key, outside the child's script for the same Redis
+		// Cluster hash-slot reason as createExecution's write.
+		s.indexChildExecution(ctx, req.Execution.ParentID, execID, time.Now().UTC().UnixMilli())
+	}
 	s.markExecutionTerminalBestEffort(ctx, execID, finalStatus)
 	s.afterExecutionTerminal(ctx, execID, finalStatus)
 	if req.Admission != nil {
@@ -640,12 +645,15 @@ func (s *Store) projectSeededRerun(ctx context.Context, execID types.ExecutionID
 	}
 	now := time.Now()
 	rec := &store.ExecutionRecord{
-		ExecutionID: execID,
-		Namespace:   string(namespace.FromContext(ctx)),
-		Status:      status,
-		TriggerKind: engine.ExecutionTriggerKind(req.Execution),
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ExecutionID:       execID,
+		Namespace:         string(namespace.FromContext(ctx)),
+		Status:            status,
+		TriggerKind:       engine.ExecutionTriggerKind(req.Execution),
+		ParentExecutionID: req.Execution.ParentID,
+		ParentNode:        req.Execution.ParentNode,
+		RerunFrom:         req.Execution.RerunFrom,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 		// workflow_def is NOT NULL in the schema (db/xflow_schema.sql) and a seed
 		// carries no WorkflowDef -- only a compiled graph. Empty JSON keeps the
 		// insert valid instead of failing the whole projection.

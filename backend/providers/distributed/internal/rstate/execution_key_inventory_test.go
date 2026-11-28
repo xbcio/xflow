@@ -183,6 +183,21 @@ func TestCreatedExecutionKeyInventoryCoverage(t *testing.T) {
 			for _, key := range inventory {
 				inInventory[key] = struct{}{}
 			}
+			// Diagnostic and child-index keys write nothing at creation, but
+			// they are execution-scoped and must be rollback/shorten covered.
+			for i := 0; i < e.Graph.NodeCount(); i++ {
+				for _, key := range []string{
+					nodeInputKey(namespace.Default, id, e.Graph.NodeName(i)),
+					nodeHistoryKey(namespace.Default, id, e.Graph.NodeName(i)),
+				} {
+					if _, ok := inInventory[key]; !ok {
+						t.Errorf("createdExecutionKeys omits diagnostic key %q", key)
+					}
+				}
+			}
+			if _, ok := inInventory[childrenKey(namespace.Default, id)]; !ok {
+				t.Errorf("createdExecutionKeys omits child index %q", childrenKey(namespace.Default, id))
+			}
 
 			// 1. Creation cannot write an execution-scoped key the inventory omits.
 			prefix := execKey(namespace.Default, id, "")

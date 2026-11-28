@@ -410,9 +410,21 @@ func (s *Store) createExecution(ctx context.Context, e *engine.ExecutionSnapshot
 		s.markOutboxReadyIndex(ctx, t, e.ID)
 	}
 
+	// Parent-owned live child index. Deliberately outside the child's creation
+	// transaction and therefore outside its {id} Lua slot: the key belongs to
+	// the parent's {parentID} slot, and Redis Cluster refuses a cross-slot
+	// script. A missed index write degrades discovery only; the durable SQL
+	// parent_execution_id column is the completeness backstop.
+	if e.ParentID != "" {
+		s.indexChildExecution(ctx, e.ParentID, e.ID, createdAtMs)
+	}
+
 	// Dual-write to store.
 	if rec != nil {
 		if err := s.db.CreateExecution(ctx, rec); err != nil {
+			if e.ParentID != "" {
+				s.unindexChildExecution(ctx, e.ParentID, e.ID)
+			}
 			s.cleanupCreatedExecution(ctx, e)
 			return fmt.Errorf("store create execution: %w", err)
 		}
@@ -425,6 +437,11 @@ func (s *Store) createExecution(ctx context.Context, e *engine.ExecutionSnapshot
 }
 
 func (s *Store) cleanupCreatedExecution(ctx context.Context, e *engine.ExecutionSnapshot) {
+	if e.ParentID != "" {
+		// The live child index belongs to the parent's key space, so deleting
+		// this execution's own keys would leave a dangling child id behind.
+		s.unindexChildExecution(ctx, e.ParentID, e.ID)
+	}
 	s.ttlMu.Lock()
 	delete(s.execTTLs, e.ID)
 	delete(s.execDeadlines, e.ID)
@@ -458,6 +475,8 @@ func (s *Store) cleanupCreatedExecution(ctx context.Context, e *engine.Execution
 				nodeStatusKey(t, e.ID, node.Name),
 				nodeMetaKey(t, e.ID, node.Name),
 				outputKey(t, e.ID, node.Name),
+				nodeInputKey(t, e.ID, node.Name),
+				nodeHistoryKey(t, e.ID, node.Name),
 			)
 		}
 	}
@@ -477,12 +496,15 @@ func (s *Store) cleanupCreatedExecution(ctx context.Context, e *engine.Execution
 
 func buildExecutionRecord(ctx context.Context, e *engine.ExecutionSnapshot, now time.Time) (*store.ExecutionRecord, error) {
 	rec := &store.ExecutionRecord{
-		ExecutionID: e.ID,
-		Namespace:   string(namespace.FromContext(ctx)),
-		Status:      e.Status,
-		TriggerKind: engine.ExecutionTriggerKind(e),
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ExecutionID:       e.ID,
+		Namespace:         string(namespace.FromContext(ctx)),
+		Status:            e.Status,
+		TriggerKind:       engine.ExecutionTriggerKind(e),
+		ParentExecutionID: e.ParentID,
+		ParentNode:        e.ParentNode,
+		RerunFrom:         e.RerunFrom,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 	// NodeTotal is the compiled graph's size at creation — the denominator of a
 	// list row's node progress. A nil graph (a seed with no compiled body) stays

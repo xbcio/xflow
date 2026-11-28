@@ -209,6 +209,36 @@ func outputKey(t namespace.Namespace, id types.ExecutionID, name string) string 
 	return fmt.Sprintf("xflow:ns:%s:exec:{%s}:output:%s", t, id, name)
 }
 
+// nodeInputKey holds one node's sanitized resolved-input snapshot. It is a
+// DEDICATED key rather than a field on nodeMetaKey on purpose: node metadata is
+// read with HGetAll on every dispatch/commit, and a potentially 32 KiB
+// diagnostic payload has no business on that hot path. It shares the
+// execution's {id} hash tag like the other node keys.
+func nodeInputKey(t namespace.Namespace, id types.ExecutionID, name string) string {
+	return fmt.Sprintf("xflow:ns:%s:exec:{%s}:node:%s:input", t, id, name)
+}
+
+// nodeHistoryKey holds one node's bounded attempt history, for the same reasons
+// and with the same placement as nodeInputKey.
+func nodeHistoryKey(t namespace.Namespace, id types.ExecutionID, name string) string {
+	return fmt.Sprintf("xflow:ns:%s:exec:{%s}:node:%s:history", t, id, name)
+}
+
+// childrenKey is the parent execution's live child index: a ZSET of child
+// execution ids scored by creation time.
+//
+// It is keyed by the PARENT, so a child's creation cannot write it from inside a
+// script keyed by the child's {childID} hash tag — Redis Cluster would reject
+// the cross-slot command. The write is therefore a dedicated pipelined
+// ZADD/EXPIRE on this parent-owned key, performed outside the child's creation
+// transaction. It is still transactionally "before the child is reported
+// created" from the caller's point of view; a missed index write degrades
+// discovery, never scheduling, and the durable SQL parent column is the
+// completeness backstop.
+func childrenKey(t namespace.Namespace, parentID types.ExecutionID) string {
+	return execKey(t, parentID, "children")
+}
+
 func signalKey(t namespace.Namespace, id types.ExecutionID, signalName string) string {
 	return fmt.Sprintf("xflow:ns:%s:exec:{%s}:signal:%s", t, id, signalName)
 }

@@ -753,9 +753,21 @@ func createdExecutionKeys(t namespace.Namespace, id types.ExecutionID, g *graph.
 		// AppendExecutionEvent does, and it must be rolled back and shortened
 		// with the rest of the execution's keys.
 		eventsKey(t, id),
+		// The live child index of THIS execution. Creation writes nothing here
+		// unless a child is later created; rollback and completion shortening
+		// must still cover it.
+		childrenKey(t, id),
 	}
 	if g == nil {
 		return keys
+	}
+	// Diagnostic snapshots are opt-in and write nothing at creation, but they
+	// are execution-scoped and must be rollback- and TTL-covered like every
+	// other per-node key. Enumerate them for every node so the inventory is a
+	// superset of what a capture can write.
+	for i := 0; i < g.NodeCount(); i++ {
+		name := g.NodeName(i)
+		keys = append(keys, nodeInputKey(t, id, name), nodeHistoryKey(t, id, name))
 	}
 	// Creation writes the counters only for acyclic graphs, gating its SETs on
 	// this same !AllowCycles() check (see createExecution). Mirroring that gate

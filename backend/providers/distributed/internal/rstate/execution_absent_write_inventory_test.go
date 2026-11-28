@@ -90,6 +90,12 @@ var absentWriteCases = map[string]absentCase{
 	"UpdateExecutionStatus": func(ctx context.Context, h *absentHarness, id types.ExecutionID) {
 		_ = h.s.UpdateExecutionStatus(ctx, id, types.ExecutionStatusTimeout, "err")
 	},
+	"SaveNodeInput": func(ctx context.Context, h *absentHarness, id types.ExecutionID) {
+		_ = h.s.SaveNodeInput(ctx, id, "a", map[string]any{"k": "v"})
+	},
+	"AppendNodeAttempt": func(ctx context.Context, h *absentHarness, id types.ExecutionID) {
+		_ = h.s.AppendNodeAttempt(ctx, id, "a", engine.NodeAttemptSummary{Attempt: 1, Status: types.NodeStatusFailed})
+	},
 	"PauseExecution":  func(ctx context.Context, h *absentHarness, id types.ExecutionID) { _ = h.s.PauseExecution(ctx, id) },
 	"ResumeExecution": func(ctx context.Context, h *absentHarness, id types.ExecutionID) { _ = h.s.ResumeExecution(ctx, id) },
 	// CheckCompletion: the graph is cached and every node reads success, but the
@@ -350,6 +356,9 @@ var exemptStoreMethods = map[string]string{
 	"GetNode":                    "reader",
 	"GetOutput":                  "reader",
 	"GetOutputs":                 "reader",
+	"GetNodeInput":               "reader",
+	"GetNodeAttemptHistory":      "reader",
+	"ListChildExecutions":        "reader",
 	"GetSubExecutionResults":     "reader",
 	"GetSubWorkflowLink":         "reader",
 	"GetSubWorkflowConclusion":   "reader",
