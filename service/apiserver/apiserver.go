@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -333,6 +334,18 @@ type APIServer struct {
 	enableManagement bool
 	readiness        *apiServerReadiness
 
+	// shutdownCh is closed once when Run begins its drain (and by Shutdown for
+	// embedded hosts that never call Run). Open SSE handlers select on it and
+	// exit before httpSrv.Shutdown, so a healthy keepalive stream can never
+	// hold the graceful shutdown open.
+	shutdownCh   chan struct{}
+	shutdownOnce sync.Once
+
+	// sseLimits/sse are the execution event stream's independent connection
+	// guard. They are deliberately not part of apiAdmission.
+	sseLimits SSELimits
+	sse       *sseGuard
+
 	// tlsReloader holds the live TLS material once Run has called loadTLS. Nil
 	// when no TLS was configured (plaintext) or before Run has started the
 	// transports. Set exactly once per Run call; TLSReloader itself is safe
@@ -400,6 +413,8 @@ func New(cfg Config, opts ...Option) (*APIServer, error) {
 	for _, o := range opts {
 		o(s)
 	}
+	s.shutdownCh = make(chan struct{})
+	s.sse = newSSEGuard(s.sseLimits)
 	// Refused before a control plane is built, so a mis-configured shared mode
 	// opens no Redis connection it would then have to unwind.
 	if s.cp == nil && cfg.APILimits.Mode == APIRateLimitModeRedis && cfg.RedisConfig == nil && cfg.RedisAddr == "" {
@@ -428,6 +443,8 @@ func New(cfg Config, opts ...Option) (*APIServer, error) {
 	// answers 500 rather than an empty page.
 	ctrlModule.executions = cfg.Store
 	ctrlModule.schedules = cfg.Schedules
+	ctrlModule.shutdownCh = s.shutdownCh
+	ctrlModule.sse = s.sse
 	ctrlModule.registrationMetrics = metrics.NewWorkflowRegistrationMetrics(cfg.Metrics)
 	ctrlModule.paramValidation = cfg.ParamValidation.OrDefault()
 	ctrlModule.paramValidationMetrics = metrics.NewParamValidationMetrics(cfg.Metrics)
@@ -806,7 +823,20 @@ func (s *APIServer) Shutdown(ctx context.Context) error {
 	if s.readiness != nil {
 		s.readiness.markShuttingDown()
 	}
+	// Embedded hosts may call Shutdown without ever calling Run; close the
+	// stream broadcast here too so no SSE handler outlives the server.
+	s.broadcastShutdown()
 	return s.cp.Shutdown(ctx)
+}
+
+// broadcastShutdown closes the SSE shutdown channel exactly once. It is
+// idempotent because Run and Shutdown can both reach it.
+func (s *APIServer) broadcastShutdown() {
+	s.shutdownOnce.Do(func() {
+		if s.shutdownCh != nil {
+			close(s.shutdownCh)
+		}
+	})
 }
 
 // IsLeader reports whether this replica currently holds leadership.

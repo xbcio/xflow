@@ -263,6 +263,7 @@ func exemptProbes() []admissionRoute {
 	return []admissionRoute{
 		{"entry-seed", http.MethodPost, PathExecutions},
 		{"wait", http.MethodGet, "/v1/executions/exec-missing/wait?timeout=1ms"},
+		{"events", http.MethodGet, "/v1/executions/exec-missing/events"},
 		{"inspect", http.MethodGet, "/v1/executions/exec-missing"},
 		{"list-executions", http.MethodGet, PathExecutions},
 		{"list-workflows", http.MethodGet, PathWorkflows},

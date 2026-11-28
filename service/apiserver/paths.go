@@ -70,6 +70,11 @@ const (
 	PathExecutionSignals    = "/v1/executions/{id}/signals"
 	PathExecutionSignalByID = "/v1/executions/{id}/signals/{name}"
 	PathExecutionWait       = "/v1/executions/{id}/wait"
+	// PathExecutionEvents is the resumable Server-Sent Events stream of node
+	// and execution lifecycle events. It is a read (OpExecutionRead) and is
+	// deliberately not part of the execute admission pool; it has its own
+	// connection guard.
+	PathExecutionEvents = "/v1/executions/{id}/events"
 
 	// PathOverview is the tenant dashboard read: 24h/7d KPIs, a 24-bucket
 	// status histogram, the top failing workflows, and (only for a caller that
@@ -208,6 +213,7 @@ var UserFacingPaths = []string{
 	PathExecutionSignals,
 	PathExecutionSignalByID,
 	PathExecutionWait,
+	PathExecutionEvents,
 
 	PathNodeTypes,
 	PathNodeTypeByType,

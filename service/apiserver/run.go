@@ -254,6 +254,11 @@ func (s *APIServer) Run(ctx context.Context) error {
 		s.readiness.markShuttingDown()
 	}
 
+	// Wake every open SSE stream BEFORE httpSrv.Shutdown. A healthy keepalive
+	// connection is otherwise indistinguishable from an idle in-flight request,
+	// and the graceful drain would wait out its whole shutdown budget for it.
+	s.broadcastShutdown()
+
 	// Graceful shutdown: each step runs regardless of earlier errors.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), s.timeouts.Shutdown)
 	defer cancel()

@@ -150,6 +150,7 @@ var guardSamples = []guardSample{
 	{"PathExecutionSignals", PathExecutionSignals, http.MethodPost, "/v1/executions/ex-1/signals"},
 	{"PathExecutionSignalByID", PathExecutionSignalByID, http.MethodDelete, "/v1/executions/ex-1/signals/s1"},
 	{"PathExecutionWait", PathExecutionWait, http.MethodGet, "/v1/executions/ex-1/wait"},
+	{"PathExecutionEvents", PathExecutionEvents, http.MethodGet, "/v1/executions/ex-1/events"},
 
 	{"PathNodeTypes", PathNodeTypes, http.MethodGet, "/v1/node-types"},
 	{"PathNodeTypeByType", PathNodeTypeByType, http.MethodGet, "/v1/node-types/xflow.wait"},

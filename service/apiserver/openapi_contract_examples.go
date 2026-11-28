@@ -352,6 +352,27 @@ func ExampleWaitTimeoutResponse(id types.ExecutionID, status types.ExecutionStat
 	return waitTimeoutResponse{ExecutionID: id, Status: status, TimedOut: true}
 }
 
+// ExampleExecutionStreamEvent builds a fully populated event frame for GET
+// /v1/executions/{id}/events, so the OpenAPI ExecutionStreamEvent schema is
+// validated against the real wire value the SSE writer marshals.
+func ExampleExecutionStreamEvent(id types.ExecutionID) any {
+	retryable := true
+	return engine.ExecutionStreamEvent{
+		ID:          "1723550400123-0",
+		Type:        engine.ExecutionStreamEventNodeCommitted,
+		ExecutionID: id,
+		Node:        "Fetch",
+		Status:      string(types.NodeStatusFailed),
+		Attempt:     2,
+		Port:        "error",
+		Error:       "http.timeout: upstream did not respond",
+		ErrorKind:   types.ErrorKindTransient,
+		ErrorCode:   "http.timeout",
+		Retryable:   &retryable,
+		Timestamp:   time.Date(2026, 8, 15, 12, 0, 0, 0, time.UTC),
+	}
+}
+
 // ExampleExecutionListItem builds one row of a GET /v1/executions page (the
 // executionListItem the list handler serializes inside the {list,total}
 // envelope). Every field a settled row carries is non-zero so the contract test

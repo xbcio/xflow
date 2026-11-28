@@ -109,6 +109,13 @@ type workflowControlModule struct {
 	// same shape the executions store uses, because a constructor parameter
 	// would touch every test call site for no behavioral reason.
 	schedules *control.ScheduleManager
+	// shutdownCh is the server's stream-shutdown broadcast. Open SSE handlers
+	// select on it and exit before httpSrv.Shutdown. Nil in tests that build
+	// the module directly, where it behaves as a channel that never closes.
+	shutdownCh <-chan struct{}
+	// sse is the execution event stream's independent connection guard. Nil in
+	// tests that build the module directly, where it admits every connection.
+	sse *sseGuard
 	// overviewOnce/overviewCache hold GET /v1/overview's 30-second response
 	// cache. Lazily initialized so a module built directly in a test (instead of
 	// through newWorkflowControlModule) still works; the once keeps concurrent
@@ -247,6 +254,7 @@ func (m *workflowControlModule) RegisterHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+PathOverview, wrap("overview.read", m.handleOverview))
 	mux.HandleFunc("GET "+PathExecutionByID, wrap("execution.read", m.handleInspectByID))
 	mux.HandleFunc("GET "+PathExecutionWait, wrap("execution.read", m.handleWaitByID))
+	mux.HandleFunc("GET "+PathExecutionEvents, wrap("execution.read", m.handleExecutionEventsByID))
 	mux.HandleFunc("POST "+PathExecutionSignals, wrap("execution.signal", m.handleSignalByID))
 	mux.HandleFunc("POST "+PathExecutionCancel, wrap("execution.cancel", m.handleCancelByID))
 	mux.HandleFunc("POST "+PathExecutionPause, wrap("execution.pause", m.handlePauseByID))
@@ -390,6 +398,7 @@ func (m *workflowControlModule) registerAuthzRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+PathOverview, authz(OpOverviewRead, false, m.handleOverview, nil))
 	mux.HandleFunc("GET "+PathExecutionByID, authz(OpExecutionRead, false, m.handleInspectByID, execIDResolver("")))
 	mux.HandleFunc("GET "+PathExecutionWait, authz(OpExecutionRead, false, m.handleWaitByID, execIDResolver("wait")))
+	mux.HandleFunc("GET "+PathExecutionEvents, authz(OpExecutionRead, false, m.handleExecutionEventsByID, execIDResolver("events")))
 	mux.HandleFunc("POST "+PathExecutionSignals, authz(OpExecutionSignal, true, m.handleSignalByID, execIDResolver("signals")))
 	// §9.1: revoke-signal → DELETE /v1/executions/{id}/signals/{name}. The Op
 	// (execution.revoke) is unchanged; the audit-target resource string now

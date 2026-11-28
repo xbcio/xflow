@@ -52,6 +52,16 @@ type fakeControlFacade struct {
 	inspectByID map[types.ExecutionID]engine.ExecutionDetail
 	// lastInspectNodes records the node filter the handler passed to Inspect.
 	lastInspectNodes []string
+
+	// Streaming fixtures. streamEvents is replayed into a channel when
+	// StreamExecutionEvents runs; nil yields an immediately closed channel.
+	// streamHold, when non-nil, keeps the channel open until it is closed (or
+	// the handler's context ends), which is how the SSE lifetime tests hold a
+	// connection.
+	streamEvents []engine.ExecutionStreamEvent
+	streamErr    error
+	streamHold   <-chan struct{}
+	lastEventID  string
 }
 
 // Rerun supplies the optional execution-rerun capability, so the module's
@@ -152,6 +162,27 @@ func (f *fakeControlFacade) RevokeSignal(_ context.Context, _ types.ExecutionID,
 func (f *fakeControlFacade) Cancel(_ context.Context, id types.ExecutionID) error {
 	f.canceledID = id
 	return f.cancelErr
+}
+
+func (f *fakeControlFacade) StreamExecutionEvents(_ context.Context, _ types.ExecutionID, lastEventID string) (<-chan engine.ExecutionStreamEvent, error) {
+	f.lastEventID = lastEventID
+	if f.streamErr != nil {
+		return nil, f.streamErr
+	}
+	ch := make(chan engine.ExecutionStreamEvent, len(f.streamEvents)+1)
+	for _, event := range f.streamEvents {
+		ch <- event
+	}
+	if f.streamHold != nil {
+		hold := f.streamHold
+		go func() {
+			<-hold
+			close(ch)
+		}()
+		return ch, nil
+	}
+	close(ch)
+	return ch, nil
 }
 
 func (f *fakeControlFacade) BuildTaskLease(context.Context, *engine.Task) (*engine.TaskLease, error) {
