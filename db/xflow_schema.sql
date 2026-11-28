@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS xflow_executions (
     rerun_from   VARCHAR(255) NOT NULL DEFAULT ''    COMMENT 'rerun 起始节点名；空串 = 非 rerun',
     workflow_def JSON         NOT NULL              COMMENT '完整 WorkflowDef JSON',
     params       JSON                               COMMENT '提交时的输入参数 JSON',
+    patched_nodes JSON NULL                         COMMENT '受控 Patch-and-Resume 提供的祖先节点名 JSON 数组；NULL = 非补丁 rerun',
     runtime      JSON                               COMMENT '提交时的运行时上下文 JSON',
     trace_id     VARCHAR(64)  NOT NULL DEFAULT ''   COMMENT '提交时指定的 Trace ID',
     span_id      VARCHAR(32)  NOT NULL DEFAULT ''   COMMENT '提交时指定的 Span ID',
@@ -1237,6 +1238,29 @@ END$$
 DELIMITER ;
 CALL xflow_add_execution_stats_columns();
 DROP PROCEDURE IF EXISTS xflow_add_execution_stats_columns;
+
+-- 受控 Patch-and-Resume 的不可篡改审计列。NULL 而非 DEFAULT：NULL 表达"本次执行
+-- 不是补丁 rerun"（包括本列新增前的全部历史行），与空数组区分开。写入侧只在
+-- len(PatchedNodes)>0 时写一次，之后不再覆盖；读取侧把 NULL 读回为空列表。
+DROP PROCEDURE IF EXISTS xflow_add_execution_patched_nodes_column;
+DELIMITER $$
+CREATE PROCEDURE xflow_add_execution_patched_nodes_column()
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'xflow_executions'
+          AND COLUMN_NAME = 'patched_nodes'
+    ) THEN
+        ALTER TABLE xflow_executions
+            ADD COLUMN patched_nodes JSON NULL
+                COMMENT '受控 Patch-and-Resume 提供的祖先节点名 JSON 数组；NULL = 非补丁 rerun（或本列新增前的历史行）'
+                AFTER params;
+    END IF;
+END$$
+DELIMITER ;
+CALL xflow_add_execution_patched_nodes_column();
+DROP PROCEDURE IF EXISTS xflow_add_execution_patched_nodes_column;
 
 -- Runner pool 绑定与 credential rotation 列。CREATE TABLE IF NOT EXISTS 对老表是
 -- no-op，故每列和索引独立用 INFORMATION_SCHEMA 守卫，任意中间态都能幂等收敛。
