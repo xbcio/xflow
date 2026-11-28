@@ -3,7 +3,8 @@
         env-up env-down env-reset env-logs env-migrate env-ready test-integration test-integration-required test-g0-evidence-required test-g1-evidence-required print-g0-evidence-validator release-summary evidence-image-digests test-perf perf-sample test-soak \
         test-workflows test-workflows-required test-workflows-stress \
         pin-audit pin-audit-strict pin-audit-selftest sbom sbom-validate \
-        web-install web-lint web-typecheck web-test web-test-coverage web-check-boundaries web-check-production-fixtures web-build web-e2e web-e2e-preview web-ci web-all validate-openapi
+        web-install web-lint web-typecheck web-test web-test-coverage web-check-boundaries web-check-production-fixtures web-build web-e2e web-e2e-preview web-ci web-all validate-openapi \
+        gen-sdks check-sdks
 
 GO ?= go
 GIT ?= git
@@ -1863,6 +1864,42 @@ web-test-coverage:
 web-ci: web-install web-lint web-typecheck web-test web-check-boundaries web-check-production-fixtures web-build web-e2e web-e2e-preview web-test-coverage
 
 web-all: web-ci
+
+# ── Multi-language SDK generation (S4.2) ───────────────────────────────────────
+#
+# scripts/sdkgen is the single source of truth for both SDKs. It reads every
+# path, method, parameter, request body, response and component schema from the
+# OpenAPI document, writes deterministic sorted output, and is covered by its
+# own byte-for-byte reproducibility and operation-coverage tests.
+#
+# check-sdks is the CI drift guard: it regenerates into a temporary directory,
+# diffs every generated file against the committed trees, then runs the two
+# hand-written behavioural suites (stdlib-only Python, Node built-ins only).
+SDK_SPEC := api/openapi/xflow-v1.yaml
+SDK_PYTHON_OUT := sdk/python
+SDK_TYPESCRIPT_OUT := sdk/typescript
+
+gen-sdks: check-go
+	$(GO) run ./scripts/sdkgen -spec $(SDK_SPEC) -python-out $(SDK_PYTHON_OUT) -ts-out $(SDK_TYPESCRIPT_OUT)
+
+check-sdks: check-go
+	@set -eu; \
+	tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/xflow-sdkgen.XXXXXX")"; \
+	trap 'rm -rf "$$tmp"' EXIT HUP INT TERM; \
+	echo "==> generating SDKs into $$tmp"; \
+	$(GO) run ./scripts/sdkgen -spec $(SDK_SPEC) -python-out "$$tmp/python" -ts-out "$$tmp/typescript"; \
+	echo "==> checking generated SDK drift"; \
+	diff -ru -x '__pycache__' -x '*.pyc' "$$tmp/python/xflow_sdk" "$(SDK_PYTHON_OUT)/xflow_sdk"; \
+	diff -u "$$tmp/python/pyproject.toml" "$(SDK_PYTHON_OUT)/pyproject.toml"; \
+	diff -u "$$tmp/python/README.md" "$(SDK_PYTHON_OUT)/README.md"; \
+	diff -ru -x '__pycache__' -x '*.pyc' "$$tmp/typescript/src" "$(SDK_TYPESCRIPT_OUT)/src"; \
+	diff -u "$$tmp/typescript/package.json" "$(SDK_TYPESCRIPT_OUT)/package.json"; \
+	diff -u "$$tmp/typescript/tsconfig.json" "$(SDK_TYPESCRIPT_OUT)/tsconfig.json"; \
+	diff -u "$$tmp/typescript/README.md" "$(SDK_TYPESCRIPT_OUT)/README.md"; \
+	echo "==> running Python SDK tests"; \
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$(SDK_PYTHON_OUT)/tests" -v; \
+	echo "==> running TypeScript SDK tests"; \
+	node --test "$(SDK_TYPESCRIPT_OUT)/tests/client.test.mjs"
 
 # ── OpenAPI contract validation (C0) ───────────────────────────────────────────
 validate-openapi: check-go

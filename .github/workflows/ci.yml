@@ -363,6 +363,13 @@ jobs:
       - name: Validate OpenAPI contract
         run: make validate-openapi
 
+      # Regenerates both SDKs into a temp tree, diffs every generated file
+      # against the committed SDKs, then runs the stdlib-only Python suite and
+      # the zero-install Node suite. An OpenAPI edit that skips `make gen-sdks`
+      # fails here.
+      - name: Check generated SDKs
+        run: make check-sdks
+
   per-commit-build:
     name: Per-Commit Build
     # Only meaningful on a PR: the range is the PR's own commits. On a push to
