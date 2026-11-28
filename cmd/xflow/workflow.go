@@ -31,6 +31,7 @@ to trigger one.`,
 	cmd.AddCommand(newWorkflowDeleteCommand(a))
 	cmd.AddCommand(newWorkflowVersionsCommand(a))
 	cmd.AddCommand(newWorkflowRollbackCommand(a))
+	cmd.AddCommand(newWorkflowDraftCommand(a))
 	cmd.AddCommand(newWorkflowRunCommand(a))
 	cmd.AddCommand(newWorkflowScheduleCommand(a))
 	return cmd
@@ -360,6 +361,185 @@ func newWorkflowRollbackCommand(a *app) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&to, "to", "", "Version label to install (required)")
 	return cmd
+}
+
+func newWorkflowDraftCommand(a *app) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "draft",
+		Short: "Propose, review and publish workflow definitions",
+		Long: `Work through the draft approval flow.
+
+A draft is a proposed definition: creation validates it strictly and parks it
+in pending_review, approval/rejection records a human decision, and publishing
+turns an approved draft into the live workflow. The three steps need different
+grants (workflow.draft.write, workflow.draft.approve, workflow.write), so one
+principal is not automatically allowed to perform all of them.`,
+	}
+	cmd.AddCommand(newWorkflowDraftCreateCommand(a))
+	cmd.AddCommand(newWorkflowDraftListCommand(a))
+	cmd.AddCommand(newWorkflowDraftGetCommand(a))
+	cmd.AddCommand(newWorkflowDraftApproveCommand(a))
+	cmd.AddCommand(newWorkflowDraftRejectCommand(a))
+	cmd.AddCommand(newWorkflowDraftPublishCommand(a))
+	return cmd
+}
+
+func newWorkflowDraftCreateCommand(a *app) *cobra.Command {
+	var file, comment string
+	cmd := &cobra.Command{
+		Use:   "create <wf-id> -f <file|->",
+		Short: "Submit a draft definition for review",
+		Args:  exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if file == "" {
+				return usageError("-f/--file is required", "Use -f path, or -f - to read the definition from stdin.")
+			}
+			docMap, err := a.readDocumentFile("workflow definition", file)
+			if err != nil {
+				return err
+			}
+			defDoc := docMap
+			if inner, ok := docMap["definition"].(map[string]any); ok {
+				defDoc = inner
+			}
+			def, err := mapToWorkflowDef(defDoc)
+			if err != nil {
+				return usageWithCause("definition is not a valid WorkflowDef", err)
+			}
+			var metadata any
+			if m, ok := docMap["editor_metadata"]; ok {
+				metadata = m
+			}
+			if comment == "" {
+				comment, _ = docMap["comment"].(string)
+			}
+			remote, err := a.remote()
+			if err != nil {
+				return err
+			}
+			defer remote.Stop()
+			draft, err := remote.CreateWorkflowDraft(cmd.Context(), types.WorkflowID(args[0]), def, metadata, comment)
+			if err != nil {
+				return fromRemoteError(err)
+			}
+			return a.emit(draft)
+		},
+	}
+	cmd.Flags().StringVarP(&file, "file", "f", "", "Definition file, or '-' for stdin")
+	cmd.Flags().StringVar(&comment, "comment", "", "Submission note for the reviewer")
+	return cmd
+}
+
+func newWorkflowDraftListCommand(a *app) *cobra.Command {
+	var status string
+	var limit, page int
+	cmd := &cobra.Command{
+		Use:     "list <wf-id>",
+		Aliases: []string{"ls"},
+		Short:   "List a workflow's drafts",
+		Args:    exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			remote, err := a.remote()
+			if err != nil {
+				return err
+			}
+			defer remote.Stop()
+			res, err := remote.ListWorkflowDrafts(cmd.Context(), types.WorkflowID(args[0]), status, page, limit)
+			if err != nil {
+				return fromRemoteError(err)
+			}
+			return a.emit(map[string]any{
+				"drafts": res.Drafts, "total": res.Total, "page": res.Page, "page_size": res.PageSize,
+			})
+		},
+	}
+	cmd.Flags().StringVar(&status, "status", "", "Filter: pending_review, approved, rejected or published")
+	cmd.Flags().IntVar(&limit, "limit", 0, "Page size")
+	cmd.Flags().IntVar(&page, "page", 0, "1-based page number")
+	return cmd
+}
+
+func newWorkflowDraftGetCommand(a *app) *cobra.Command {
+	return &cobra.Command{
+		Use:   "get <wf-id> <draft-id>",
+		Short: "Read one draft",
+		Args:  exactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			remote, err := a.remote()
+			if err != nil {
+				return err
+			}
+			defer remote.Stop()
+			draft, err := remote.GetWorkflowDraft(cmd.Context(), types.WorkflowID(args[0]), args[1])
+			if err != nil {
+				return fromRemoteError(err)
+			}
+			return a.emit(draft)
+		},
+	}
+}
+
+func newWorkflowDraftApproveCommand(a *app) *cobra.Command {
+	return newWorkflowDraftReviewCommand(a, "approve")
+}
+
+func newWorkflowDraftRejectCommand(a *app) *cobra.Command {
+	return newWorkflowDraftReviewCommand(a, "reject")
+}
+
+func newWorkflowDraftReviewCommand(a *app, action string) *cobra.Command {
+	var comment string
+	cmd := &cobra.Command{
+		Use:   action + " <wf-id> <draft-id>",
+		Short: strings.ToUpper(action[:1]) + action[1:] + " a pending draft",
+		Args:  exactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			actionCmd := "xflow workflow draft " + action + " " + args[0] + " " + args[1]
+			if err := a.requireYes(args[1], actionCmd); err != nil {
+				return err
+			}
+			remote, err := a.remote()
+			if err != nil {
+				return err
+			}
+			defer remote.Stop()
+			var draft xflow.RemoteWorkflowDraft
+			if action == "approve" {
+				draft, err = remote.ApproveWorkflowDraft(cmd.Context(), types.WorkflowID(args[0]), args[1], comment)
+			} else {
+				draft, err = remote.RejectWorkflowDraft(cmd.Context(), types.WorkflowID(args[0]), args[1], comment)
+			}
+			if err != nil {
+				return fromRemoteError(err)
+			}
+			return a.emit(draft)
+		},
+	}
+	cmd.Flags().StringVar(&comment, "comment", "", "Review comment")
+	return cmd
+}
+
+func newWorkflowDraftPublishCommand(a *app) *cobra.Command {
+	return &cobra.Command{
+		Use:   "publish <wf-id> <draft-id>",
+		Short: "Publish an approved draft as the live workflow",
+		Args:  exactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := a.requireYes(args[1], "xflow workflow draft publish "+args[0]+" "+args[1]); err != nil {
+				return err
+			}
+			remote, err := a.remote()
+			if err != nil {
+				return err
+			}
+			defer remote.Stop()
+			res, err := remote.PublishWorkflowDraft(cmd.Context(), types.WorkflowID(args[0]), args[1])
+			if err != nil {
+				return fromRemoteError(err)
+			}
+			return a.emit(res)
+		},
+	}
 }
 
 func newWorkflowRunCommand(a *app) *cobra.Command {
