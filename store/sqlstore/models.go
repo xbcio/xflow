@@ -206,6 +206,7 @@ type dbExecution struct {
 	RerunFrom         string                `gorm:"column:rerun_from;type:varchar(255);not null;default:''"`
 	WorkflowDef       jsonBytes             `gorm:"column:workflow_def;type:json"`
 	Params            jsonBytes             `gorm:"column:params;type:json"`
+	PatchedNodes      jsonBytes             `gorm:"column:patched_nodes;type:json"`
 	Runtime           jsonBytes             `gorm:"column:runtime;type:json"`
 	TraceID           string                `gorm:"column:trace_id;type:varchar(64)"`
 	SpanID            string                `gorm:"column:span_id;type:varchar(32)"`
@@ -232,6 +233,7 @@ func toDBExecution(r *store.ExecutionRecord) *dbExecution {
 		RerunFrom:         r.RerunFrom,
 		WorkflowDef:       jsonBytes(r.WorkflowDef),
 		Params:            jsonBytes(r.Params),
+		PatchedNodes:      jsonBytes(r.PatchedNodes),
 		Runtime:           jsonBytes(r.Runtime),
 		TraceID:           r.TraceID,
 		SpanID:            r.SpanID,
@@ -257,6 +259,7 @@ func fromDBExecution(d *dbExecution) *store.ExecutionRecord {
 		RerunFrom:         d.RerunFrom,
 		WorkflowDef:       []byte(d.WorkflowDef),
 		Params:            []byte(d.Params),
+		PatchedNodes:      []byte(d.PatchedNodes),
 		Runtime:           []byte(d.Runtime),
 		TraceID:           d.TraceID,
 		SpanID:            d.SpanID,

@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -89,7 +90,7 @@ func ExecutionsContract(t *testing.T, s ExecutionsStore, nsPrefix string) {
 	// back as nil rather than as a manufactured instant.
 	finishedAt := base.Add(1500 * time.Millisecond)
 	seed := []*store.ExecutionRecord{
-		{ExecutionID: ids[0], Namespace: string(nsA), WorkflowID: "wfid-alpha", WorkflowName: "wf-alpha", WorkflowDef: emptyWorkflowDef, Status: types.ExecutionStatusSuccess, TriggerKind: "timer", NodeTotal: 4, FinishedAt: &finishedAt, CreatedAt: base, UpdatedAt: base},
+		{ExecutionID: ids[0], Namespace: string(nsA), WorkflowID: "wfid-alpha", WorkflowName: "wf-alpha", WorkflowDef: emptyWorkflowDef, PatchedNodes: []byte(`["load","validate"]`), Status: types.ExecutionStatusSuccess, TriggerKind: "timer", NodeTotal: 4, FinishedAt: &finishedAt, CreatedAt: base, UpdatedAt: base},
 		{ExecutionID: ids[1], Namespace: string(nsA), WorkflowID: "wfid-alpha", WorkflowName: "wf-alpha", WorkflowDef: emptyWorkflowDef, Status: types.ExecutionStatusFailed, CreatedAt: base.Add(time.Second), UpdatedAt: base.Add(time.Second)},
 		{ExecutionID: ids[2], Namespace: string(nsA), WorkflowID: "wfid-beta", WorkflowName: "wf-beta", WorkflowDef: emptyWorkflowDef, Status: types.ExecutionStatusSuccess, TriggerKind: "webhook", NodeTotal: 2, CreatedAt: base.Add(2 * time.Second), UpdatedAt: base.Add(2 * time.Second)},
 		{ExecutionID: ids[3], Namespace: string(nsB), WorkflowID: "wfid-alpha", WorkflowName: "wf-alpha", WorkflowDef: emptyWorkflowDef, Status: types.ExecutionStatusSuccess, CreatedAt: base.Add(3 * time.Second), UpdatedAt: base.Add(3 * time.Second)},
@@ -108,6 +109,32 @@ func ExecutionsContract(t *testing.T, s ExecutionsStore, nsPrefix string) {
 		if err := s.CreateExecution(ctx, rec); err != nil {
 			t.Fatalf("CreateExecution(%s, ns=%q): %v", rec.ExecutionID, rec.Namespace, err)
 		}
+	}
+
+	// The patched-node list is immutable audit evidence, so it must survive the
+	// write/read round trip untouched on every backend. A backend that dropped
+	// it would leave an execution whose inputs include fabricated results with
+	// no record of which ones.
+	patched, err := s.GetExecution(ctx, ids[0])
+	if err != nil {
+		t.Fatalf("GetExecution(%s): %v", ids[0], err)
+	}
+	var patchedNames []string
+	if err := json.Unmarshal(patched.PatchedNodes, &patchedNames); err != nil {
+		t.Fatalf("PatchedNodes = %s is not a JSON array: %v", patched.PatchedNodes, err)
+	}
+	if len(patchedNames) != 2 || patchedNames[0] != "load" || patchedNames[1] != "validate" {
+		t.Fatalf("PatchedNodes = %v, want [load validate]", patchedNames)
+	}
+	// A row without patches reads back empty (NULL), not as an empty JSON
+	// array: the two are different facts ("not a patched rerun" vs "a patched
+	// rerun with no names", which the engine never writes).
+	plain, err := s.GetExecution(ctx, ids[1])
+	if err != nil {
+		t.Fatalf("GetExecution(%s): %v", ids[1], err)
+	}
+	if len(plain.PatchedNodes) != 0 {
+		t.Fatalf("PatchedNodes for an unpatched row = %s, want empty", plain.PatchedNodes)
 	}
 
 	// --- a write refuses an id the identity column cannot hold -------------

@@ -54,11 +54,17 @@ type ExecutionRecord struct {
 	RerunFrom   string
 	WorkflowDef []byte
 	Params      []byte
-	Runtime     []byte
-	TraceID     string
-	SpanID      string
-	Status      types.ExecutionStatus
-	Error       string
+	// PatchedNodes is the JSON array of ancestor node names whose results a
+	// rerun was GIVEN instead of copying from the parent. It is written once at
+	// creation and never rewritten; NULL/empty means "no patched rerun". It is
+	// stored as JSON because the list is an immutable audit fact whose shape
+	// belongs to the domain record, not to a separate child table.
+	PatchedNodes []byte
+	Runtime      []byte
+	TraceID      string
+	SpanID       string
+	Status       types.ExecutionStatus
+	Error        string
 	// TriggerKind records the server-derived path that started the execution
 	// (types.TriggerKind*). Empty is UNKNOWN — a row written before the column
 	// existed, or a creation path with no source to record — and is never
