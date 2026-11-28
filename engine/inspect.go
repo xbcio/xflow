@@ -57,6 +57,11 @@ type ExecutionDetail struct {
 	// rerun of" once the parent's own keys have expired.
 	ParentID  types.ExecutionID `json:"parent_execution_id,omitempty"`
 	RerunFrom string            `json:"rerun_from,omitempty"`
+	// PatchedNodes names the ancestors whose results this rerun was given
+	// instead of copying from the parent (see ExecutionSnapshot.PatchedNodes).
+	// Sorted and immutable, so a reader can tell exactly which inputs to a
+	// resumed run were supplied by a caller rather than produced by the parent.
+	PatchedNodes []string `json:"patched_nodes,omitempty"`
 	// ParentNode is the parent execution's node that started this execution,
 	// non-empty only on a sub-workflow child. It shares ParentID with the rerun
 	// link and is what tells the two apart: a rerun carries RerunFrom, a
@@ -159,6 +164,7 @@ func (e *Engine) InspectStatus(ctx context.Context, id types.ExecutionID) (Execu
 		Error:           snap.Error,
 		ParentID:        snap.ParentID,
 		RerunFrom:       snap.RerunFrom,
+		PatchedNodes:    append([]string(nil), snap.PatchedNodes...),
 		ParentNode:      snap.ParentNode,
 	}
 	if snap.Status == types.ExecutionStatusQueued {

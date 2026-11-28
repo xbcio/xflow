@@ -371,6 +371,13 @@ type ExecutionSnapshot struct {
 	// engine started itself, and for a sub-execution, whose source is ParentID
 	// rather than a node.
 	RerunFrom string `json:"rerun_from,omitempty"`
+	// PatchedNodes is the immutable, deterministically sorted set of ancestor
+	// node names whose results a rerun was GIVEN rather than copied from the
+	// parent. It is written once at creation and never rewritten: it is the
+	// durable answer to "which results in this execution were fabricated, and
+	// by whom" after the request and its audit row are gone. Empty on every
+	// execution that was not a patched rerun.
+	PatchedNodes []string `json:"patched_nodes,omitempty"`
 	// Namespace is the namespace this execution was REGISTERED under (the
 	// WorkflowDef.Namespace at submission), persisted so an asynchronous
 	// dispatch can resolve sub-workflows without relying on the queue ctx.

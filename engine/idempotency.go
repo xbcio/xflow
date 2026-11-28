@@ -159,6 +159,15 @@ type fingerprintPayload struct {
 	Parent         types.ExecutionID `json:"parent,omitempty"`
 	FromNode       string            `json:"from_node,omitempty"`
 	IncludeSuccess bool              `json:"include_success,omitempty"`
+	// Rerun-only components. They are separate fields rather than folded into
+	// Params so a patch and an override that happen to carry the same bytes
+	// still hash differently, and so a cross-version rerun is distinguishable
+	// from one that runs the parent's own definition.
+	PatchedNodeOutputs    map[string]PatchedNodeOutput `json:"patched_node_outputs,omitempty"`
+	OverrideParams        map[string]any               `json:"override_params,omitempty"`
+	TargetWorkflowVersion string                       `json:"target_workflow_version,omitempty"`
+	TargetDefinitionHash  string                       `json:"target_definition_hash,omitempty"`
+	TargetGraphHash       string                       `json:"target_graph_hash,omitempty"`
 }
 
 func (p fingerprintPayload) hash() (IdempotencyFingerprint, error) {
@@ -197,14 +206,35 @@ func SubmissionFingerprint(g *graph.Graph, entry string, params map[string]any, 
 }
 
 // rerunFingerprint is the fingerprint of a keyed rerun: which execution, from
-// which node, and whether a successful parent was accepted. The parameters are
-// the parent's and so are implied by the parent.
+// which node, whether a successful parent was accepted, and every component
+// that changes what the new execution does — supplied ancestor results,
+// parameter overrides, and the target definition a cross-version rerun names.
+//
+// The parent's own parameters are implied by the parent and stay out of the
+// payload; the request's overrides are not, because two reruns of one parent
+// with different inputs are different work, and answering the second with the
+// first's execution would return a result it never asked for. encoding/json
+// orders map keys, so both maps encode deterministically.
+//
+// TargetGraph itself is deliberately absent: it is a compiled pointer with no
+// stable wire form, and its identity (version + definition hash) is what a
+// caller can actually retry with. A request that omits both therefore hashes
+// like the parent's own definition, which is exactly what it runs.
 func rerunFingerprint(req RerunRequest) (IdempotencyFingerprint, error) {
+	targetGraphHash := ""
+	if req.TargetGraph != nil {
+		targetGraphHash = req.TargetGraph.Hash()
+	}
 	return fingerprintPayload{
-		Operation:      "rerun",
-		Parent:         req.ExecutionID,
-		FromNode:       req.FromNode,
-		IncludeSuccess: req.IncludeSuccess,
+		Operation:             "rerun",
+		Parent:                req.ExecutionID,
+		FromNode:              req.FromNode,
+		IncludeSuccess:        req.IncludeSuccess,
+		PatchedNodeOutputs:    req.PatchNodeOutputs,
+		OverrideParams:        req.OverrideParams,
+		TargetWorkflowVersion: req.TargetWorkflowVersion,
+		TargetDefinitionHash:  req.TargetDefinitionHash,
+		TargetGraphHash:       targetGraphHash,
 	}.hash()
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/xbcio/xflow/engine/graph"
 	"github.com/xbcio/xflow/types"
@@ -35,8 +37,48 @@ var ErrRerunGraphUnsupported = errors.New("graph shape does not support rerun fr
 // result cannot be copied: it never reached a terminal outcome in the execution
 // being rerun (it was still running, pending, or failed), so the new execution
 // has no input for it. The caller can rerun from that node instead, which is
-// the point at which the missing result stops being an input.
+// the point at which the missing result stops being an input — or, with the
+// execution.rerun.patch grant, supply a replacement result for it.
 var ErrRerunUpstreamIncomplete = errors.New("a node upstream of the rerun point has no result to copy")
+
+// ErrRerunPatchForbidden reports a patch of a node whose result the engine will
+// never let a caller fabricate: an approval gate, a wait/suspend node, any
+// trigger/entry node, or a node whose output policy is private.
+//
+// The rule is enforced here in code, not only in the API layer, because the
+// engine is also reachable in-process (SDK, tests). Patching an approval would
+// turn "a human approved" into "the caller claimed one did"; patching a trigger
+// would forge the fact that an external event arrived; patching a private node
+// would route data the definition deliberately kept out of the public surface.
+var ErrRerunPatchForbidden = errors.New("rerun patch targets a node whose result may not be supplied")
+
+// ErrRerunPatchInvalid reports a patch of a node that is not a strict ancestor
+// of the rerun point — an unknown name, the from-node itself, a downstream
+// node, or a node outside the graph. A patch is an INPUT to the rerun, never a
+// replacement for work the rerun exists to perform.
+var ErrRerunPatchInvalid = errors.New("rerun patch names a node that is not a strict ancestor of the rerun point")
+
+// ErrRerunPortIncompatible reports an output port that does not exist on the
+// node in the graph that will run. It covers both a patched port and an
+// ancestor's recorded port when a cross-version TargetGraph is supplied: a port
+// the new graph does not define cannot route the copied result to the rerun
+// subtree, so accepting it would silently strand the execution.
+var ErrRerunPortIncompatible = errors.New("rerun output port is not defined by the graph that will run")
+
+// PatchedNodeOutput is one caller-supplied result for an ancestor of the rerun
+// point. It exists so an operator can rerun from a node whose upstream cannot
+// be copied — because the upstream failed, never ran, or is being replaced —
+// without rewriting the parent execution.
+//
+// Output is the node's result data as a downstream expression would read it.
+// Port is the output port it leaves through; when empty the engine defaults it
+// (see resolveRerunPatchPort) and then validates it against the graph that will
+// run. The data is treated as already-public: a private-output node is refused
+// rather than redacted, because a patch IS the output.
+type PatchedNodeOutput struct {
+	Port   string         `json:"port,omitempty"`
+	Output map[string]any `json:"output,omitempty"`
+}
 
 // RerunRequest describes one rerun-from-node: which terminal execution to
 // derive from, where its re-execution starts, and whether a successful parent
@@ -55,8 +97,33 @@ type RerunRequest struct {
 	// execution's ID is derived from the parent and the key, and a retry with
 	// the same key and the same request returns the execution the first attempt
 	// created instead of creating another. The same key with a different
-	// from-node or IncludeSuccess is refused with ErrIdempotencyConflict.
+	// request — including different patches, overrides or target version — is
+	// refused with ErrIdempotencyConflict.
 	IdempotencyKey string
+
+	// PatchNodeOutputs replaces the recorded result of strict ancestors of
+	// FromNode. Keys are node names. This is a high-privilege operation: the
+	// API layer requires the separate execution.rerun.patch scope, and the
+	// engine independently refuses nodes it cannot legally let a caller
+	// fabricate (see ErrRerunPatchForbidden / ErrRerunPatchInvalid).
+	PatchNodeOutputs map[string]PatchedNodeOutput
+	// OverrideParams merges onto a clone of the parent's submission params when
+	// the new execution's snapshot is built. Keys not named keep the parent's
+	// values; the parent snapshot is never touched.
+	OverrideParams map[string]any
+	// TargetGraph, when non-nil, is the compiled definition the rerun should
+	// run instead of the parent's own graph (cross-version rerun). The API/SDK
+	// layer resolves a workflow version and compiles it, because the engine
+	// deliberately has no WorkflowRegistry dependency. The engine still
+	// validates the plan against it: FromNode must exist, the graph must be
+	// acyclic, no group unit may sit outside the rerun subtree, and every
+	// required ancestor's recorded port must still exist on the new graph.
+	TargetGraph *graph.Graph
+	// TargetWorkflowVersion and TargetDefinitionHash are the identity of
+	// TargetGraph, stamped on the new snapshot. Empty values fall back to the
+	// parent's identity rather than leaving the derived execution unattributed.
+	TargetWorkflowVersion string
+	TargetDefinitionHash  string
 }
 
 // RerunResult reports the execution the rerun created.
@@ -75,6 +142,11 @@ type RerunResult struct {
 	// this execution: nothing was created by this call, and Queued and
 	// QueuePosition are not reported.
 	Duplicate bool
+	// PatchedNodes is the immutable, deterministically sorted list of ancestor
+	// nodes whose results this rerun was given instead of copied. It is also
+	// persisted on the new execution's snapshot and projected by Inspect, so
+	// "which results were fabricated" survives the request.
+	PatchedNodes []string
 }
 
 // Rerun derives a new execution from a terminal one, starting at FromNode.
@@ -93,6 +165,8 @@ type RerunResult struct {
 // admission the new execution contends for, which is its own graph's: a rerun
 // is judged by the definition that ran, so a limit lowered since then does not
 // retroactively refuse it and a limit raised does not retroactively admit it.
+// With a TargetGraph the admission is the target definition's own, because that
+// is the definition the new execution will run.
 //
 // A store without the capability reports ErrRerunUnsupported, and a graph that
 // declares a concurrency limit on a store that cannot enforce one fails closed
@@ -114,23 +188,34 @@ func (e *Engine) Rerun(ctx context.Context, req RerunRequest) (RerunResult, erro
 		return RerunResult{}, fmt.Errorf("rerun %q from %q: status %q: %w",
 			req.ExecutionID, req.FromNode, parent.Status, ErrExecutionNotRerunnable)
 	}
+	// A target identity without a target graph would label the new execution
+	// with a version it did not run. Refuse the half-request instead of
+	// stamping a lie into the audit record.
+	if req.TargetGraph == nil && (req.TargetWorkflowVersion != "" || req.TargetDefinitionHash != "") {
+		return RerunResult{}, fmt.Errorf("rerun %q: target workflow version/definition hash requires a compiled TargetGraph", req.ExecutionID)
+	}
 
 	// The parent's own graph, loaded from the store rather than taken from the
 	// snapshot: GetExecution's graph is a process-local cache on the key-value
 	// backend, and a rerun is typically issued on a replica that never ran the
 	// original.
-	g, err := e.loadGraph(ctx, req.ExecutionID)
+	parentGraph, err := e.loadGraph(ctx, req.ExecutionID)
 	if err != nil {
 		return RerunResult{}, fmt.Errorf("rerun %q: %w", req.ExecutionID, err)
 	}
+	// A cross-version rerun names its own graph, so an expired parent
+	// definition is not fatal there. Without one, "the definition is gone with
+	// its keys" is what an expired retention looks like, and "not found" is the
+	// honest answer.
+	g := parentGraph
+	if req.TargetGraph != nil {
+		g = req.TargetGraph
+	}
 	if g == nil {
-		// The execution's definition is gone with its keys, which is what an
-		// expired retention looks like: whatever is left of the execution cannot
-		// be rerun, and "not found" is the honest answer.
 		return RerunResult{}, fmt.Errorf("rerun %q: %w", req.ExecutionID, ErrExecutionNotFound)
 	}
 
-	plan, err := e.rerunPlan(ctx, g, req)
+	plan, err := e.rerunPlan(ctx, g, parentGraph, req)
 	if err != nil {
 		return RerunResult{}, err
 	}
@@ -178,7 +263,7 @@ func (e *Engine) Rerun(ctx context.Context, req RerunRequest) (RerunResult, erro
 			return RerunResult{}, fmt.Errorf("rerun %q: %w", req.ExecutionID, err)
 		}
 		if idem.duplicate {
-			return RerunResult{ExecutionID: idem.id, Duplicate: true}, nil
+			return RerunResult{ExecutionID: idem.id, Duplicate: true, PatchedNodes: sortedPatchNames(req.PatchNodeOutputs)}, nil
 		}
 		newID = idem.id
 	}
@@ -189,6 +274,7 @@ func (e *Engine) Rerun(ctx context.Context, req RerunRequest) (RerunResult, erro
 			"parent_execution_id", string(req.ExecutionID),
 			"execution_id", string(res.ExecutionID),
 			"from_node", req.FromNode,
+			"patched_nodes", res.PatchedNodes,
 			"duplicate", res.Duplicate)
 	}
 	return res, err
@@ -197,11 +283,20 @@ func (e *Engine) Rerun(ctx context.Context, req RerunRequest) (RerunResult, erro
 // seedRerun creates the rerun's execution under newID: the snapshot, the
 // seeded prefix and the start intent, in one store transition.
 func (e *Engine) seedRerun(ctx context.Context, seeder ExecutionSeeder, req RerunRequest, parent *ExecutionSnapshot, g *graph.Graph, plan rerunPlan, admission *ConcurrencyAdmission, newID types.ExecutionID) (RerunResult, error) {
+	params := cloneMap(parent.Params)
+	if len(req.OverrideParams) > 0 {
+		if params == nil {
+			params = make(map[string]any, len(req.OverrideParams))
+		}
+		for key, value := range req.OverrideParams {
+			params[key] = value
+		}
+	}
 	snap := &ExecutionSnapshot{
 		ID:      newID,
 		Graph:   g,
 		Status:  types.ExecutionStatusRunning,
-		Params:  cloneMap(parent.Params),
+		Params:  params,
 		Runtime: cloneRuntime(parent.Runtime),
 		// The link to what this execution derives from. It is what makes the
 		// rerun traceable after the parent's keys expire.
@@ -210,6 +305,10 @@ func (e *Engine) seedRerun(ctx context.Context, seeder ExecutionSeeder, req Reru
 		// Recorded explicitly rather than inferred from ParentID: a rerun is a
 		// different act from a sub-workflow child, and both carry a parent.
 		TriggerKind: types.TriggerKindRerun,
+		// The immutable record of which ancestor results were supplied rather
+		// than copied. Sorted so the same request always produces the same
+		// snapshot bytes.
+		PatchedNodes: plan.patchedNodes,
 	}
 	attachSubmissionMetadata(ctx, snap)
 	// A rerun is a new execution with a new clock: the snapshot above copies
@@ -256,6 +355,20 @@ func (e *Engine) seedRerun(ctx context.Context, seeder ExecutionSeeder, req Reru
 		snap.DefinitionHash = parent.DefinitionHash
 	} else {
 		snap.DefinitionHash = ""
+	}
+	// A cross-version rerun runs a definition the parent did not: stamp the
+	// accepted target identity over the inherited one. An empty component falls
+	// back to the parent (already copied above), never to a guess.
+	if req.TargetGraph != nil {
+		snap.Graph = req.TargetGraph
+		if req.TargetWorkflowVersion != "" {
+			snap.WorkflowVersion = req.TargetWorkflowVersion
+		}
+		if req.TargetDefinitionHash != "" {
+			snap.DefinitionHash = req.TargetDefinitionHash
+		} else if snap.DefinitionHash == "" {
+			snap.DefinitionHash = parent.DefinitionHash
+		}
 	}
 	ctx = attachTransientHint(ctx, g)
 
@@ -308,6 +421,7 @@ func (e *Engine) seedRerun(ctx context.Context, seeder ExecutionSeeder, req Reru
 		ExecutionID:   newID,
 		Queued:        resp.Queued,
 		QueuePosition: resp.QueuePosition,
+		PatchedNodes:  plan.patchedNodes,
 	}, nil
 }
 
@@ -321,40 +435,39 @@ func (e *Engine) seedRerun(ctx context.Context, seeder ExecutionSeeder, req Reru
 type rerunPlan struct {
 	units     []SeedUnit
 	startTask *Task
+	// patchedNodes is the sorted, validated list of supplied ancestor results.
+	patchedNodes []string
 }
 
-// rerunPlan partitions the graph around the rerun point and reads the parent's
-// results for the part that is copied.
+// rerunPartition is the three-way split of a rerun's graph around its rerun
+// point. Every unit is in exactly one set:
 //
-// Three sets, and every unit is in exactly one of them:
-//
-//   - the RERUN subtree: the from-unit and everything reachable from it. These
-//     run again, so nothing about them is seeded.
+//   - the RERUN subtree (rerunning): the from-unit and everything reachable
+//     from it. These run again, so nothing about them is seeded.
 //   - the CLOSURE: the strict ancestors of the from-unit. Every one of them is
-//     an input to the rerun, so each must have a result to copy; one that does
-//     not is refused rather than approximated.
-//   - the REST: units that are neither. They are copied too — that is what
-//     makes the new execution a complete execution rather than a fragment —
-//     but a unit the parent left unresolved is recorded as skipped rather than
-//     refused: it is not an input to the rerun, and the branch it belongs to is
-//     not part of it.
-//
-// A resolved unit's arrivals are computed exactly as its own advance would have
-// computed them, so the seeded execution schedules what the parent's own
-// scheduling would have: the units whose in-degree the copied prefix satisfies
-// are queued, and the branches the prefix did not take are skipped.
-func (e *Engine) rerunPlan(ctx context.Context, g *graph.Graph, req RerunRequest) (rerunPlan, error) {
+//     an input to the rerun.
+//   - the REST: units that are neither. They are copied too, but a unit the
+//     parent left unresolved is recorded as skipped rather than refused.
+type rerunPartition struct {
+	fromNode     int
+	fromUnit     int
+	predecessors [][]int
+	closure      []bool // unit-indexed
+	rerunning    []bool // unit-indexed
+}
+
+// partitionRerun validates the rerun point and computes the unit partition.
+func partitionRerun(g *graph.Graph, fromNode string) (rerunPartition, error) {
 	if g.AllowCycles() {
-		return rerunPlan{}, fmt.Errorf("rerun %q: %w", req.ExecutionID, ErrRerunGraphUnsupported)
+		return rerunPartition{}, ErrRerunGraphUnsupported
 	}
-	nodeIdx, ok := g.NodeIndex(req.FromNode)
+	nodeIdx, ok := g.NodeIndex(fromNode)
 	if !ok {
-		return rerunPlan{}, fmt.Errorf("rerun %q: node %q: %w", req.ExecutionID, req.FromNode, ErrRerunNodeNotFound)
+		return rerunPartition{}, ErrRerunNodeNotFound
 	}
 	fromUnit := g.UnitIndexForNode(nodeIdx)
-	if g.UnitKindAt(fromUnit) == graph.UnitGroup {
-		return rerunPlan{}, fmt.Errorf("rerun %q: node %q is inside a group unit: %w",
-			req.ExecutionID, req.FromNode, ErrRerunGraphUnsupported)
+	if fromUnit < 0 || fromUnit >= g.UnitCount() || g.UnitKindAt(fromUnit) == graph.UnitGroup {
+		return rerunPartition{}, ErrRerunGraphUnsupported
 	}
 
 	unitCount := g.UnitCount()
@@ -390,17 +503,44 @@ func (e *Engine) rerunPlan(ctx context.Context, g *graph.Graph, req RerunRequest
 		closure[u] = true
 		queue = append(queue, predecessors[u]...)
 	}
+	return rerunPartition{
+		fromNode:     nodeIdx,
+		fromUnit:     fromUnit,
+		predecessors: predecessors,
+		closure:      closure,
+		rerunning:    rerunning,
+	}, nil
+}
 
-	plan := rerunPlan{}
-	for u := 0; u < unitCount; u++ {
-		if rerunning[u] {
+// rerunPlan partitions the graph around the rerun point, validates any
+// caller-supplied patches, and reads the parent's results for the part that is
+// copied.
+//
+// g is the graph the new execution will run (the parent's own, or a
+// cross-version TargetGraph). parentGraph is the graph the parent ran, used
+// only to verify that a patched node existed in the execution being derived
+// from; it may be nil when a TargetGraph was supplied and the parent's
+// definition has expired.
+func (e *Engine) rerunPlan(ctx context.Context, g *graph.Graph, parentGraph *graph.Graph, req RerunRequest) (rerunPlan, error) {
+	partition, err := partitionRerun(g, req.FromNode)
+	if err != nil {
+		return rerunPlan{}, fmt.Errorf("rerun %q from %q: %w", req.ExecutionID, req.FromNode, err)
+	}
+	patches, patchedNodes, err := e.rerunPatches(ctx, g, parentGraph, req, partition)
+	if err != nil {
+		return rerunPlan{}, err
+	}
+
+	plan := rerunPlan{patchedNodes: patchedNodes}
+	for u := 0; u < g.UnitCount(); u++ {
+		if partition.rerunning[u] {
 			continue
 		}
 		if g.UnitKindAt(u) == graph.UnitGroup {
 			return rerunPlan{}, fmt.Errorf("rerun %q from %q: group unit %q is outside the rerun subtree: %w",
 				req.ExecutionID, req.FromNode, g.UnitDisplayName(u), ErrRerunGraphUnsupported)
 		}
-		unit, err := e.rerunResolution(ctx, req.ExecutionID, g, u, closure[u])
+		unit, err := e.rerunResolution(ctx, req.ExecutionID, g, u, partition.closure[u], patches, req.TargetGraph != nil)
 		if err != nil {
 			return rerunPlan{}, err
 		}
@@ -410,25 +550,175 @@ func (e *Engine) rerunPlan(ctx context.Context, g *graph.Graph, req RerunRequest
 	// The from-unit is scheduled by an arrival from its predecessors — unless it
 	// has none, in which case no arrival can reach it and its intent has to be
 	// written outright.
-	if g.UnitInDegreeAt(fromUnit) == 0 {
+	if g.UnitInDegreeAt(partition.fromUnit) == 0 {
 		plan.startTask = &Task{
 			NodeName: req.FromNode,
-			NodeIdx:  nodeIdx,
-			UnitIdx:  fromUnit,
-			Type:     execTaskTypeForNode(g.NodeAt(nodeIdx)),
+			NodeIdx:  partition.fromNode,
+			UnitIdx:  partition.fromUnit,
+			Type:     execTaskTypeForNode(g.NodeAt(partition.fromNode)),
 		}
 	}
 	return plan, nil
 }
 
+// rerunPatches validates every requested patch and resolves it to the port and
+// output the seed will record. It is the anti-bypass half of the feature: the
+// API layer gates the OPERATION, and this function gates each NODE.
+//
+// The checks, in order:
+//
+//  1. the node exists in the graph that will run, exists in the parent's graph
+//     when that is still readable, and maps to a unit in the strict ancestor
+//     closure (never the from-unit, a downstream node, or an unreachable one);
+//  2. the node is not something a caller may never fabricate — an approval
+//     gate, a wait node, a trigger/entry node, or a private-output node (the
+//     graph policy OR the parent execution's own recorded marker);
+//  3. its port exists on the node in the graph that will run.
+//
+// The returned map is keyed by node name and holds defensive copies, so the
+// caller cannot mutate the request's maps through the seed.
+func (e *Engine) rerunPatches(ctx context.Context, g, parentGraph *graph.Graph, req RerunRequest, partition rerunPartition) (map[string]rerunPatch, []string, error) {
+	if len(req.PatchNodeOutputs) == 0 {
+		return nil, nil, nil
+	}
+	out := make(map[string]rerunPatch, len(req.PatchNodeOutputs))
+	names := sortedPatchNames(req.PatchNodeOutputs)
+	for _, name := range names {
+		patch := req.PatchNodeOutputs[name]
+		nodeIdx, ok := g.NodeIndex(name)
+		if !ok {
+			return nil, nil, fmt.Errorf("rerun %q: patch node %q is not in the graph that will run: %w",
+				req.ExecutionID, name, ErrRerunPatchInvalid)
+		}
+		if parentGraph != nil {
+			if _, ok := parentGraph.NodeIndex(name); !ok {
+				return nil, nil, fmt.Errorf("rerun %q: patch node %q is not in the execution being rerun: %w",
+					req.ExecutionID, name, ErrRerunPatchInvalid)
+			}
+		}
+		unitIdx := g.UnitIndexForNode(nodeIdx)
+		if unitIdx < 0 || unitIdx >= len(partition.closure) ||
+			!partition.closure[unitIdx] || unitIdx == partition.fromUnit {
+			return nil, nil, fmt.Errorf("rerun %q from %q: patch node %q is not a strict ancestor of the rerun point: %w",
+				req.ExecutionID, req.FromNode, name, ErrRerunPatchInvalid)
+		}
+		meta := g.NodeAt(nodeIdx)
+		if rerunPatchNodeForbidden(g, nodeIdx, meta) {
+			return nil, nil, fmt.Errorf("rerun %q: patch node %q (%s) may not be supplied: %w",
+				req.ExecutionID, name, meta.Type, ErrRerunPatchForbidden)
+		}
+		current, err := e.state.GetNode(ctx, req.ExecutionID, name)
+		if err != nil {
+			return nil, nil, fmt.Errorf("rerun %q: read node %q for patch: %w", req.ExecutionID, name, err)
+		}
+		if current != nil && current.PrivateOutput {
+			return nil, nil, fmt.Errorf("rerun %q: patch node %q recorded a private output: %w",
+				req.ExecutionID, name, ErrRerunPatchForbidden)
+		}
+		port := resolveRerunPatchPort(g, nodeIdx, patch.Port, current)
+		if !rerunOutputPortValid(g, nodeIdx, port) {
+			return nil, nil, fmt.Errorf("rerun %q: patch node %q port %q is not defined by the graph that will run: %w",
+				req.ExecutionID, name, port, ErrRerunPortIncompatible)
+		}
+		out[name] = rerunPatch{port: port, output: cloneMap(patch.Output)}
+	}
+	return out, names, nil
+}
+
+// rerunPatch is one validated patch: the resolved port and a defensive copy of
+// the supplied output.
+type rerunPatch struct {
+	port   string
+	output map[string]any
+}
+
+// rerunPatchNodeForbidden reports whether a node's result may never be supplied
+// by a caller. The rule is type-based rather than name-based: a definition can
+// rename an approval node freely, and the trust boundary follows what the node
+// DOES.
+func rerunPatchNodeForbidden(g *graph.Graph, nodeIdx int, meta graph.NodeMeta) bool {
+	if meta.Type == "xflow.approval" || meta.Type == "xflow.wait" {
+		return true
+	}
+	if meta.Kind == types.NodeKindTrigger || strings.HasPrefix(meta.Type, "xflow.trigger.") {
+		return true
+	}
+	// An entry node's activation is the control plane's fact (a trigger fired,
+	// an operator chose an entry), never a caller's claim.
+	if _, ok := g.EntryIndex(meta.Name); ok {
+		return true
+	}
+	if meta.Output != nil && meta.Output.Private {
+		return true
+	}
+	return false
+}
+
+// resolveRerunPatchPort picks the port a patch records.
+//
+// An explicit Port is used verbatim. An omitted port follows the parent's
+// recorded port when the parent SUCCEEDED and that port still exists in the
+// graph that will run — the common "replace the data, keep the branch" case.
+// Otherwise it falls back to the implicit main port. The caller then validates
+// the result against the graph (rerunOutputPortValid), so a default that the
+// graph does not define is refused with ErrRerunPortIncompatible rather than
+// silently stranding the rerun subtree.
+func resolveRerunPatchPort(g *graph.Graph, nodeIdx int, explicit string, current *NodeSnapshot) string {
+	if explicit != "" {
+		return explicit
+	}
+	if current != nil &&
+		(current.Status == types.NodeStatusSuccess || current.Status == types.NodeStatusPinned) &&
+		current.Port != "" && rerunOutputPortValid(g, nodeIdx, current.Port) {
+		return current.Port
+	}
+	return types.DefaultInputPort
+}
+
+// rerunOutputPortValid reports whether port is a real output port of the node
+// in g. PortOuts is the compiled set of port names that carry outgoing data
+// edges, i.e. exactly the ports a seeded unit can route through; a port outside
+// it would produce zero active arrivals and strand the rerun subtree.
+func rerunOutputPortValid(g *graph.Graph, nodeIdx int, port string) bool {
+	if port == "" {
+		return false
+	}
+	for _, candidate := range g.NodeAt(nodeIdx).PortOuts {
+		if candidate == port {
+			return true
+		}
+	}
+	return false
+}
+
+// sortedPatchNames returns the patch's node names in deterministic order, both
+// for error messages and for the immutable snapshot list.
+func sortedPatchNames(patches map[string]PatchedNodeOutput) []string {
+	if len(patches) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(patches))
+	for name := range patches {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // rerunResolution reads the parent's result for one unit and turns it into the
 // resolution the new execution records.
 //
-// required marks a unit in the closure: it is an input to the rerun, so a
-// status that carries no result is an error. For a unit outside the rerun's
-// path the same status resolves as skipped instead — the branch it belongs to
-// is not part of this rerun, and the new execution must not wait for it.
-func (e *Engine) rerunResolution(ctx context.Context, parentID types.ExecutionID, g *graph.Graph, unitIdx int, required bool) (SeedUnit, error) {
+// A validated patch wins over the parent's result, which is the whole point: it
+// lets a caller rerun past an ancestor that failed or never ran. Otherwise
+// required marks a unit in the closure: it is an input to the rerun, so a status
+// that carries no result is an error. For a unit outside the rerun's path the
+// same status resolves as skipped instead — the branch it belongs to is not part
+// of this rerun, and the new execution must not wait for it.
+//
+// crossVersion additionally validates a copied ancestor's RECORDED port against
+// the graph that will run: a port the new definition no longer defines cannot
+// route the copied result, and silently accepting it would hang the rerun.
+func (e *Engine) rerunResolution(ctx context.Context, parentID types.ExecutionID, g *graph.Graph, unitIdx int, required bool, patches map[string]rerunPatch, crossVersion bool) (SeedUnit, error) {
 	nodeIdx := g.UnitNodeIndex(unitIdx)
 	node := g.NodeAt(nodeIdx)
 	unit := SeedUnit{
@@ -441,6 +731,13 @@ func (e *Engine) rerunResolution(ctx context.Context, parentID types.ExecutionID
 		// graph cannot resolve).
 		PrivateOutput: entryAdmissionExitPrivateOutput(g, node.Name),
 	}
+	if patch, ok := patches[node.Name]; ok {
+		unit.Status = types.NodeStatusSuccess
+		unit.Port = patch.port
+		unit.Output = patch.output
+		unit.Downstream = downstreamArrivals(g, nodeIdx, patch.port)
+		return unit, nil
+	}
 
 	current, err := e.state.GetNode(ctx, parentID, node.Name)
 	if err != nil {
@@ -452,6 +749,10 @@ func (e *Engine) rerunResolution(ctx context.Context, parentID types.ExecutionID
 	}
 	switch status {
 	case types.NodeStatusSuccess, types.NodeStatusPinned:
+		if required && crossVersion && current.Port != "" && !rerunOutputPortValid(g, nodeIdx, current.Port) {
+			return SeedUnit{}, fmt.Errorf("rerun %q: node %q recorded port %q, which the graph that will run does not define: %w",
+				parentID, node.Name, current.Port, ErrRerunPortIncompatible)
+		}
 		output, err := e.state.GetOutput(ctx, parentID, node.Name)
 		if err != nil {
 			return SeedUnit{}, fmt.Errorf("rerun %q: read output %q: %w", parentID, node.Name, err)
