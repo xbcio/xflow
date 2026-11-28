@@ -103,6 +103,14 @@ const (
 	CapabilityReplayReceiptReader   Capability = "ReplayReceiptReader"
 	CapabilitySubWorkflowLinkStore  Capability = "SubWorkflowLinkStore"
 	CapabilityBatchItemsStore       Capability = "BatchItemsStore"
+	// CapabilityDiagnosticSnapshotStore is engine.DiagnosticSnapshotStore: the
+	// opt-in resolved-input and bounded attempt-history payloads behind
+	// ?include=inputs,history. Both backends keep them in dedicated per-node
+	// storage, never in the hot node metadata record.
+	CapabilityDiagnosticSnapshotStore Capability = "DiagnosticSnapshotStore"
+	// CapabilityChildExecutionReader is engine.ChildExecutionReader: the live
+	// parent→children index behind GET /v1/executions/{id}/children.
+	CapabilityChildExecutionReader Capability = "ChildExecutionReader"
 )
 
 // capabilitySpec is the machine-checkable half of a capability: the engine
@@ -416,6 +424,22 @@ var capabilitySpecs = map[Capability]capabilitySpec{
 		summary: "sub-workflow wait links (BeginSubWorkflowWait/GetSubWorkflowLink)",
 		implements: func(v any) bool {
 			_, ok := v.(engine.SubWorkflowLinkStore)
+			return ok
+		},
+	},
+	CapabilityDiagnosticSnapshotStore: {
+		iface:   "engine.DiagnosticSnapshotStore",
+		summary: "opt-in resolved-input snapshots and bounded attempt history (SaveNodeInput/GetNodeInput/AppendNodeAttempt/GetNodeAttemptHistory)",
+		implements: func(v any) bool {
+			_, ok := v.(engine.DiagnosticSnapshotStore)
+			return ok
+		},
+	},
+	CapabilityChildExecutionReader: {
+		iface:   "engine.ChildExecutionReader",
+		summary: "live parent→children index (ListChildExecutions)",
+		implements: func(v any) bool {
+			_, ok := v.(engine.ChildExecutionReader)
 			return ok
 		},
 	},
