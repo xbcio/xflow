@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/xbcio/xflow/engine"
 	"github.com/xbcio/xflow/sdk/xflow"
 	"github.com/xbcio/xflow/types"
 )
@@ -487,15 +488,52 @@ func newRunControlCommand(a *app, verb, resultStatus string) *cobra.Command {
 }
 
 func newRunRerunCommand(a *app) *cobra.Command {
-	var from, idempotencyKey string
+	var from, idempotencyKey, workflowVersion, overrideParams string
 	var includeSuccess bool
+	var overrideParamsKV, patchNodes []string
 	cmd := &cobra.Command{
 		Use:   "rerun <run-id> --from <node>",
 		Short: "Derive a new execution starting at a node",
-		Args:  exactArgs(1),
+		Long: `Derive a new execution from a terminal one, starting at a node.
+
+Everything upstream of --from is copied from the source execution; the node and
+everything downstream run again. The source execution is never modified.
+
+Supplying ancestor results (--patch-node), overriding params (--override-param /
+--override-params) or running another version (--workflow-version) requires the
+execution.rerun.patch scope; approval, wait, trigger and private-output nodes can
+never be patched.`,
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if from == "" {
 				return usageError("--from is required", "Pass the node the new execution starts at, e.g. --from call_payment.")
+			}
+			overrides := map[string]any{}
+			if overrideParams != "" {
+				doc, err := a.readDocumentArg("--override-params", overrideParams)
+				if err != nil {
+					return err
+				}
+				for k, v := range doc {
+					overrides[k] = v
+				}
+			}
+			if len(overrideParamsKV) > 0 {
+				kv, err := parseAssignments(overrideParamsKV)
+				if err != nil {
+					return err
+				}
+				for k, v := range kv {
+					overrides[k] = v
+				}
+			}
+			patches := map[string]engine.PatchedNodeOutput{}
+			for _, raw := range patchNodes {
+				node, patch, err := a.parsePatchNode(raw)
+				if err != nil {
+					return err
+				}
+				patches[node] = patch
 			}
 			remote, err := a.remote()
 			if err != nil {
@@ -509,6 +547,15 @@ func newRunRerunCommand(a *app) *cobra.Command {
 			if idempotencyKey != "" {
 				opts = append(opts, xflow.RerunIdempotencyKey(idempotencyKey))
 			}
+			if len(patches) > 0 {
+				opts = append(opts, xflow.RerunPatchNodeOutputs(patches))
+			}
+			if len(overrides) > 0 {
+				opts = append(opts, xflow.RerunOverrideParams(overrides))
+			}
+			if workflowVersion != "" {
+				opts = append(opts, xflow.RerunWorkflowVersion(workflowVersion))
+			}
 			res, err := remote.Rerun(cmd.Context(), types.ExecutionID(args[0]), from, opts...)
 			if err != nil {
 				return fromRemoteError(err)
@@ -518,13 +565,76 @@ func newRunRerunCommand(a *app) *cobra.Command {
 				"queued":         res.Queued,
 				"queue_position": res.QueuePosition,
 				"duplicate":      res.Duplicate,
+				"patched_nodes":  res.PatchedNodes,
 			})
 		},
 	}
 	cmd.Flags().StringVar(&from, "from", "", "Node the new execution starts at (required)")
 	cmd.Flags().BoolVar(&includeSuccess, "include-success", false, "Accept a successful execution as the rerun source")
 	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Idempotency key for safe retries")
+	cmd.Flags().StringVar(&workflowVersion, "workflow-version", "", "Rerun against this published version of the parent's workflow")
+	cmd.Flags().StringArrayVar(&overrideParamsKV, "override-param", nil, "Override one param: key=value or key:=<json> (repeatable)")
+	cmd.Flags().StringVar(&overrideParams, "override-params", "", "Override params as a JSON/YAML object, @file or - for stdin")
+	cmd.Flags().StringArrayVar(&patchNodes, "patch-node", nil, "Supply an ancestor result: node=<json|@file> (repeatable; object may carry port/output)")
 	return cmd
+}
+
+// parsePatchNode parses one --patch-node assignment. The value is a JSON/YAML
+// document (inline, @file, or a literal after :=) that is either a bare output
+// object or a {"port": "...", "output": {...}} envelope. A bare object that
+// happens to contain a "port" key uses that key as the port and treats the rest
+// as output, matching the envelope without forcing callers to nest.
+func (a *app) parsePatchNode(raw string) (string, engine.PatchedNodeOutput, error) {
+	node, value, err := splitKV(raw)
+	if err != nil {
+		return "", engine.PatchedNodeOutput{}, err
+	}
+	var doc map[string]any
+	switch typed := value.(type) {
+	case string:
+		data, err := a.readRawArg("--patch-node", typed)
+		if err != nil {
+			return "", engine.PatchedNodeOutput{}, err
+		}
+		decoded, err := decodeDocument(data)
+		if err != nil {
+			return "", engine.PatchedNodeOutput{}, usageWithCause("parse --patch-node", err)
+		}
+		m, ok := decoded.(map[string]any)
+		if !ok {
+			return "", engine.PatchedNodeOutput{}, usageError("--patch-node must be a JSON/YAML object", "")
+		}
+		doc = m
+	case map[string]any:
+		doc = typed
+	default:
+		return "", engine.PatchedNodeOutput{}, usageError(
+			fmt.Sprintf("--patch-node %s must be a JSON/YAML object", node), "")
+	}
+	patch := engine.PatchedNodeOutput{}
+	if out, ok := doc["output"]; ok {
+		output, ok := out.(map[string]any)
+		if !ok {
+			return "", engine.PatchedNodeOutput{}, usageError("--patch-node output must be an object", "")
+		}
+		patch.Output = output
+		if port, ok := doc["port"].(string); ok {
+			patch.Port = port
+		}
+		return node, patch, nil
+	}
+	output := make(map[string]any, len(doc))
+	for k, v := range doc {
+		if k == "port" {
+			if port, ok := v.(string); ok {
+				patch.Port = port
+				continue
+			}
+		}
+		output[k] = v
+	}
+	patch.Output = output
+	return node, patch, nil
 }
 
 func newOverviewCommand(a *app) *cobra.Command {

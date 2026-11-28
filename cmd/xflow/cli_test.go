@@ -394,6 +394,69 @@ func TestRunRerunAndControl(t *testing.T) {
 	}
 }
 
+func TestRunRerunPatchFlags(t *testing.T) {
+	testEnv(t)
+	var rerunBody map[string]any
+	srv := serverWithToken(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/rerun") {
+			_ = json.NewDecoder(r.Body).Decode(&rerunBody)
+			writeEnvelope(w, 200, map[string]any{
+				"execution_id":  "run-new",
+				"status":        "running",
+				"patched_nodes": []string{"load", "validate"},
+			})
+			return
+		}
+		writeEnvelope(w, 200, map[string]any{})
+	})
+
+	file := filepath.Join(t.TempDir(), "validate.json")
+	if err := os.WriteFile(file, []byte(`{"ok":true}`), 0o600); err != nil {
+		t.Fatalf("write patch file: %v", err)
+	}
+
+	code, stdout, stderr := runCmd(t, "", "run", "rerun", "run-1", "--from", "work",
+		"--workflow-version", "v2",
+		"--override-param", "retry=true",
+		"--override-param", "count:=3",
+		"--override-params", `{"extra":"x"}`,
+		"--patch-node", `load={"port":"main","output":{"n":1}}`,
+		"--patch-node", "validate=@"+file,
+		"--api", srv.URL)
+	if code != exitOK {
+		t.Fatalf("rerun code=%d stderr=%s", code, stderr)
+	}
+	if rerunBody["from_node"] != "work" || rerunBody["workflow_version"] != "v2" {
+		t.Fatalf("rerun body=%v", rerunBody)
+	}
+	overrides, _ := rerunBody["override_params"].(map[string]any)
+	if overrides["retry"] != "true" || overrides["count"] != float64(3) || overrides["extra"] != "x" {
+		t.Fatalf("override_params=%v", overrides)
+	}
+	patches, _ := rerunBody["patch_node_outputs"].(map[string]any)
+	load, _ := patches["load"].(map[string]any)
+	if load["port"] != "main" {
+		t.Fatalf("load patch=%v", load)
+	}
+	if out, _ := load["output"].(map[string]any); out["n"] != float64(1) {
+		t.Fatalf("load output=%v", load["output"])
+	}
+	validate, _ := patches["validate"].(map[string]any)
+	if out, _ := validate["output"].(map[string]any); out["ok"] != true {
+		t.Fatalf("validate patch=%v", validate)
+	}
+	if !strings.Contains(stdout, "run-new") || !strings.Contains(stdout, "validate") {
+		t.Fatalf("stdout=%s", stdout)
+	}
+
+	// The assignment shape is validated: a non-object value is a usage error.
+	code, _, _ = runCmd(t, "", "run", "rerun", "run-1", "--from", "work",
+		"--patch-node", "load=not-json", "--api", srv.URL)
+	if code != exitUsage {
+		t.Fatalf("invalid --patch-node code=%d, want %d", code, exitUsage)
+	}
+}
+
 func TestAuthLogout(t *testing.T) {
 	testEnv(t)
 	if code, _, _ := runCmd(t, "tok\n", "auth", "login", "--with-token"); code != exitOK {
