@@ -101,6 +101,10 @@ type Config struct {
 	// (the default) disables the ceiling. The count is process-local; see
 	// engine.WithMaxActiveExecutionsPerNamespace.
 	MaxActiveExecutionsPerNamespace int
+	// DiagnosticSnapshots turns on opt-in sanitized node input and bounded
+	// attempt-history persistence in the engine. False (the default) keeps the
+	// hot execution path at zero extra writes.
+	DiagnosticSnapshots bool
 	// EntryActivationStore, when non-nil, is the durable EntryActivation store
 	// used to fence entry seeds by activation generation (spec §11.6) and to
 	// drive the node-generic EntryActivationReconciler. Optional; nil disables
@@ -522,6 +526,9 @@ func NewControlPlane(cfg Config) (*ControlPlane, error) {
 	}
 	if cfg.MaxActiveExecutionsPerNamespace > 0 {
 		engOpts = append(engOpts, engine.WithMaxActiveExecutionsPerNamespace(cfg.MaxActiveExecutionsPerNamespace))
+	}
+	if cfg.DiagnosticSnapshots {
+		engOpts = append(engOpts, engine.WithDiagnosticSnapshots(true))
 	}
 	if cfg.Metrics != nil {
 		engOpts = append(engOpts,

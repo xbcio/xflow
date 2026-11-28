@@ -16,7 +16,9 @@ import (
 	"github.com/xbcio/xflow/backend/providers/distributed"
 	backendlocal "github.com/xbcio/xflow/backend/providers/local"
 	"github.com/xbcio/xflow/engine"
+	"github.com/xbcio/xflow/engine/graph"
 	"github.com/xbcio/xflow/observability/metrics"
+	"github.com/xbcio/xflow/types"
 )
 
 func TestNewControlPlaneRequiresBackend(t *testing.T) {
@@ -668,5 +670,70 @@ func TestNewControlPlaneDefaultsDeadQueuedReap(t *testing.T) {
 	if cp.sweeper.deadQueuedBatch != defaultDeadQueuedAssignmentReapBatch {
 		t.Errorf("dead-queued batch = %d, want the default %d",
 			cp.sweeper.deadQueuedBatch, defaultDeadQueuedAssignmentReapBatch)
+	}
+}
+
+func TestNewControlPlaneDiagnosticSnapshots(t *testing.T) {
+	ctx := context.Background()
+	g, err := graph.Compile(&types.WorkflowDef{
+		Name: "diag-wiring",
+		Nodes: []types.NodeDef{
+			{Name: "in", Type: "xflow.trigger.webhook", Version: 1, Kind: types.NodeKindTrigger},
+			{Name: "work", Type: "xflow.function", Version: 1, Kind: types.NodeKindAction, Parameters: map[string]any{"url": "https://example.com"}},
+		},
+		Connections: types.Connections{
+			"in": {"main": types.PortConnections{Targets: []types.Connection{{Node: "work", Input: "main"}}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+
+	run := func(enabled bool) engine.ExecutionDetail {
+		cp, err := NewControlPlane(Config{
+			Backend:             backendlocal.New(),
+			DiagnosticSnapshots: enabled,
+		})
+		if err != nil {
+			t.Fatalf("NewControlPlane(DiagnosticSnapshots=%v): %v", enabled, err)
+		}
+		execID, err := cp.Engine().Invoke(ctx, g, "in", nil)
+		if err != nil {
+			t.Fatalf("Invoke: %v", err)
+		}
+		if _, err := cp.Engine().BuildTaskLease(ctx, &engine.Task{
+			ExecutionID: execID,
+			Type:        engine.TaskTypeNodeExec,
+			NodeIdx:     1,
+			NodeName:    "work",
+		}); err != nil {
+			t.Fatalf("BuildTaskLease: %v", err)
+		}
+		detail, err := cp.SchedulingCore().InspectWithOptions(ctx, execID, engine.InspectOptions{IncludeInputs: true})
+		if err != nil {
+			t.Fatalf("InspectWithOptions: %v", err)
+		}
+		return detail
+	}
+
+	withDiag := run(true)
+	if len(withDiag.Nodes) == 0 {
+		t.Fatal("expected nodes in inspection")
+	}
+	var found bool
+	for _, n := range withDiag.Nodes {
+		if n.Name == "work" {
+			found = n.ResolvedInput != nil && n.ResolvedInput["url"] == "https://example.com"
+		}
+	}
+	if !found {
+		t.Fatalf("DiagnosticSnapshots=true did not record ResolvedInput for work: %+v", withDiag.Nodes)
+	}
+
+	withoutDiag := run(false)
+	for _, n := range withoutDiag.Nodes {
+		if n.Name == "work" && n.ResolvedInput != nil {
+			t.Fatalf("DiagnosticSnapshots=false unexpectedly recorded ResolvedInput: %+v", n.ResolvedInput)
+		}
 	}
 }
