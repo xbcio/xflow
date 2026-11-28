@@ -159,6 +159,9 @@ type fingerprintPayload struct {
 	Parent         types.ExecutionID `json:"parent,omitempty"`
 	FromNode       string            `json:"from_node,omitempty"`
 	IncludeSuccess bool              `json:"include_success,omitempty"`
+	// AllowCyclicCheckpoint changes whether a cyclic graph is refused or
+	// seeded from a checkpoint, so it is part of the request's identity.
+	AllowCyclicCheckpoint bool `json:"allow_cyclic_checkpoint,omitempty"`
 	// Rerun-only components. They are separate fields rather than folded into
 	// Params so a patch and an override that happen to carry the same bytes
 	// still hash differently, and so a cross-version rerun is distinguishable
@@ -230,6 +233,7 @@ func rerunFingerprint(req RerunRequest) (IdempotencyFingerprint, error) {
 		Parent:                req.ExecutionID,
 		FromNode:              req.FromNode,
 		IncludeSuccess:        req.IncludeSuccess,
+		AllowCyclicCheckpoint: req.AllowCyclicCheckpoint,
 		PatchedNodeOutputs:    req.PatchNodeOutputs,
 		OverrideParams:        req.OverrideParams,
 		TargetWorkflowVersion: req.TargetWorkflowVersion,

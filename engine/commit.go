@@ -138,9 +138,12 @@ func (e *Engine) CommitTaskResultWithOutcome(ctx context.Context, lease *TaskLea
 // short-circuit in tryRetryWithAttempt declines to re-run it. A timeout is a
 // verdict, not a transient failure.
 //
-// KNOWN ASYMMETRY: on a cyclic graph this falls back to an unconditional fatal
-// commit. commitAcyclicNodeError serves acyclic graphs only, and the cyclic
-// path has no ApplyOnError equivalent. Cyclic execution is experimental.
+// Both graph shapes apply the node's OnError strategy. Acyclic timeout goes
+// through commitAcyclicNodeError; a cyclic timeout is expressed as a normal
+// TaskResult{Error: cause} and routed through commitLegacyTaskResult, whose
+// shared failure pipeline runs retry → ApplyOnError exactly as a
+// runner-reported timeout does. The cause is permanent, so the retry step
+// declines without re-running the node.
 //
 // KNOWN LIMIT: group leases are NOT covered. A group unit leases through its
 // own state (group:<unitIdx>:status/meta), not through the entry node's; the
@@ -180,7 +183,18 @@ func (e *Engine) CommitTaskTimeout(ctx context.Context, lease *TaskLease, cause 
 		return err
 	}
 	if g.AllowCycles() {
-		return e.CommitTaskFailure(ctx, lease, cause)
+		// Express the timeout as an ordinary task failure so the cyclic path
+		// applies the node's on_error policy. This is deliberately not
+		// CommitTaskFailure: that method exists for configuration errors that
+		// must not be swallowed, and it bypasses ApplyOnError by design.
+		outcome, err := e.commitLegacyTaskResult(ctx, lease, g, TaskResult{Error: cause})
+		if err != nil {
+			return err
+		}
+		if outcome == CommitOutcomeStaleToken {
+			return ErrInvalidLeaseToken
+		}
+		return nil
 	}
 	meta := g.NodeAt(t.NodeIdx)
 	outcome, err := e.commitAcyclicNodeError(ctx, lease, g, meta, privateOutputForTask(g, t), cause, nil, nil)

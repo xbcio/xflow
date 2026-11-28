@@ -93,6 +93,14 @@ type RerunRequest struct {
 	// IncludeSuccess accepts a successful parent. Failed, canceled and timeout
 	// parents are always accepted.
 	IncludeSuccess bool
+	// AllowCyclicCheckpoint opts a cyclic graph into rerun-from-node. The
+	// default is false: without it a cyclic graph is refused exactly as before,
+	// because cyclic scheduling keeps its position in activation counters rather
+	// than the per-unit in-degree a seed writes. When true, the engine verifies
+	// every predecessor outside the rerun subtree reached a terminal result (or
+	// was patched), seeds those units with their recorded state and arrivals,
+	// and starts FromNode itself when no seeded arrival can reach it.
+	AllowCyclicCheckpoint bool
 	// IdempotencyKey, when set, makes the rerun safe to retry: the new
 	// execution's ID is derived from the parent and the key, and a retry with
 	// the same key and the same request returns the execution the first attempt
@@ -457,8 +465,8 @@ type rerunPartition struct {
 }
 
 // partitionRerun validates the rerun point and computes the unit partition.
-func partitionRerun(g *graph.Graph, fromNode string) (rerunPartition, error) {
-	if g.AllowCycles() {
+func partitionRerun(g *graph.Graph, fromNode string, allowCyclicCheckpoint bool) (rerunPartition, error) {
+	if g.AllowCycles() && !allowCyclicCheckpoint {
 		return rerunPartition{}, ErrRerunGraphUnsupported
 	}
 	nodeIdx, ok := g.NodeIndex(fromNode)
@@ -497,7 +505,10 @@ func partitionRerun(g *graph.Graph, fromNode string) (rerunPartition, error) {
 	for queue := append([]int(nil), predecessors[fromUnit]...); len(queue) > 0; {
 		u := queue[0]
 		queue = queue[1:]
-		if closure[u] {
+		// On a cyclic graph the reverse walk can return to the rerun point.
+		// Closure means STRICT ancestors, so the from-unit is never in it; a
+		// patch targeting it is refused, exactly as on an acyclic graph.
+		if u == fromUnit || closure[u] {
 			continue
 		}
 		closure[u] = true
@@ -522,7 +533,7 @@ func partitionRerun(g *graph.Graph, fromNode string) (rerunPartition, error) {
 // from; it may be nil when a TargetGraph was supplied and the parent's
 // definition has expired.
 func (e *Engine) rerunPlan(ctx context.Context, g *graph.Graph, parentGraph *graph.Graph, req RerunRequest) (rerunPlan, error) {
-	partition, err := partitionRerun(g, req.FromNode)
+	partition, err := partitionRerun(g, req.FromNode, req.AllowCyclicCheckpoint)
 	if err != nil {
 		return rerunPlan{}, fmt.Errorf("rerun %q from %q: %w", req.ExecutionID, req.FromNode, err)
 	}
@@ -530,6 +541,12 @@ func (e *Engine) rerunPlan(ctx context.Context, g *graph.Graph, parentGraph *gra
 	if err != nil {
 		return rerunPlan{}, err
 	}
+
+	// A predecessor of the rerun subtree is an input even when the graph is
+	// cyclic and the reverse closure does not reach it (a back edge can put a
+	// predecessor outside every path from which the from-unit descends). At a
+	// checkpoint it must still have a result to copy, or a patch.
+	feedsRerunning := rerunSubtreePredecessors(g, partition)
 
 	plan := rerunPlan{patchedNodes: patchedNodes}
 	for u := 0; u < g.UnitCount(); u++ {
@@ -540,25 +557,70 @@ func (e *Engine) rerunPlan(ctx context.Context, g *graph.Graph, parentGraph *gra
 			return rerunPlan{}, fmt.Errorf("rerun %q from %q: group unit %q is outside the rerun subtree: %w",
 				req.ExecutionID, req.FromNode, g.UnitDisplayName(u), ErrRerunGraphUnsupported)
 		}
-		unit, err := e.rerunResolution(ctx, req.ExecutionID, g, u, partition.closure[u], patches, req.TargetGraph != nil)
+		required := partition.closure[u] || (g.AllowCycles() && feedsRerunning[u])
+		unit, err := e.rerunResolution(ctx, req.ExecutionID, g, u, required, patches, req.TargetGraph != nil)
 		if err != nil {
 			return rerunPlan{}, err
 		}
 		plan.units = append(plan.units, unit)
 	}
 
-	// The from-unit is scheduled by an arrival from its predecessors — unless it
-	// has none, in which case no arrival can reach it and its intent has to be
-	// written outright.
-	if g.UnitInDegreeAt(partition.fromUnit) == 0 {
+	// The from-unit is scheduled by an arrival from its predecessors — unless no
+	// seeded arrival can reach it. On an acyclic graph that is exactly "no
+	// in-edges". On a cyclic checkpoint it is also true when every predecessor
+	// is inside the rerun subtree: a back edge may give it an in-degree, but the
+	// only units that could deliver that arrival are themselves being re-run.
+	if g.UnitInDegreeAt(partition.fromUnit) == 0 ||
+		(g.AllowCycles() && req.AllowCyclicCheckpoint && !cyclicFromNodeReachedByActiveSeedArrival(g, partition, plan.units)) {
+		activation := 0
+		if g.AllowCycles() {
+			// A seeded cyclic execution starts a fresh activation sequence.
+			activation = 1
+		}
 		plan.startTask = &Task{
-			NodeName: req.FromNode,
-			NodeIdx:  partition.fromNode,
-			UnitIdx:  partition.fromUnit,
-			Type:     execTaskTypeForNode(g.NodeAt(partition.fromNode)),
+			NodeName:     req.FromNode,
+			NodeIdx:      partition.fromNode,
+			UnitIdx:      partition.fromUnit,
+			Type:         execTaskTypeForNode(g.NodeAt(partition.fromNode)),
+			ActivationID: activation,
 		}
 	}
 	return plan, nil
+}
+
+// rerunSubtreePredecessors marks every unit outside the rerun subtree that has
+// an edge into it. Those units are inputs to the checkpoint regardless of
+// whether the reverse closure reaches them.
+func rerunSubtreePredecessors(g *graph.Graph, partition rerunPartition) []bool {
+	out := make([]bool, g.UnitCount())
+	for u := 0; u < g.UnitCount(); u++ {
+		if partition.rerunning[u] {
+			continue
+		}
+		for _, edge := range g.UnitOutEdges(u) {
+			if partition.rerunning[edge.DstUnit] {
+				out[u] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
+// cyclicFromNodeReachedByActiveSeedArrival reports whether a seeded unit will
+// actually schedule the rerun point: an arrival from a unit the parent skipped
+// carries no active input and could resolve the from-unit as skip, which is
+// never what a checkpoint means. When no active seeded arrival remains, only an
+// explicit start intent can begin the checkpoint.
+func cyclicFromNodeReachedByActiveSeedArrival(_ *graph.Graph, partition rerunPartition, units []SeedUnit) bool {
+	for _, unit := range units {
+		for _, arrival := range unit.Downstream {
+			if arrival.NodeIdx == partition.fromNode && arrival.ActiveCount > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // rerunPatches validates every requested patch and resolves it to the port and
@@ -598,7 +660,11 @@ func (e *Engine) rerunPatches(ctx context.Context, g, parentGraph *graph.Graph, 
 		}
 		unitIdx := g.UnitIndexForNode(nodeIdx)
 		if unitIdx < 0 || unitIdx >= len(partition.closure) ||
-			!partition.closure[unitIdx] || unitIdx == partition.fromUnit {
+			!partition.closure[unitIdx] || unitIdx == partition.fromUnit ||
+			// A cyclic back edge can put a rerunning unit in the strict-ancestor
+			// closure too. A patch is an INPUT to work that re-runs; supplying
+			// the result of a unit this rerun exists to run would skip it.
+			partition.rerunning[unitIdx] {
 			return nil, nil, fmt.Errorf("rerun %q from %q: patch node %q is not a strict ancestor of the rerun point: %w",
 				req.ExecutionID, req.FromNode, name, ErrRerunPatchInvalid)
 		}

@@ -419,6 +419,198 @@ func TestRerunRefusesWhatItCannotHonour(t *testing.T) {
 		}
 	})
 
+	t.Run("CyclicCheckpointRequiresOptIn", func(t *testing.T) {
+		g := rerunGraph(t, &types.WorkflowDef{
+			Name:    "rerun-cyclic-checkpoint",
+			Options: &types.WorkflowOptions{AllowCycles: true, MaxAutoDepth: 4},
+			Nodes: []types.NodeDef{
+				{Name: "start", Type: "xflow.start"},
+				{Name: "loop", Type: "test.echo"},
+			},
+			Connections: types.Connections{
+				"start": {"main": {Targets: []types.Connection{{Node: "loop", Input: "main"}}}},
+				"loop":  {"main": {Targets: []types.Connection{{Node: "loop", Input: "main"}}}},
+			},
+		})
+		state := newFakeState()
+		parent := rerunParent(t, state, g, types.ExecutionStatusFailed, map[string]rerunNode{
+			"start": {status: types.NodeStatusSuccess, port: "main", output: map[string]any{"n": 1}},
+			"loop":  {status: types.NodeStatusFailed, port: "error"},
+		})
+		seeder := &seedRecorder{fakeState: state}
+		eng := New(seeder, &fakeQueue{})
+
+		_, err := eng.Rerun(ctx, RerunRequest{ExecutionID: parent, FromNode: "loop"})
+		if !errors.Is(err, ErrRerunGraphUnsupported) {
+			t.Fatalf("Rerun(cyclic without opt-in) error = %v, want %v", err, ErrRerunGraphUnsupported)
+		}
+		if len(seeder.requests) != 0 {
+			t.Fatal("a refused cyclic rerun seeded an execution anyway")
+		}
+	})
+
+	t.Run("CyclicCheckpointSeedsVerifiedPredecessors", func(t *testing.T) {
+		g := rerunGraph(t, &types.WorkflowDef{
+			Name:    "rerun-cyclic-seed",
+			Options: &types.WorkflowOptions{AllowCycles: true, MaxAutoDepth: 4},
+			Nodes: []types.NodeDef{
+				{Name: "start", Type: "xflow.start"},
+				{Name: "loop", Type: "test.echo"},
+			},
+			Connections: types.Connections{
+				"start": {"main": {Targets: []types.Connection{{Node: "loop", Input: "main"}}}},
+				"loop":  {"main": {Targets: []types.Connection{{Node: "loop", Input: "main"}}}},
+			},
+		})
+		state := newFakeState()
+		parent := rerunParent(t, state, g, types.ExecutionStatusFailed, map[string]rerunNode{
+			"start": {status: types.NodeStatusSuccess, port: "main", output: map[string]any{"n": 1}},
+			"loop":  {status: types.NodeStatusFailed, port: "error"},
+		})
+		seeder := &seedRecorder{fakeState: state}
+		eng := New(seeder, &fakeQueue{})
+
+		res, err := eng.Rerun(ctx, RerunRequest{
+			ExecutionID:           parent,
+			FromNode:              "loop",
+			AllowCyclicCheckpoint: true,
+		})
+		if err != nil {
+			t.Fatalf("Rerun(cyclic checkpoint) error = %v", err)
+		}
+		if res.ExecutionID == "" || res.ExecutionID == parent {
+			t.Fatalf("Rerun() ExecutionID = %q, want a new execution derived from %q", res.ExecutionID, parent)
+		}
+
+		req := seeder.lastRequest(t)
+		resolved := resolvedNames(req.Units)
+		start, ok := resolved["start"]
+		if !ok {
+			t.Fatalf("resolved units = %v, want start copied from the parent", namesOf(resolved))
+		}
+		if start.Status != types.NodeStatusSuccess || start.Port != "main" || start.Output["n"] != 1 {
+			t.Fatalf("start resolution = %+v, want the parent's success/port/output", start)
+		}
+		if _, ok := resolved["loop"]; ok {
+			t.Fatal("the cyclic rerun point was seeded; it is the unit the new execution exists to run")
+		}
+		if len(start.Downstream) == 0 {
+			t.Fatal("the seeded predecessor carries no arrival for the rerun point")
+		}
+		if len(req.Entries) != 0 {
+			t.Fatalf("entries = %+v, want none: a seeded arrival reaches the rerun point", req.Entries)
+		}
+	})
+
+	t.Run("CyclicCheckpointPatchCannotTargetARerunningNode", func(t *testing.T) {
+		g := rerunGraph(t, &types.WorkflowDef{
+			Name:    "rerun-cyclic-patch",
+			Options: &types.WorkflowOptions{AllowCycles: true, MaxAutoDepth: 4},
+			Nodes: []types.NodeDef{
+				{Name: "start", Type: "xflow.start"},
+				{Name: "a", Type: "test.echo"},
+				{Name: "b", Type: "test.echo"},
+			},
+			Connections: types.Connections{
+				"start": {"main": {Targets: []types.Connection{{Node: "a", Input: "main"}}}},
+				"a":     {"main": {Targets: []types.Connection{{Node: "b", Input: "main"}}}},
+				"b":     {"main": {Targets: []types.Connection{{Node: "a", Input: "main"}}}},
+			},
+		})
+		state := newFakeState()
+		parent := rerunParent(t, state, g, types.ExecutionStatusFailed, map[string]rerunNode{
+			"start": {status: types.NodeStatusSuccess, port: "main", output: map[string]any{"n": 1}},
+		})
+		seeder := &seedRecorder{fakeState: state}
+		eng := New(seeder, &fakeQueue{})
+
+		_, err := eng.Rerun(ctx, RerunRequest{
+			ExecutionID:           parent,
+			FromNode:              "a",
+			AllowCyclicCheckpoint: true,
+			PatchNodeOutputs: map[string]PatchedNodeOutput{
+				"b": {Output: map[string]any{"fabricated": true}},
+			},
+		})
+		if !errors.Is(err, ErrRerunPatchInvalid) {
+			t.Fatalf("Rerun(patch a rerunning unit) error = %v, want %v", err, ErrRerunPatchInvalid)
+		}
+	})
+
+	t.Run("CyclicCheckpointStartsAnUnreachableFromNode", func(t *testing.T) {
+		g := rerunGraph(t, &types.WorkflowDef{
+			Name:    "rerun-cyclic-start",
+			Options: &types.WorkflowOptions{AllowCycles: true, MaxAutoDepth: 4},
+			Nodes: []types.NodeDef{
+				{Name: "start", Type: "xflow.start"},
+				{Name: "a", Type: "test.echo"},
+				{Name: "b", Type: "test.echo"},
+			},
+			Connections: types.Connections{
+				"start": {"main": {Targets: []types.Connection{{Node: "a", Input: "main"}}}},
+				"a":     {"main": {Targets: []types.Connection{{Node: "b", Input: "main"}}}},
+				"b":     {"main": {Targets: []types.Connection{{Node: "a", Input: "main"}}}},
+			},
+		})
+		state := newFakeState()
+		parent := rerunParent(t, state, g, types.ExecutionStatusFailed, map[string]rerunNode{
+			"start": {status: types.NodeStatusSuccess, port: "main", output: map[string]any{"n": 1}},
+			"a":     {status: types.NodeStatusSuccess, port: "main", output: map[string]any{"n": 2}},
+			"b":     {status: types.NodeStatusFailed, port: "error"},
+		})
+		seeder := &seedRecorder{fakeState: state}
+		eng := New(seeder, &fakeQueue{})
+
+		if _, err := eng.Rerun(ctx, RerunRequest{
+			ExecutionID:           parent,
+			FromNode:              "b",
+			AllowCyclicCheckpoint: true,
+		}); err != nil {
+			t.Fatalf("Rerun(cyclic checkpoint from b) error = %v", err)
+		}
+		req := seeder.lastRequest(t)
+		if len(req.Entries) != 1 {
+			t.Fatalf("entries = %+v, want the from-node's own intent: every predecessor is inside the rerun subtree", req.Entries)
+		}
+		entry := req.Entries[0]
+		if entry.Task.NodeName != "b" || entry.Task.ActivationID != 1 {
+			t.Fatalf("entry task = %+v, want b at a fresh cyclic activation 1", entry.Task)
+		}
+	})
+
+	t.Run("CyclicCheckpointRefusesIncompletePredecessor", func(t *testing.T) {
+		g := rerunGraph(t, &types.WorkflowDef{
+			Name:    "rerun-cyclic-incomplete",
+			Options: &types.WorkflowOptions{AllowCycles: true, MaxAutoDepth: 4},
+			Nodes: []types.NodeDef{
+				{Name: "start", Type: "xflow.start"},
+				{Name: "loop", Type: "test.echo"},
+			},
+			Connections: types.Connections{
+				"start": {"main": {Targets: []types.Connection{{Node: "loop", Input: "main"}}}},
+				"loop":  {"main": {Targets: []types.Connection{{Node: "loop", Input: "main"}}}},
+			},
+		})
+		state := newFakeState()
+		parent := rerunParent(t, state, g, types.ExecutionStatusFailed, map[string]rerunNode{
+			"loop": {status: types.NodeStatusFailed, port: "error"},
+		})
+		seeder := &seedRecorder{fakeState: state}
+		eng := New(seeder, &fakeQueue{})
+
+		_, err := eng.Rerun(ctx, RerunRequest{
+			ExecutionID:           parent,
+			FromNode:              "loop",
+			AllowCyclicCheckpoint: true,
+		})
+		if !errors.Is(err, ErrRerunUpstreamIncomplete) {
+			t.Fatalf("Rerun(incomplete cyclic predecessor) error = %v, want %v", err, ErrRerunUpstreamIncomplete)
+		}
+		if len(seeder.requests) != 0 {
+			t.Fatal("a refused cyclic checkpoint seeded an execution anyway")
+		}
+	})
+
 	t.Run("GroupUnitOutsideThePath", func(t *testing.T) {
 		g := rerunGraph(t, &types.WorkflowDef{
 			Name: "rerun-group",

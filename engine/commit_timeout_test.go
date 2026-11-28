@@ -74,6 +74,87 @@ func TestCommitTaskTimeoutRespectsOnErrorContinue(t *testing.T) {
 	}
 }
 
+// TestCommitTaskTimeoutOnCyclicGraphAppliesOnError is the allow_cycles half of
+// the same guarantee: a cyclic node terminated by the SERVER must obey its
+// on_error policy rather than being forced into an unconditional fatal commit.
+func TestCommitTaskTimeoutOnCyclicGraphAppliesOnError(t *testing.T) {
+	cases := []struct {
+		name       string
+		onError    string
+		wantStatus types.NodeStatus
+		wantPort   string
+	}{
+		{name: "continue", onError: "continue", wantStatus: types.NodeStatusContinued, wantPort: "main"},
+		{name: "error_output", onError: "error_output", wantStatus: types.NodeStatusSuccess, wantPort: "error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			def := &types.WorkflowDef{
+				Name:    "cyclic-timeout-onerror-" + tc.name,
+				Options: &types.WorkflowOptions{AllowCycles: true, MaxAutoDepth: 4},
+				Nodes: []types.NodeDef{
+					{Name: "start", Type: "xflow.start", OnError: tc.onError},
+					{Name: "next", Type: "test.echo"},
+					{Name: "fallback", Type: "test.echo"},
+				},
+				Connections: types.Connections{
+					"start": {"main": {Targets: []types.Connection{{Node: "next", Input: "main"}}},
+						"error": {Targets: []types.Connection{{Node: "fallback", Input: "main"}}}},
+					"next": {"main": {Targets: []types.Connection{{Node: "next", Input: "main"}}}},
+				},
+			}
+			g, err := graph.Compile(def)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			state := newFakeState()
+			queue := &fakeQueue{}
+			eng := New(state, queue)
+			ctx := context.Background()
+
+			id, err := eng.Submit(ctx, g, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.InitInDegrees(id, g)
+
+			tasks := queue.Drain()
+			if len(tasks) != 1 || tasks[0].NodeName != "start" {
+				t.Fatalf("expected start task, got %v", taskNames(tasks))
+			}
+			if tasks[0].ActivationID == 0 {
+				t.Fatal("cyclic start task carries no activation id")
+			}
+			lease, err := eng.BuildTaskLease(ctx, tasks[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cause := types.NewPermanentError(types.NodeTimeoutErrorCode, "node execution exceeded its deadline")
+			if err := eng.CommitTaskTimeout(ctx, lease, cause); err != nil {
+				t.Fatalf("CommitTaskTimeout() error = %v", err)
+			}
+
+			node, err := state.GetNode(ctx, id, "start")
+			if err != nil || node == nil {
+				t.Fatalf("GetNode(start) = %v, %v", node, err)
+			}
+			if node.Status != tc.wantStatus {
+				t.Fatalf("node status = %q, want %q (on_error: %s must be applied on a cyclic graph)",
+					node.Status, tc.wantStatus, tc.onError)
+			}
+			if node.Port != tc.wantPort {
+				t.Fatalf("node port = %q, want %q", node.Port, tc.wantPort)
+			}
+			exec, _ := state.GetExecution(ctx, id)
+			if exec.Status != types.ExecutionStatusRunning {
+				t.Fatalf("execution status = %q, want Running (on_error: %s is non-fatal)", exec.Status, tc.onError)
+			}
+		})
+	}
+}
+
 // TestCommitTaskTimeoutDoesNotRetry: a node with Retry{MaxAttempts:3}
 // terminated by timeout must not be re-enqueued. Permanent short-circuits it.
 func TestCommitTaskTimeoutDoesNotRetry(t *testing.T) {
