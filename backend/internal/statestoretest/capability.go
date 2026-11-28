@@ -68,6 +68,10 @@ const (
 	CapabilityBatchOutputReader           Capability = "BatchOutputReader"
 	CapabilityExecutionInputContextReader Capability = "ExecutionInputContextReader"
 	CapabilityExecutionTraceCarrierReader Capability = "ExecutionTraceCarrierReader"
+	// CapabilityExecutionEventStreamer is engine.ExecutionEventStreamer: a
+	// bounded per-execution event log with Last-Event-ID replay and live
+	// tailing. It is the backend half of GET /v1/executions/{id}/events.
+	CapabilityExecutionEventStreamer Capability = "ExecutionEventStreamer"
 
 	CapabilityGroupStateStore      Capability = "GroupStateStore"
 	CapabilityGroupLeaseExpirer    Capability = "GroupLeaseExpirer"
@@ -246,6 +250,14 @@ var capabilitySpecs = map[Capability]capabilitySpec{
 		summary: "single-key trace carrier read for dispatch (GetExecutionTraceCarrier)",
 		implements: func(v any) bool {
 			_, ok := v.(engine.ExecutionTraceCarrierReader)
+			return ok
+		},
+	},
+	CapabilityExecutionEventStreamer: {
+		iface:   "engine.ExecutionEventStreamer",
+		summary: "bounded per-execution event log with Last-Event-ID replay (AppendExecutionEvent/StreamExecutionEvents)",
+		implements: func(v any) bool {
+			_, ok := v.(engine.ExecutionEventStreamer)
 			return ok
 		},
 	},
