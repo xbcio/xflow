@@ -193,68 +193,80 @@ func fromDBSupply(d *dbSupply) *store.SupplyResource {
 // It carries all GORM schema annotations; the domain type store.ExecutionRecord
 // is kept free of ORM concerns.
 type dbExecution struct {
-	ID           uint64                `gorm:"column:id;primaryKey;autoIncrement"`
-	ExecutionID  types.ExecutionID     `gorm:"column:execution_id;type:varchar(64);uniqueIndex:uk_execution_id"`
-	Namespace    string                `gorm:"column:namespace;type:varchar(64);not null;default:'';index:idx_namespace_created_at,priority:1;index:idx_namespace_workflow_id_created_at,priority:1;index:idx_namespace_created_status,priority:1"`
-	WorkflowID   string                `gorm:"column:workflow_id;type:varchar(64);not null;default:'';index:idx_namespace_workflow_id_created_at,priority:2;index:idx_namespace_created_status,priority:4"`
-	WorkflowName string                `gorm:"column:workflow_name;type:varchar(255)"`
-	WorkflowDef  jsonBytes             `gorm:"column:workflow_def;type:json"`
-	Params       jsonBytes             `gorm:"column:params;type:json"`
-	Runtime      jsonBytes             `gorm:"column:runtime;type:json"`
-	TraceID      string                `gorm:"column:trace_id;type:varchar(64)"`
-	SpanID       string                `gorm:"column:span_id;type:varchar(32)"`
-	Status       types.ExecutionStatus `gorm:"column:status;type:varchar(20);index:idx_namespace_created_status,priority:3"`
-	Error        string                `gorm:"column:error_msg;type:text"`
-	TriggerKind  string                `gorm:"column:trigger_kind;type:varchar(32);not null;default:''"`
-	NodeTotal    int                   `gorm:"column:node_total;not null;default:0"`
-	FinishedAt   *time.Time            `gorm:"column:finished_at"`
-	CreatedAt    time.Time             `gorm:"column:created_at;autoCreateTime:milli;index:idx_namespace_created_at,priority:2;index:idx_namespace_workflow_id_created_at,priority:3;index:idx_namespace_created_status,priority:2"`
-	UpdatedAt    time.Time             `gorm:"column:updated_at;autoUpdateTime:milli"`
+	ID           uint64            `gorm:"column:id;primaryKey;autoIncrement"`
+	ExecutionID  types.ExecutionID `gorm:"column:execution_id;type:varchar(64);uniqueIndex:uk_execution_id"`
+	Namespace    string            `gorm:"column:namespace;type:varchar(64);not null;default:'';index:idx_namespace_created_at,priority:1;index:idx_namespace_workflow_id_created_at,priority:1;index:idx_namespace_created_status,priority:1;index:idx_namespace_parent_created,priority:1"`
+	WorkflowID   string            `gorm:"column:workflow_id;type:varchar(64);not null;default:'';index:idx_namespace_workflow_id_created_at,priority:2;index:idx_namespace_created_status,priority:4"`
+	WorkflowName string            `gorm:"column:workflow_name;type:varchar(255)"`
+	// The durable parent→children index. The composite index is declared in
+	// db/xflow_schema.sql; GORM's tag mirrors its leading columns so AutoMigrate
+	// on a fresh CI database creates the same access path.
+	ParentExecutionID string                `gorm:"column:parent_execution_id;type:varchar(64);not null;default:'';index:idx_namespace_parent_created,priority:2"`
+	ParentNode        string                `gorm:"column:parent_node;type:varchar(255);not null;default:''"`
+	RerunFrom         string                `gorm:"column:rerun_from;type:varchar(255);not null;default:''"`
+	WorkflowDef       jsonBytes             `gorm:"column:workflow_def;type:json"`
+	Params            jsonBytes             `gorm:"column:params;type:json"`
+	Runtime           jsonBytes             `gorm:"column:runtime;type:json"`
+	TraceID           string                `gorm:"column:trace_id;type:varchar(64)"`
+	SpanID            string                `gorm:"column:span_id;type:varchar(32)"`
+	Status            types.ExecutionStatus `gorm:"column:status;type:varchar(20);index:idx_namespace_created_status,priority:3"`
+	Error             string                `gorm:"column:error_msg;type:text"`
+	TriggerKind       string                `gorm:"column:trigger_kind;type:varchar(32);not null;default:''"`
+	NodeTotal         int                   `gorm:"column:node_total;not null;default:0"`
+	FinishedAt        *time.Time            `gorm:"column:finished_at"`
+	CreatedAt         time.Time             `gorm:"column:created_at;autoCreateTime:milli;index:idx_namespace_created_at,priority:2;index:idx_namespace_workflow_id_created_at,priority:3;index:idx_namespace_created_status,priority:2;index:idx_namespace_parent_created,priority:3"`
+	UpdatedAt         time.Time             `gorm:"column:updated_at;autoUpdateTime:milli"`
 }
 
 func (dbExecution) TableName() string { return "xflow_executions" }
 
 func toDBExecution(r *store.ExecutionRecord) *dbExecution {
 	return &dbExecution{
-		ID:           r.ID,
-		ExecutionID:  r.ExecutionID,
-		Namespace:    r.Namespace,
-		WorkflowID:   string(r.WorkflowID),
-		WorkflowName: r.WorkflowName,
-		WorkflowDef:  jsonBytes(r.WorkflowDef),
-		Params:       jsonBytes(r.Params),
-		Runtime:      jsonBytes(r.Runtime),
-		TraceID:      r.TraceID,
-		SpanID:       r.SpanID,
-		Status:       r.Status,
-		Error:        r.Error,
-		TriggerKind:  r.TriggerKind,
-		NodeTotal:    r.NodeTotal,
-		FinishedAt:   r.FinishedAt,
-		CreatedAt:    r.CreatedAt,
-		UpdatedAt:    r.UpdatedAt,
+		ID:                r.ID,
+		ExecutionID:       r.ExecutionID,
+		Namespace:         r.Namespace,
+		WorkflowID:        string(r.WorkflowID),
+		WorkflowName:      r.WorkflowName,
+		ParentExecutionID: string(r.ParentExecutionID),
+		ParentNode:        r.ParentNode,
+		RerunFrom:         r.RerunFrom,
+		WorkflowDef:       jsonBytes(r.WorkflowDef),
+		Params:            jsonBytes(r.Params),
+		Runtime:           jsonBytes(r.Runtime),
+		TraceID:           r.TraceID,
+		SpanID:            r.SpanID,
+		Status:            r.Status,
+		Error:             r.Error,
+		TriggerKind:       r.TriggerKind,
+		NodeTotal:         r.NodeTotal,
+		FinishedAt:        r.FinishedAt,
+		CreatedAt:         r.CreatedAt,
+		UpdatedAt:         r.UpdatedAt,
 	}
 }
 
 func fromDBExecution(d *dbExecution) *store.ExecutionRecord {
 	return &store.ExecutionRecord{
-		ID:           d.ID,
-		ExecutionID:  d.ExecutionID,
-		Namespace:    d.Namespace,
-		WorkflowID:   types.WorkflowID(d.WorkflowID),
-		WorkflowName: d.WorkflowName,
-		WorkflowDef:  []byte(d.WorkflowDef),
-		Params:       []byte(d.Params),
-		Runtime:      []byte(d.Runtime),
-		TraceID:      d.TraceID,
-		SpanID:       d.SpanID,
-		Status:       d.Status,
-		Error:        d.Error,
-		TriggerKind:  d.TriggerKind,
-		NodeTotal:    d.NodeTotal,
-		FinishedAt:   d.FinishedAt,
-		CreatedAt:    d.CreatedAt,
-		UpdatedAt:    d.UpdatedAt,
+		ID:                d.ID,
+		ExecutionID:       d.ExecutionID,
+		Namespace:         d.Namespace,
+		WorkflowID:        types.WorkflowID(d.WorkflowID),
+		WorkflowName:      d.WorkflowName,
+		ParentExecutionID: types.ExecutionID(d.ParentExecutionID),
+		ParentNode:        d.ParentNode,
+		RerunFrom:         d.RerunFrom,
+		WorkflowDef:       []byte(d.WorkflowDef),
+		Params:            []byte(d.Params),
+		Runtime:           []byte(d.Runtime),
+		TraceID:           d.TraceID,
+		SpanID:            d.SpanID,
+		Status:            d.Status,
+		Error:             d.Error,
+		TriggerKind:       d.TriggerKind,
+		NodeTotal:         d.NodeTotal,
+		FinishedAt:        d.FinishedAt,
+		CreatedAt:         d.CreatedAt,
+		UpdatedAt:         d.UpdatedAt,
 	}
 }
 

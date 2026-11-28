@@ -41,13 +41,24 @@ type ExecutionRecord struct {
 	// execution than to attribute it to a workflow it may not have run.
 	WorkflowID   types.WorkflowID
 	WorkflowName string
-	WorkflowDef  []byte
-	Params       []byte
-	Runtime      []byte
-	TraceID      string
-	SpanID       string
-	Status       types.ExecutionStatus
-	Error        string
+	// ParentExecutionID is the execution this one derives from: a sub-workflow
+	// child's parent, or the source of a rerun. Empty for a root execution.
+	// Together with ParentNode and RerunFrom it is the durable parent→children
+	// index, which outlives the live backend's transient child set.
+	ParentExecutionID types.ExecutionID
+	// ParentNode is the parent execution's node that started this child, set
+	// only on a sub-workflow child.
+	ParentNode string
+	// RerunFrom is the node a rerun starts at, set only on a rerun-derived
+	// execution.
+	RerunFrom   string
+	WorkflowDef []byte
+	Params      []byte
+	Runtime     []byte
+	TraceID     string
+	SpanID      string
+	Status      types.ExecutionStatus
+	Error       string
 	// TriggerKind records the server-derived path that started the execution
 	// (types.TriggerKind*). Empty is UNKNOWN — a row written before the column
 	// existed, or a creation path with no source to record — and is never

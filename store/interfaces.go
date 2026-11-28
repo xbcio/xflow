@@ -82,6 +82,29 @@ type Executions interface {
 	CountExecutions(ctx context.Context, ns namespace.Namespace, filter ExecutionFilter) (int64, error)
 }
 
+// ChildExecutionReader is the OPTIONAL durable parent→children projection.
+//
+// It is separate from Executions for the same reason ExecutionDriftScanner and
+// ExecutionStatsReader are: a store that cannot answer it keeps implementing
+// store.Store, and the API layer simply falls back to the live backend index.
+// Both first-party backends (sqlstore and memstore) implement it.
+//
+// ListChildExecutions returns one page of the executions whose
+// parent_execution_id equals parentID, within the required namespace scope,
+// newest first. It is the durable half of GET /v1/executions/{id}/children:
+// the live/transient half comes from the state backend's optional
+// engine.ChildExecutionReader, and the API layer merges the two by execution id.
+//
+// ns follows the same required-scope rule as ListExecutions: empty or malformed
+// is refused with ErrInvalidNamespace. parentID is matched by exact equality; an
+// empty one returns an empty page rather than widening. page is 1-based;
+// pageSize <= 0 means "the whole child set" (the API layer needs the union
+// before it can paginate and sort it). The returned total is the whole matching
+// set, not the page length.
+type ChildExecutionReader interface {
+	ListChildExecutions(ctx context.Context, ns namespace.Namespace, parentID types.ExecutionID, page, pageSize int) ([]*ExecutionRecord, int64, error)
+}
+
 // ExecutionDriftCandidate is one durable execution row the drift scan
 // considers possibly stale: the SQL projection still says "running" and its
 // updated_at has not moved for the scan's staleness window. It carries only

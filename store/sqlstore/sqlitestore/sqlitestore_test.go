@@ -263,6 +263,10 @@ func TestExecutionsContract(t *testing.T) {
 	storetest.ExecutionsContract(t, newTestProvider(t), "sqliteexec")
 }
 
+func TestChildExecutionsContract(t *testing.T) {
+	storetest.ChildExecutionsContract(t, newTestProvider(t), "sqlitechild")
+}
+
 func TestLatestExecutionsContract(t *testing.T) {
 	storetest.LatestExecutionsContract(t, newTestProvider(t), "sqlitelatest")
 }

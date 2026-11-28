@@ -44,6 +44,8 @@ var (
 )
 
 // New creates a new in-memory store.
+var _ store.ChildExecutionReader = (*Store)(nil)
+
 func New() *Store {
 	return &Store{
 		executions:        make(map[types.ExecutionID]*store.ExecutionRecord),
@@ -213,6 +215,46 @@ func (s *Store) CountExecutions(_ context.Context, ns namespace.Namespace, filte
 		return 0, err
 	}
 	return int64(len(scope)), nil
+}
+
+// ListChildExecutions returns one page of an execution's children in the
+// caller's namespace, newest first. It mirrors sqlstore's query: the namespace
+// scope is required and exact, parent_execution_id is exact equality, and an
+// empty parent id never widens to every execution.
+func (s *Store) ListChildExecutions(_ context.Context, ns namespace.Namespace, parentID types.ExecutionID, page, pageSize int) ([]*store.ExecutionRecord, int64, error) {
+	if err := store.ValidateNamespaceScope(ns); err != nil {
+		return nil, 0, err
+	}
+	if parentID == "" {
+		return []*store.ExecutionRecord{}, 0, nil
+	}
+	s.mu.Lock()
+	scope := make([]*store.ExecutionRecord, 0)
+	for _, rec := range s.executions {
+		if rec.Namespace != string(ns) || rec.ParentExecutionID != parentID {
+			continue
+		}
+		cp := *rec
+		scope = append(scope, &cp)
+	}
+	s.mu.Unlock()
+	sortExecutionsNewestFirst(scope)
+	total := int64(len(scope))
+	if pageSize <= 0 {
+		return scope, total, nil
+	}
+	if page < 1 {
+		page = 1
+	}
+	offset := (page - 1) * pageSize
+	if offset >= len(scope) {
+		return []*store.ExecutionRecord{}, total, nil
+	}
+	end := offset + pageSize
+	if end > len(scope) {
+		end = len(scope)
+	}
+	return scope[offset:end], total, nil
 }
 
 // LatestExecutions implements store.LatestExecutionReader for the in-memory

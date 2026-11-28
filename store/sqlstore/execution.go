@@ -21,6 +21,7 @@ var _ store.Executions = (*executionRepo)(nil)
 var _ store.LatestExecutionReader = (*executionRepo)(nil)
 var _ store.ExecutionDriftScanner = (*executionRepo)(nil)
 var _ store.ExecutionDriftRepairer = (*executionRepo)(nil)
+var _ store.ChildExecutionReader = (*executionRepo)(nil)
 
 func (r *executionRepo) CreateExecution(ctx context.Context, rec *store.ExecutionRecord) error {
 	if err := store.ValidateExecutionWorkflowID(string(rec.WorkflowID)); err != nil {
@@ -176,6 +177,43 @@ func (r *executionRepo) CountExecutions(ctx context.Context, ns namespace.Namesp
 		return 0, err
 	}
 	return count, nil
+}
+
+// ListChildExecutions returns one page of the executions whose
+// parent_execution_id equals parentID, within the caller's namespace.
+//
+// The query leads with idx_namespace_parent_created (namespace,
+// parent_execution_id, created_at), so it is a range scan of exactly one
+// parent's children in creation order. The namespace predicate is the same
+// exact, fail-closed equality ListExecutions uses.
+func (r *executionRepo) ListChildExecutions(ctx context.Context, ns namespace.Namespace, parentID types.ExecutionID, page, pageSize int) ([]*store.ExecutionRecord, int64, error) {
+	if err := store.ValidateNamespaceScope(ns); err != nil {
+		return nil, 0, err
+	}
+	if parentID == "" {
+		return []*store.ExecutionRecord{}, 0, nil
+	}
+	scoped := func() *gorm.DB {
+		return r.db.WithContext(ctx).
+			Model(&dbExecution{}).
+			Where("namespace = ? AND parent_execution_id = ?", string(ns), string(parentID))
+	}
+	var count int64
+	if err := wrapDBErr(fmt.Sprintf("count child executions of %q in %q", parentID, ns), scoped().Count(&count).Error); err != nil {
+		return nil, 0, err
+	}
+	var ds []*dbExecution
+	q := scoped().Order(store.ExecutionOrder)
+	if pageSize > 0 {
+		if page < 1 {
+			page = 1
+		}
+		q = q.Offset((page - 1) * pageSize).Limit(pageSize)
+	}
+	if err := wrapDBErr(fmt.Sprintf("list child executions of %q in %q", parentID, ns), q.Find(&ds).Error); err != nil {
+		return nil, 0, err
+	}
+	return fromDBExecutions(ds), count, nil
 }
 
 // LatestExecutions implements store.LatestExecutionReader with one statement.

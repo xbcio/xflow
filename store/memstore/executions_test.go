@@ -29,6 +29,10 @@ func TestExecutionsContract(t *testing.T) {
 // against the in-memory backend. The SQL backend runs the same suite from
 // store/sqlstore/sqlitestore's tests, which exercise the identical
 // executionRepo statement against SQLite.
+func TestChildExecutionsContract(t *testing.T) {
+	storetest.ChildExecutionsContract(t, New(), fmt.Sprintf("memchild%d", time.Now().UnixNano()))
+}
+
 func TestLatestExecutionsContract(t *testing.T) {
 	storetest.LatestExecutionsContract(t, New(), fmt.Sprintf("memlatest%d", time.Now().UnixNano()))
 }
