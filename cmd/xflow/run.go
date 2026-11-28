@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -27,6 +30,7 @@ addresses an existing <run-id>.`,
 	cmd.AddCommand(newRunGetCommand(a))
 	cmd.AddCommand(newRunStatsCommand(a))
 	cmd.AddCommand(newRunWaitCommand(a))
+	cmd.AddCommand(newRunWatchCommand(a))
 	cmd.AddCommand(newRunSignalCommand(a))
 	cmd.AddCommand(newRunRevokeCommand(a))
 	cmd.AddCommand(newRunCancelCommand(a))
@@ -282,6 +286,57 @@ func (a *app) waitForRun(cmd *cobra.Command, runID string, timeout time.Duration
 		}
 		return detail, false, nil
 	}
+}
+
+func newRunWatchCommand(a *app) *cobra.Command {
+	var lastEventID string
+	cmd := &cobra.Command{
+		Use:   "watch <run-id>",
+		Short: "Stream an execution's node and lifecycle events",
+		Long: `Stream node and execution events as they happen (Server-Sent Events).
+
+Each event is written as one JSON line. The command exits when the execution
+reaches a terminal status or on SIGINT. Reconnect after a disconnect with
+--last-event-id <id> to resume strictly after the last event you received.
+
+Output is always JSONL: -o auto (the default) and -o jsonl are accepted; another
+explicit output format is a usage error.`,
+		Args: exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			switch a.outputFormat {
+			case "auto", "jsonl":
+			default:
+				return usageError(fmt.Sprintf("run watch streams JSONL, not %q", a.outputFormat), "Use -o jsonl or -o auto.")
+			}
+			remote, err := a.remote()
+			if err != nil {
+				return err
+			}
+			defer remote.Stop()
+
+			// SIGINT ends the stream cleanly (exit 0), the same way a terminal
+			// execution event does.
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			events, err := remote.StreamExecutionEvents(ctx, types.ExecutionID(args[0]), lastEventID)
+			if err != nil {
+				return fromRemoteError(err)
+			}
+			encoder := json.NewEncoder(a.stdout)
+			for event := range events {
+				if err := encoder.Encode(event); err != nil {
+					return &cliError{Code: exitServer, Kind: "output_error", Message: "write event: " + err.Error(), Cause: err}
+				}
+				if event.IsTerminalExecution() {
+					break
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&lastEventID, "last-event-id", "", "Resume strictly after this stream event id")
+	return cmd
 }
 
 func newRunSignalCommand(a *app) *cobra.Command {
