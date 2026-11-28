@@ -55,6 +55,12 @@ type Config struct {
 	// it reports "stored, not announced" (202) rather than claiming an
 	// immediacy it cannot deliver.
 	Schedules *control.ScheduleManager
+	// Drafts backs the workflow draft approval routes
+	// (/v1/workflows/{id}/drafts). When nil, New falls back to cfg.Store when it
+	// implements store.WorkflowDraftStore — both first-party backends do — so
+	// the common deployment needs no extra wiring. When neither is set the
+	// routes are still registered and answer 501, exactly like Schedules.
+	Drafts store.WorkflowDraftStore
 	// Artifacts backs GET/HEAD /v1/artifacts/{digest}, the endpoint runners use
 	// to fetch script bytes they have not cached. When nil the artifact module
 	// is not registered at all (the route 404s). Build it with
@@ -443,6 +449,12 @@ func New(cfg Config, opts ...Option) (*APIServer, error) {
 	// answers 500 rather than an empty page.
 	ctrlModule.executions = cfg.Store
 	ctrlModule.schedules = cfg.Schedules
+	ctrlModule.drafts = cfg.Drafts
+	if ctrlModule.drafts == nil {
+		if drafts, ok := cfg.Store.(store.WorkflowDraftStore); ok {
+			ctrlModule.drafts = drafts
+		}
+	}
 	ctrlModule.shutdownCh = s.shutdownCh
 	ctrlModule.sse = s.sse
 	ctrlModule.registrationMetrics = metrics.NewWorkflowRegistrationMetrics(cfg.Metrics)

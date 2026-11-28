@@ -164,6 +164,26 @@ var admissionRoutes = append([]admissionRouteRow{
 		name: "validate", method: http.MethodPost, pattern: PathWorkflowValidate,
 		class: routeClassWorkflowWrite, sample: "POST /v1/workflows/validate", bare: true,
 	},
+	// Draft creation compiles the submitted definition before admitting it, and
+	// publish registers the approved one; both are definition-write work.
+	{
+		name: "draft-create", method: http.MethodPost, pattern: PathWorkflowDrafts,
+		class: routeClassWorkflowWrite, sample: "POST /v1/workflows/wf-missing/drafts", bare: true,
+	},
+	{
+		name: "draft-publish", method: http.MethodPost, pattern: PathWorkflowDraftPublish,
+		class: routeClassWorkflowWrite, sample: "POST /v1/workflows/wf-missing/drafts/draft-missing/publish", bare: true,
+	},
+	// A review decision is cheap: it transitions an existing row and compiles
+	// nothing, so it is not charged to the definition-write quota.
+	{
+		name: "draft-approve", method: http.MethodPost, pattern: PathWorkflowDraftApprove,
+		reason: "draft review records a decision over an existing row; it neither compiles nor persists a definition",
+	},
+	{
+		name: "draft-reject", method: http.MethodPost, pattern: PathWorkflowDraftReject,
+		reason: "draft review records a decision over an existing row; it neither compiles nor persists a definition",
+	},
 
 	// ---- exempt: runner admission and fallbacks ----
 	{

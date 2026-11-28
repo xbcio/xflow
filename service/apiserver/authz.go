@@ -124,7 +124,17 @@ const (
 	// which the legacy "workflow" scope implies.
 	OpWorkflowRegister         = "workflow.register"
 	OpWorkflowDefinitionUpdate = "workflowdefinition.update" // draft; consumed by PUT /v1/workflows/{id}
-	OpExecutionRead            = "execution.read"
+	// Draft operations are the author -> reviewer -> publisher pipeline. They
+	// are four operations with three scopes, not one read/write split, because
+	// the trust boundaries are different people: an agent may propose
+	// (workflow.draft.write), a human may decide (workflow.draft.approve), and
+	// only a principal that may already publish definitions (workflow.write)
+	// may make an approved draft live.
+	OpWorkflowDraftCreate  = "workflow.draft.create"
+	OpWorkflowDraftRead    = "workflow.draft.read"
+	OpWorkflowDraftReview  = "workflow.draft.review"
+	OpWorkflowDraftPublish = "workflow.draft.publish"
+	OpExecutionRead        = "execution.read"
 	// OpOverviewRead gates GET /v1/overview. It is a tenant-wide aggregate read,
 	// so it maps to the same "execution" scope the other execution reads use:
 	// a principal that may list and count executions may also see the dashboard
@@ -304,6 +314,21 @@ const (
 	ScopeWorkflowInvoke        = "workflow.invoke"
 	ScopeWorkflowWrite         = "workflow.write"
 	ScopeWorkflowExecuteInline = "workflow.execute_inline"
+	// ScopeWorkflowDraftWrite is the agent-facing draft grant: create a draft
+	// for a workflow and (together with workflow.read, which the read routes
+	// require) read it back. It is implied by workflow.write and the legacy
+	// workflow scope, but it NEVER implies workflow.write (a draft is proposed
+	// work, not published work), never implies workflow.read, and never implies
+	// workflow.draft.approve (the same principal must not be able to approve
+	// its own change). See impliedScopes.
+	ScopeWorkflowDraftWrite = "workflow.draft.write"
+	// ScopeWorkflowDraftApprove is the reviewer grant: approve or reject a
+	// pending draft. Like ScopeWorkflowDraftWrite it is implied by
+	// workflow.write and the legacy workflow scope, and it deliberately does
+	// NOT imply workflow.draft.write — an approver need not be an author — nor
+	// workflow.write. Publishing an approved draft needs workflow.write, a
+	// separate decision.
+	ScopeWorkflowDraftApprove = "workflow.draft.approve"
 
 	ScopeExecution                 = "execution"
 	ScopeExecutionRead             = "execution.read"
@@ -328,6 +353,8 @@ var impliedScopes = map[string][]string{
 	ScopeWorkflowInvoke:            {ScopeWorkflow},
 	ScopeWorkflowWrite:             {ScopeWorkflow},
 	ScopeWorkflowExecuteInline:     {ScopeWorkflow},
+	ScopeWorkflowDraftWrite:        {ScopeWorkflow, ScopeWorkflowWrite},
+	ScopeWorkflowDraftApprove:      {ScopeWorkflow, ScopeWorkflowWrite},
 	ScopeExecutionRead:             {ScopeExecution},
 	ScopeExecutionSignal:           {ScopeExecution},
 	ScopeExecutionCancel:           {ScopeExecution},
@@ -361,6 +388,25 @@ func scopeForOperation(op string) string {
 	case OpWorkflowCreate:
 		return ScopeWorkflowExecuteInline
 	case OpWorkflowRegister, OpWorkflowDefinitionUpdate:
+		return ScopeWorkflowWrite
+	case OpWorkflowDraftCreate:
+		// Proposing a draft is its own grant. It is implied by workflow.write,
+		// but it does not imply workflow.write: an agent that may draft cannot
+		// publish.
+		return ScopeWorkflowDraftWrite
+	case OpWorkflowDraftRead:
+		// Drafts are definition-shaped reads, so they follow the same
+		// workflow.read scope as the definition itself. workflow.draft.write is
+		// deliberately NOT widened into workflow.read: an agent is expected to
+		// hold both, and making one imply the other would hide the grant the
+		// server actually checked.
+		return ScopeWorkflowRead
+	case OpWorkflowDraftReview:
+		return ScopeWorkflowDraftApprove
+	case OpWorkflowDraftPublish:
+		// Publishing installs a live definition, exactly as PUT /v1/workflows/{id}
+		// does, so it requires the same workflow.write grant. An approver alone
+		// cannot publish.
 		return ScopeWorkflowWrite
 	case OpExecutionRead:
 		return ScopeExecutionRead

@@ -165,6 +165,11 @@ func admissionRouteClass(op string) (string, bool) {
 	case OpWorkflowCreate, OpWorkflowInvoke, "execute_workflow", "execute_workflow_by_id":
 		return routeClassExecute, true
 	case OpWorkflowRegister, OpWorkflowDefinitionUpdate,
+		// Draft creation compiles the submitted definition exactly as
+		// registration does before admitting it, and publish registers the
+		// approved definition. Both are charged to the definition-write class;
+		// review is a cheap decision over an existing row and is exempt.
+		OpWorkflowDraftCreate, OpWorkflowDraftPublish,
 		// Validation compiles a full definition and can be called in a tight
 		// agent loop; it is charged to the definition-write class so it cannot
 		// borrow the execute/execution counters or be a free compile oracle.

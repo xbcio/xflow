@@ -114,6 +114,11 @@ var guardSamples = []guardSample{
 	{"PathWorkflowVersions", PathWorkflowVersions, http.MethodGet, "/v1/workflows/wf-1/versions"},
 	{"PathWorkflowVersionByID", PathWorkflowVersionByID, http.MethodGet, "/v1/workflows/wf-1/versions/v1"},
 	{"PathWorkflowRollback", PathWorkflowRollback, http.MethodPost, "/v1/workflows/wf-1/rollback"},
+	{"PathWorkflowDrafts", PathWorkflowDrafts, http.MethodPost, "/v1/workflows/wf-1/drafts"},
+	{"PathWorkflowDraftByID", PathWorkflowDraftByID, http.MethodGet, "/v1/workflows/wf-1/drafts/draft-1"},
+	{"PathWorkflowDraftApprove", PathWorkflowDraftApprove, http.MethodPost, "/v1/workflows/wf-1/drafts/draft-1/approve"},
+	{"PathWorkflowDraftReject", PathWorkflowDraftReject, http.MethodPost, "/v1/workflows/wf-1/drafts/draft-1/reject"},
+	{"PathWorkflowDraftPublish", PathWorkflowDraftPublish, http.MethodPost, "/v1/workflows/wf-1/drafts/draft-1/publish"},
 	{"PathWorkflowConcurrencyReset", PathWorkflowConcurrencyReset, http.MethodPost, "/v1/workflows/wf-1/concurrency/reset"},
 
 	// The schedule routes are probed on the production-shape mux, which is built

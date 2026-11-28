@@ -40,6 +40,18 @@ const (
 	// definition update — that is what a rollback changes — so its operation is
 	// the same workflowdefinition.update PUT /v1/workflows/{id} carries.
 	PathWorkflowRollback = "/v1/workflows/{id}/rollback"
+	// Drafts are proposed definitions awaiting review (ADR-D4). The collection
+	// serves POST (create a pending-review draft) and GET (list), and the
+	// by-id route serves GET (detail). The three transitions are separate
+	// paths because each has its own scope decision and its own refusal:
+	// approve/reject require workflow.draft.approve, publish requires
+	// workflow.write. A draft has no existence apart from its workflow, so
+	// every route is scoped under the workflow id it proposes a definition for.
+	PathWorkflowDrafts       = "/v1/workflows/{id}/drafts"
+	PathWorkflowDraftByID    = "/v1/workflows/{id}/drafts/{draft_id}"
+	PathWorkflowDraftApprove = "/v1/workflows/{id}/drafts/{draft_id}/approve"
+	PathWorkflowDraftReject  = "/v1/workflows/{id}/drafts/{draft_id}/reject"
+	PathWorkflowDraftPublish = "/v1/workflows/{id}/drafts/{draft_id}/publish"
 	// PathWorkflowConcurrencyReset is the operator reset for one workflow's
 	// concurrency state: the slot holders and queue members keyed by the
 	// caller's namespace plus the workflow NAME. The segment is {name}, not
@@ -197,6 +209,11 @@ var UserFacingPaths = []string{
 	PathWorkflowVersions,
 	PathWorkflowVersionByID,
 	PathWorkflowRollback,
+	PathWorkflowDrafts,
+	PathWorkflowDraftByID,
+	PathWorkflowDraftApprove,
+	PathWorkflowDraftReject,
+	PathWorkflowDraftPublish,
 	PathWorkflowConcurrencyReset,
 
 	PathWorkflowSchedules,

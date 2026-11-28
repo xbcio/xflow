@@ -109,6 +109,13 @@ type workflowControlModule struct {
 	// same shape the executions store uses, because a constructor parameter
 	// would touch every test call site for no behavioral reason.
 	schedules *control.ScheduleManager
+	// drafts serves the workflow draft approval routes (module_drafts.go). Nil
+	// means no draft store is configured: the routes are still registered and
+	// answer 501, so a client can tell "this deployment does not support
+	// drafts" from "this server is older than the route". Injected
+	// post-construction by APIServer.New (Config.Store, when it implements
+	// store.WorkflowDraftStore) the same way executions/schedules are.
+	drafts store.WorkflowDraftStore
 	// shutdownCh is the server's stream-shutdown broadcast. Open SSE handlers
 	// select on it and exit before httpSrv.Shutdown. Nil in tests that build
 	// the module directly, where it behaves as a channel that never closes.
@@ -225,6 +232,15 @@ func (m *workflowControlModule) RegisterHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+PathWorkflowVersions, wrap("list_workflow_versions", m.handleListWorkflowVersions))
 	mux.HandleFunc("GET "+PathWorkflowVersionByID, wrap("read_workflow_version", m.handleGetWorkflowVersion))
 	mux.HandleFunc("POST "+PathWorkflowRollback, wrap("rollback_workflow", m.handleRollbackWorkflow))
+	// Workflow drafts (ADR-D4). The routes are mounted in both branches like
+	// the other workflow routes; here the namespace is namespace.FromContext's
+	// Default, the same namespace every bare-mode handler in this branch uses.
+	mux.HandleFunc("POST "+PathWorkflowDrafts, wrap(OpWorkflowDraftCreate, m.handleCreateWorkflowDraft))
+	mux.HandleFunc("GET "+PathWorkflowDrafts, wrap(OpWorkflowDraftRead, m.handleListWorkflowDrafts))
+	mux.HandleFunc("GET "+PathWorkflowDraftByID, wrap(OpWorkflowDraftRead, m.handleGetWorkflowDraft))
+	mux.HandleFunc("POST "+PathWorkflowDraftApprove, wrap(OpWorkflowDraftReview, m.handleApproveWorkflowDraft))
+	mux.HandleFunc("POST "+PathWorkflowDraftReject, wrap(OpWorkflowDraftReview, m.handleRejectWorkflowDraft))
+	mux.HandleFunc("POST "+PathWorkflowDraftPublish, wrap(OpWorkflowDraftPublish, m.handlePublishWorkflowDraft))
 	// POST /v1/workflows/{name}/concurrency/reset is the operator reset for one
 	// workflow's concurrency state. It is mounted in both branches like the
 	// other workflow routes; here the namespace is namespace.FromContext's
@@ -369,6 +385,17 @@ func (m *workflowControlModule) registerAuthzRoutes(mux *http.ServeMux) {
 	// that can already replace a definition, a silent UI degradation for a route
 	// that grants no more than PUT /v1/workflows/{id} does.
 	mux.HandleFunc("POST "+PathWorkflowRollback, authz(OpWorkflowDefinitionUpdate, true, m.handleRollbackWorkflow, workflowIDResolver()))
+	// Workflow drafts (ADR-D4). Create is workflow.draft.write; the two reads
+	// use workflow.read; review uses workflow.draft.approve; publish uses
+	// workflow.write. The resolver scopes the audit row to the workflow the
+	// draft proposes a definition for, and the draft id is part of the resource
+	// string so an audit trail can name the exact draft.
+	mux.HandleFunc("POST "+PathWorkflowDrafts, authz(OpWorkflowDraftCreate, true, m.handleCreateWorkflowDraft, workflowDraftCollectionResolver()))
+	mux.HandleFunc("GET "+PathWorkflowDrafts, authz(OpWorkflowDraftRead, false, m.handleListWorkflowDrafts, workflowDraftCollectionResolver()))
+	mux.HandleFunc("GET "+PathWorkflowDraftByID, authz(OpWorkflowDraftRead, false, m.handleGetWorkflowDraft, workflowDraftResolver()))
+	mux.HandleFunc("POST "+PathWorkflowDraftApprove, authz(OpWorkflowDraftReview, true, m.handleApproveWorkflowDraft, workflowDraftResolver()))
+	mux.HandleFunc("POST "+PathWorkflowDraftReject, authz(OpWorkflowDraftReview, true, m.handleRejectWorkflowDraft, workflowDraftResolver()))
+	mux.HandleFunc("POST "+PathWorkflowDraftPublish, authz(OpWorkflowDraftPublish, true, m.handlePublishWorkflowDraft, workflowDraftResolver()))
 	// POST /v1/workflows/{name}/concurrency/reset reuses the "execution" scope
 	// through its own OpConcurrencyReset: the reset terminates executions the
 	// caller's namespace already owns, so it is an execution control, not a
@@ -480,6 +507,27 @@ func workflowIDResolver() func(*http.Request) (string, string, string, string) {
 		// this resolver once did) left req.WorkflowID empty, so a restricted
 		// principal's AllowedWorkflows check could never see the target.
 		return "workflow/" + id, id, "", ""
+	}
+}
+
+// workflowDraftCollectionResolver is workflowIDResolver for the draft
+// collection: the path id is a WORKFLOW id, the resource string names the
+// drafts sub-collection, and the execution slot stays empty.
+func workflowDraftCollectionResolver() func(*http.Request) (string, string, string, string) {
+	return func(r *http.Request) (string, string, string, string) {
+		id := r.PathValue("id")
+		return "workflow/" + id + "/drafts", id, "", ""
+	}
+}
+
+// workflowDraftResolver is the same resolver for a single draft, with the draft
+// id in the resource string so the audit row can name it. The workflow id is
+// still the authorization target: a draft cannot be addressed without the
+// workflow it belongs to, and the store matches all three components.
+func workflowDraftResolver() func(*http.Request) (string, string, string, string) {
+	return func(r *http.Request) (string, string, string, string) {
+		id := r.PathValue("id")
+		return "workflow/" + id + "/drafts/" + r.PathValue("draft_id"), id, "", ""
 	}
 }
 

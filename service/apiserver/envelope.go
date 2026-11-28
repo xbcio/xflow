@@ -34,6 +34,20 @@ type envelope struct {
 	TraceID string `json:"trace_id"`
 }
 
+// writeFailDetails is writeFail with structured diagnostics in the envelope's
+// `details` field. It exists for failures whose payload IS the machine-readable
+// answer — a draft rejected by validation carries the full report — without
+// making every error shape grow a data field.
+func writeFailDetails(w http.ResponseWriter, r *http.Request, status int, code, message string, details any) {
+	writeEnvelope(w, r, status, envelope{
+		Success:   false,
+		Code:      code,
+		Message:   message,
+		Retryable: retryableForFailure(status, code),
+		Details:   details,
+	})
+}
+
 // listPage is the data payload of a collection response: {list, total}.
 type listPage struct {
 	List  any `json:"list"`

@@ -1,6 +1,7 @@
 package apiserver
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/xbcio/xflow/engine"
@@ -991,6 +992,68 @@ func ExampleExecutionDetailWithDiagnostics() any {
 			}},
 		}},
 	}
+}
+
+// ExampleWorkflowDraftCreateRequest builds the canonical
+// POST /v1/workflows/{id}/drafts body.
+func ExampleWorkflowDraftCreateRequest() any {
+	return workflowDraftCreateRequest{
+		Definition:     json.RawMessage(`{"name":"draft-check","version":"v1","nodes":[{"id":"n1","name":"Start","type":"xflow.start"}]}`),
+		EditorMetadata: json.RawMessage(`{"viewport":{"x":10,"y":20}}`),
+		Comment:        "please review",
+	}
+}
+
+// ExampleWorkflowDraft builds a settled (published) draft row with every
+// optional field populated, so the WorkflowDraft schema is bound to the real
+// handler projection rather than a hand-written stand-in.
+func ExampleWorkflowDraft() any {
+	reviewed := time.Date(2026, 11, 27, 10, 5, 0, 0, time.UTC)
+	published := time.Date(2026, 11, 27, 10, 10, 0, 0, time.UTC)
+	return workflowDraftResponse{
+		DraftID:          "draft-01H8XG",
+		WorkflowID:       "wf-01H8XG",
+		Namespace:        "default",
+		Status:           "published",
+		Definition:       json.RawMessage(`{"name":"draft-check","version":"v1","nodes":[]}`),
+		EditorMetadata:   json.RawMessage(`{"viewport":{"x":10,"y":20}}`),
+		ValidationReport: json.RawMessage(`{"valid":true,"compile_errors":[],"param_issues":[],"warnings":[],"summary":{"node_count":0}}`),
+		Author:           "agent@example",
+		Comment:          "please review",
+		Reviewer:         "reviewer@example",
+		ReviewComment:    "looks good",
+		ReviewedAt:       &reviewed,
+		PublishedVersion: "v1",
+		PublishedAt:      &published,
+		CreatedAt:        time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC),
+		UpdatedAt:        published,
+	}
+}
+
+// ExampleWorkflowDraftListResponse builds a one-row draft page.
+func ExampleWorkflowDraftListResponse() any {
+	return workflowDraftListResponse{
+		Drafts:   []workflowDraftResponse{ExampleWorkflowDraft().(workflowDraftResponse)},
+		Total:    1,
+		Page:     1,
+		PageSize: 20,
+	}
+}
+
+// ExampleWorkflowDraftPublishResponse builds the publish payload: the settled
+// draft plus the registration result.
+func ExampleWorkflowDraftPublishResponse() any {
+	return publishWorkflowDraftResponse{
+		Draft: ExampleWorkflowDraft().(workflowDraftResponse),
+		Workflow: registerWorkflowResponse{
+			WorkflowID: "wf-01H8XG",
+		},
+	}
+}
+
+// ExampleWorkflowDraftReviewRequest builds the optional approve/reject body.
+func ExampleWorkflowDraftReviewRequest() any {
+	return workflowDraftReviewRequest{Comment: "looks good"}
 }
 
 // ExampleExecutionChildrenResponse builds the GET
