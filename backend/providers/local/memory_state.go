@@ -112,6 +112,12 @@ type memoryState struct {
 	doneCh        map[types.ExecutionID]chan struct{}
 	eventWatchers map[types.ExecutionID][]chan engine.ExecutionEvent
 
+	// eventStreams is the bounded per-execution event log behind the resumable
+	// execution stream (engine.ExecutionEventStreamer). Unlike eventWatchers
+	// (transient pub/sub, no replay), these histories survive for the life of
+	// the in-memory process and are capped at memoryEventStreamMax events.
+	eventStreams map[types.ExecutionID]*memoryEventStream
+
 	// cancelingSince records when each execution entered canceling, for
 	// engine.CancelingExecutionLister. It is maintained in the same locked
 	// transition as the status write — the local equivalent of the distributed
@@ -188,6 +194,7 @@ func newMemoryState() *memoryState {
 		groupUnits:             make(map[string]*groupUnitState),
 		doneCh:                 make(map[types.ExecutionID]chan struct{}),
 		eventWatchers:          make(map[types.ExecutionID][]chan engine.ExecutionEvent),
+		eventStreams:           make(map[types.ExecutionID]*memoryEventStream),
 		cancelingSince:         make(map[types.ExecutionID]time.Time),
 		mirrorLocks:            make(map[types.ExecutionID]*execMirrorLock),
 		mirrorSkip:             make(map[types.ExecutionID]bool),

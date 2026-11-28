@@ -33,6 +33,7 @@ var memoryCapabilities = []statestoretest.Capability{
 	statestoretest.CapabilityBatchOutputReader,
 	statestoretest.CapabilityExecutionInputContextReader,
 	statestoretest.CapabilityExecutionTraceCarrierReader,
+	statestoretest.CapabilityExecutionEventStreamer,
 	statestoretest.CapabilityGroupStateStore,
 	statestoretest.CapabilityGroupLeaseExpirer,
 	statestoretest.CapabilityGroupLeaseReader,
