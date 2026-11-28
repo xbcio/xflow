@@ -48,6 +48,15 @@ func execKey(t namespace.Namespace, id types.ExecutionID, suffix string) string 
 // deliberately its own key, not the submission claim: a signal is not a
 // submission, and the submission claim answers "duplicate" whenever the
 // execution status already exists.
+// resumeNonceKey is the single-use claim of one signed resume callback token.
+// It is namespace-scoped rather than execution-scoped: the nonce is minted
+// before a delivery and must stay claimed even if the execution's keys are
+// collected between the mint and the callback. The SET NX EX claim is the whole
+// state, so the key carries no hash tag and no execution index.
+func resumeNonceKey(t namespace.Namespace, nonce string) string {
+	return fmt.Sprintf("xflow:ns:%s:resume_nonce:%s", t, nonce)
+}
+
 func signalIdemKey(t namespace.Namespace, id types.ExecutionID, key string) string {
 	return execKey(t, id, "sig_idem:"+key)
 }

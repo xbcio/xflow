@@ -515,6 +515,11 @@ func (s *Store) SeedExecution(ctx context.Context, req engine.SeedExecutionReque
 		len(req.Entries),   // 8
 	}
 
+	// A cyclic seed starts a fresh activation sequence: the acquire path refuses
+	// an activation <= 0, so every execute intent this seed writes must carry
+	// activation 1 exactly like a cyclic submission's start task.
+	cyclic := req.Execution.Graph != nil && req.Execution.Graph.AllowCycles()
+
 	// Resolved units: the resolution and its arrivals, in one block per unit (see
 	// the ARGV layout above -- the key list is walked the same way).
 	for _, unit := range req.Units {
@@ -545,12 +550,17 @@ func (s *Store) SeedExecution(ctx context.Context, req engine.SeedExecutionReque
 			}
 			executeID := redisExecuteOutboxID(execID, arrival.NodeName, 0)
 			skipID := redisSkipOutboxID(execID, arrival.NodeName, 0)
+			activation := 0
+			if cyclic && execType == engine.TaskTypeNodeExec {
+				activation = 1
+			}
 			executeJSON, err := marshalRedisOutboxEntry(executeID, engine.Task{
-				ExecutionID: execID,
-				NodeName:    arrival.NodeName,
-				NodeIdx:     arrival.NodeIdx,
-				UnitIdx:     arrival.UnitIdx,
-				Type:        execType,
+				ExecutionID:  execID,
+				NodeName:     arrival.NodeName,
+				NodeIdx:      arrival.NodeIdx,
+				UnitIdx:      arrival.UnitIdx,
+				Type:         execType,
+				ActivationID: activation,
 			}, time.Time{})
 			if err != nil {
 				return engine.SeedExecutionResponse{}, err
@@ -580,7 +590,11 @@ func (s *Store) SeedExecution(ctx context.Context, req engine.SeedExecutionReque
 			markerNum = skipKeys
 			keys = append(keys, scheduleKey(t, execID, entry.Task.UnitIdx))
 		}
-		encoded, err := marshalRedisOutboxEntry(entry.ID, entry.Task, entry.AvailableAt)
+		task := entry.Task
+		if cyclic && task.Type == engine.TaskTypeNodeExec && task.ActivationID == 0 {
+			task.ActivationID = 1
+		}
+		encoded, err := marshalRedisOutboxEntry(entry.ID, task, entry.AvailableAt)
 		if err != nil {
 			return engine.SeedExecutionResponse{}, fmt.Errorf("seed execution %q outbox %q: %w", execID, entry.ID, err)
 		}

@@ -1,0 +1,22 @@
+package rstate
+
+import (
+	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/xbcio/xflow/backend/internal/statestoretest"
+)
+
+func TestMiniredisResumeNonceContract(t *testing.T) {
+	srv, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("miniredis.Run() error = %v", err)
+	}
+	t.Cleanup(srv.Close)
+	rdb := redis.NewClient(&redis.Options{Addr: srv.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	statestoretest.RunResumeNonceContract(t, rstateCapabilityManifest(), New(rdb, nil, time.Minute))
+}

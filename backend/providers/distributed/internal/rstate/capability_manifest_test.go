@@ -56,6 +56,7 @@ var rstateCapabilities = []statestoretest.Capability{
 	statestoretest.CapabilityBatchItemsStore,
 	statestoretest.CapabilityDiagnosticSnapshotStore,
 	statestoretest.CapabilityChildExecutionReader,
+	statestoretest.CapabilityResumeNonceStore,
 }
 
 // rstateCapabilityManifest returns a fresh manifest for one contract run.

@@ -333,6 +333,10 @@ var exemptStoreMethods = map[string]string{
 	// Observer wiring: it installs a callback on this process's store and
 	// writes no execution key (and takes no execution ID).
 	"SetOrphanReclaimObserver": "observer wiring, writes no execution state",
+	// Resume callbacks claim a namespace-scoped nonce, not an execution key,
+	// and take no execution ID. The claim must survive independently of the
+	// execution's own retention.
+	"ConsumeResumeNonce": "namespace-scoped nonce claim, writes no execution key",
 	// Creation: the purpose is to write the status. The order of what it writes
 	// beside it is pinned by execution_deadline_seed_order_test.go and
 	// TestCreationPathsRememberTheDeadline.
