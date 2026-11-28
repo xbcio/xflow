@@ -283,22 +283,31 @@ func ExampleExecuteWorkflowResponseQueued(id types.ExecutionID, position int) an
 }
 
 // ExampleRerunExecutionRequest builds a rerunRequest (POST
-// /v1/executions/{id}/rerun) with a rerun point and the success opt-in, so both
-// body fields — including the one that is omitted by default — are non-zero.
+// /v1/executions/{id}/rerun) with every body field non-zero, including the
+// controlled patch-and-resume half, so the schema is checked against the real
+// type rather than an empty object.
 func ExampleRerunExecutionRequest() any {
-	return rerunRequest{FromNode: "Fetch", IncludeSuccess: true}
+	return rerunRequest{
+		FromNode:       "Fetch",
+		IncludeSuccess: true,
+		PatchNodeOutputs: map[string]engine.PatchedNodeOutput{
+			"Load": {Port: "main", Output: map[string]any{"order_id": "o-1"}},
+		},
+		OverrideParams:  map[string]any{"retry": true},
+		WorkflowVersion: "v2",
+	}
 }
 
-// ExampleRerunExecutionResponse builds a rerunExecutionResponse for a rerun the
-// workflow's concurrency limit parked, so the schema's queue_position is checked
-// against the real integer the handler writes. It does not pin the JSON tag
-// name: the field is optional, and the contract test accepts a value that omits
-// an optional property, so a renamed tag would still validate.
+// ExampleRerunExecutionResponse builds a rerunExecutionResponse for a patched
+// rerun the workflow's concurrency limit parked, so the schema's
+// queue_position and patched_nodes are checked against the real integer/array
+// the handler writes.
 func ExampleRerunExecutionResponse(id types.ExecutionID, position int) any {
 	return rerunExecutionResponse{
 		ExecutionID:   id,
 		Status:        types.ExecutionStatusQueued,
 		QueuePosition: position,
+		PatchedNodes:  []string{"Load"},
 	}
 }
 

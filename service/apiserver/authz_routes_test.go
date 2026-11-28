@@ -70,6 +70,7 @@ func newExecRouteFixture(t *testing.T) *execRouteFixture {
 		{Token: "tok-none", Subject: "op-none", Namespace: "namespaceA", Scopes: []string{"workflow"}},
 		{Token: "tok-control", Subject: "op-control", Namespace: "namespaceA", Scopes: []string{"workflow", "execution", "execution.control"}},
 		{Token: "tok-rerun", Subject: "op-rerun", Namespace: "namespaceA", Scopes: []string{"workflow", "execution", "execution.rerun"}},
+		{Token: "tok-patch", Subject: "op-patch", Namespace: "namespaceA", Scopes: []string{"workflow", "execution", "execution.rerun", "execution.rerun.patch"}},
 		{Token: "tok-other", Subject: "op-other", Namespace: "namespaceB", Scopes: []string{"workflow", "execution", "execution.control", "execution.rerun"}},
 	})
 
@@ -90,8 +91,14 @@ func newExecRouteFixture(t *testing.T) *execRouteFixture {
 	seedEng := engine.New(backend.State(), noQueue{})
 	ctxA := namespace.WithNamespace(context.Background(), namespace.Namespace("namespaceA"))
 	g, err := graph.Compile(&types.WorkflowDef{
-		Name:  "exec-route-wf",
-		Nodes: []types.NodeDef{{Name: "start", Type: "test.echo"}},
+		Name: "exec-route-wf",
+		Nodes: []types.NodeDef{
+			{Name: "start", Type: "test.echo"},
+			{Name: "work", Type: "test.echo"},
+		},
+		Connections: types.Connections{
+			"start": {"main": {Targets: []types.Connection{{Node: "work", Input: "main"}}}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("compile: %v", err)

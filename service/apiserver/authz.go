@@ -154,6 +154,18 @@ const (
 	// rerun needs is "may start this work again" — which the population that
 	// owns the definition already has — not "may stop what is running".
 	OpExecutionRerun = "execution.rerun"
+	// OpExecutionRerunPatch gates the high-risk half of a rerun: supplying
+	// ancestor results (patch_node_outputs) or overriding submission params.
+	// It is deliberately a SEPARATE operation and scope from execution.rerun:
+	// starting derived work is ordinary recovery, while fabricating the inputs
+	// that work consumes can bypass an approval gate or a private-output
+	// boundary. It is intentionally NOT implied by execution.rerun,
+	// execution.control, execution.write, or the legacy execution scope — an
+	// operator must grant execution.rerun.patch explicitly (see
+	// principalAllowsOperation). The engine repeats the per-node refusals in
+	// code, so a custom Authorizer that wrongly allowed this operation still
+	// cannot patch an approval/wait/trigger/private node.
+	OpExecutionRerunPatch = "execution.rerun.patch"
 	// OpConcurrencyReset gates POST /v1/workflows/{name}/concurrency/reset. It
 	// requires execution.concurrency.reset, which the legacy "execution" scope
 	// implies: the reset terminates executions the caller's namespace already
@@ -300,7 +312,11 @@ const (
 	ScopeExecutionSeed             = "execution.seed"
 	ScopeExecutionConcurrencyReset = "execution.concurrency.reset"
 	ScopeExecutionRerun            = "execution.rerun"
-	ScopeExecutionControl          = "execution.control"
+	// ScopeExecutionRerunPatch is the explicit grant behind
+	// OpExecutionRerunPatch. Unlike every granular scope beside it, NO legacy
+	// scope implies it: it can only appear verbatim in a token's scope list.
+	ScopeExecutionRerunPatch = "execution.rerun.patch"
+	ScopeExecutionControl    = "execution.control"
 )
 
 // impliedScopes maps a granular scope to the legacy scopes that imply it. It is
@@ -369,6 +385,11 @@ func scopeForOperation(op string) string {
 		// re-run work without letting it stop anything. It is intentionally NOT
 		// implied by "execution".
 		return ScopeExecutionRerun
+	case OpExecutionRerunPatch:
+		// A grant of its own, with NO implication entry: execution.rerun may
+		// derive work, but it may not fabricate the inputs that work consumes.
+		// The only way to hold this is to list it verbatim on the token.
+		return ScopeExecutionRerunPatch
 	case OpExecutionPause, OpExecutionResume:
 		// Deliberately NOT the "execution" scope that signal/cancel/read ride.
 		// Suspending a running execution is a dispatch-level control, not just

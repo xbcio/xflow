@@ -4415,9 +4415,6 @@ func (m *workflowControlModule) handleRerun(w http.ResponseWriter, r *http.Reque
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
-	if !m.restrictExecution(w, r, id) {
-		return
-	}
 	// The body is required: without a from_node there is no rerun point, and
 	// defaulting one would silently re-run the whole workflow instead.
 	var req rerunRequest
@@ -4426,6 +4423,17 @@ func (m *workflowControlModule) handleRerun(w http.ResponseWriter, r *http.Reque
 	}
 	if req.FromNode == "" {
 		writeFail(w, r, http.StatusBadRequest, "from_node_required", "from_node is required")
+		return
+	}
+	// The high-risk half of rerun has its own grant, decided BEFORE the
+	// AllowedWorkflows read and before the engine is touched at all: a caller
+	// without execution.rerun.patch receives one flat 403 that reveals neither
+	// the parent's workflow nor whether the address exists. execution.rerun is
+	// deliberately not enough (see OpExecutionRerunPatch).
+	if rerunRequestsHighRiskWork(req) && !m.authorizeRerunPatch(w, r, id) {
+		return
+	}
+	if !m.restrictExecution(w, r, id) {
 		return
 	}
 	rerunner, err := m.executionRerun()
@@ -4456,19 +4464,170 @@ func (m *workflowControlModule) handleRerun(w http.ResponseWriter, r *http.Reque
 	// the workflow identity (a rerun runs the workflow it derives from); a row
 	// that cannot be read leaves the child unattributed rather than guessing.
 	ctx = m.withParentWorkflowDef(ctx, id)
-	res, err := rerunner.Rerun(ctx, engine.RerunRequest{
-		ExecutionID:    id,
-		FromNode:       req.FromNode,
-		IncludeSuccess: req.IncludeSuccess,
-		IdempotencyKey: idemKey,
-	})
+	engineReq := engine.RerunRequest{
+		ExecutionID:      id,
+		FromNode:         req.FromNode,
+		IncludeSuccess:   req.IncludeSuccess,
+		IdempotencyKey:   idemKey,
+		PatchNodeOutputs: req.PatchNodeOutputs,
+		OverrideParams:   req.OverrideParams,
+	}
+	if req.WorkflowVersion != "" {
+		// Cross-version patch-and-resume: the engine has no registry, so this
+		// layer resolves the version of the PARENT's workflow, compiles it, and
+		// hands the compiled graph over. A missing/disallowed version is a 404,
+		// never a silent fallback to the parent's graph: the caller asked for a
+		// different definition and must be told it is not available.
+		targetGraph, version, hash, err := m.rerunTargetGraph(ctx, id, req.WorkflowVersion)
+		if err != nil {
+			writeRerunTargetGraphFail(w, r, err)
+			return
+		}
+		engineReq.TargetGraph = targetGraph
+		engineReq.TargetWorkflowVersion = version
+		engineReq.TargetDefinitionHash = hash
+	}
+	res, err := rerunner.Rerun(ctx, engineReq)
 	if err != nil {
 		writeExecutionRerunFail(w, r, err)
 		return
 	}
 	resp := m.rerunResponse(ctx, res)
 	resp.Duplicate = res.Duplicate
+	resp.PatchedNodes = res.PatchedNodes
+	if len(res.PatchedNodes) > 0 && m.log != nil {
+		// The durable audit evidence is the new execution's immutable
+		// patched_nodes list (persisted with the snapshot and projected by
+		// Inspect). This structured line is the request-scoped companion: it
+		// names the caller's execution, the parent, and exactly which ancestor
+		// results were supplied, so an operator can join it to the admission
+		// audit row without reading node output.
+		m.log.Info("execution_rerun_patched",
+			"execution_id", string(res.ExecutionID),
+			"parent_execution_id", string(id),
+			"from_node", req.FromNode,
+			"patched_nodes", res.PatchedNodes,
+			"workflow_version", req.WorkflowVersion)
+	}
 	writeData(w, r, http.StatusOK, resp)
+}
+
+// rerunRequestsHighRiskWork reports whether a rerun body exercises the
+// execution.rerun.patch grant: supplying ancestor results, overriding
+// parameters, or running a different published definition against the parent's
+// prefix. An ordinary rerun of the same graph with the parent's own inputs does
+// not.
+func rerunRequestsHighRiskWork(req rerunRequest) bool {
+	return len(req.PatchNodeOutputs) > 0 || len(req.OverrideParams) > 0 || req.WorkflowVersion != ""
+}
+
+// authorizeRerunPatch decides the body-dependent patch operation.
+//
+// The route-level authorizer decided OpExecutionRerun before the body was read;
+// it cannot know whether this request patches anything. This second decision is
+// therefore taken here, after decoding and before the engine is touched.
+//
+// Bare mode (no PrincipalAuthenticator) has no scope model at all and keeps its
+// historical no-auth posture. When a principal authenticator IS configured, a
+// missing authorizer fails closed: an unanswerable request is not an allowed
+// one.
+func (m *workflowControlModule) authorizeRerunPatch(w http.ResponseWriter, r *http.Request, id types.ExecutionID) bool {
+	if m.principalAuth == nil {
+		return true
+	}
+	principal, ok := principalFromRequest(r)
+	if !ok || m.authorizer == nil {
+		writeFail(w, r, http.StatusForbidden, "forbidden", "forbidden")
+		return false
+	}
+	decision, err := m.authorizer.Authorize(r.Context(), AuthorizationRequest{
+		Principal:   principal,
+		Operation:   OpExecutionRerunPatch,
+		Resource:    "execution/" + string(id) + "/rerun",
+		ExecutionID: string(id),
+	})
+	if err == nil && decision == DecisionAllow {
+		return true
+	}
+	if m.audit != nil {
+		_ = m.audit.Append(r.Context(), AuditEvent{
+			RequestID:   newRequestID(r),
+			Principal:   principal.Subject,
+			Namespace:   principal.Namespace,
+			Operation:   OpExecutionRerunPatch,
+			Resource:    "execution/" + string(id) + "/rerun",
+			ExecutionID: string(id),
+			Decision:    DecisionDeny,
+			Reason:      "denied",
+			Outcome:     "denied",
+			Phase:       "admission",
+			TraceID:     tracing.TraceIDFromContext(r.Context()),
+			Timestamp:   time.Now().UTC(),
+		})
+	}
+	// Same generic message as every other 403: a denial must not map out which
+	// scope was missing or whether the target exists.
+	writeFail(w, r, http.StatusForbidden, "forbidden", "forbidden")
+	return false
+}
+
+// rerunTargetGraph resolves (parent workflow id, version) from the registry and
+// compiles it into the graph the rerun will run. It is the API-layer half of
+// cross-version patch-and-resume; the engine deliberately has no registry
+// dependency.
+//
+// Namespace isolation and AllowedWorkflows both fail closed as an absent
+// workflow (404): a restricted or cross-tenant caller must not learn that the
+// parent's workflow exists in another scope.
+func (m *workflowControlModule) rerunTargetGraph(ctx context.Context, id types.ExecutionID, version string) (*graph.Graph, string, string, error) {
+	detail, err := m.eng.InspectStatus(ctx, id)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if detail.WorkflowID == "" {
+		return nil, "", "", backend.ErrWorkflowNotFound
+	}
+	if principal, ok := principalFromContext(ctx); ok && !principal.AllowsWorkflow(string(detail.WorkflowID)) {
+		return nil, "", "", backend.ErrWorkflowNotFound
+	}
+	ns := namespace.FromContext(ctx)
+	rec, err := m.getWorkflowVersion(ctx, ns, detail.WorkflowID, version)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if rec.Definition == nil {
+		return nil, "", "", &WorkflowCompileError{err: errors.New("workflow version carries no definition")}
+	}
+	// The registry record is shared, immutable state. Compile a shallow copy
+	// with the server-authoritative namespace rather than mutating it, exactly
+	// as registration fixes the namespace before compiling.
+	def := *rec.Definition
+	def.Namespace = string(ns)
+	target, err := graph.CompileWithResolverOptions(ctx, &def, m.subWorkflowResolver(ctx, ns), graph.CompileOptions{
+		DescriptorOutputSchema: m.descriptorOutputSchemas(),
+	})
+	if err != nil {
+		return nil, "", "", &WorkflowCompileError{err: err}
+	}
+	return target, rec.Version, rec.DefinitionHash, nil
+}
+
+// writeRerunTargetGraphFail maps a failed cross-version resolution onto the same
+// stable shapes the versioned execute route uses.
+func writeRerunTargetGraphFail(w http.ResponseWriter, r *http.Request, err error) {
+	var compileErr *WorkflowCompileError
+	switch {
+	case errors.Is(err, backend.ErrWorkflowNotFound):
+		writeFail(w, r, http.StatusNotFound, "workflow_not_found", "workflow not found")
+	case errors.Is(err, backend.ErrWorkflowVersionNotFound):
+		writeFail(w, r, http.StatusNotFound, "workflow_version_not_found", "workflow version not found")
+	case errors.Is(err, backend.ErrWorkflowVersionUnavailable), errors.Is(err, errWorkflowVersionsUnsupported):
+		writeFail(w, r, http.StatusConflict, "workflow_version_unavailable", "workflow version is not reproducible under the current compiler")
+	case errors.As(err, &compileErr):
+		writeFail(w, r, http.StatusBadRequest, "workflow_compile_failed", compileErr.Unwrap().Error())
+	default:
+		writeExecEngineFail(w, r, err)
+	}
 }
 
 // rerunRequest is the body for POST /v1/executions/{id}/rerun (design §3 API).
@@ -4478,6 +4637,23 @@ type rerunRequest struct {
 	// IncludeSuccess accepts a successful execution as the source. Failed,
 	// canceled and timeout executions are always accepted.
 	IncludeSuccess bool `json:"include_success,omitempty"`
+	// PatchNodeOutputs supplies results for strict ancestors of from_node whose
+	// recorded result cannot be copied. Every name is validated by the engine
+	// against the closure and against the node kinds a caller may never
+	// fabricate (approval, wait, trigger, private output). Requires the separate
+	// execution.rerun.patch scope.
+	PatchNodeOutputs map[string]engine.PatchedNodeOutput `json:"patch_node_outputs,omitempty"`
+	// OverrideParams merges onto a clone of the parent's submission params when
+	// the new snapshot is built. Requires execution.rerun.patch as well: an
+	// override can change what a copied prefix means to the rerun subtree.
+	OverrideParams map[string]any `json:"override_params,omitempty"`
+	// WorkflowVersion reruns against a specific published version of the
+	// parent's workflow instead of the graph the parent ran (cross-version
+	// patch-and-resume). The server resolves and compiles it; the engine never
+	// touches the registry. Requires execution.rerun.patch: running a different
+	// definition against a fabricated prefix is the combination this gate
+	// exists for.
+	WorkflowVersion string `json:"workflow_version,omitempty"`
 }
 
 // rerunExecutionResponse reports the execution a rerun created.
@@ -4493,6 +4669,10 @@ type rerunExecutionResponse struct {
 	// this rerun: nothing was created by this call, and the answer is the
 	// original rerun execution's id and current status.
 	Duplicate bool `json:"duplicate,omitempty"`
+	// PatchedNodes is the immutable, sorted list of ancestor node names whose
+	// results this rerun was given rather than copied. Empty on an ordinary
+	// rerun; also available on ExecutionDetail so it survives this response.
+	PatchedNodes []string `json:"patched_nodes,omitempty"`
 }
 
 // rerunResponse builds the reply from what the rerun reported plus a status
@@ -4500,7 +4680,7 @@ type rerunExecutionResponse struct {
 // the created execution id is the answer, and the status is how the caller
 // learns whether the work started or is waiting for a slot.
 func (m *workflowControlModule) rerunResponse(ctx context.Context, res engine.RerunResult) rerunExecutionResponse {
-	resp := rerunExecutionResponse{ExecutionID: res.ExecutionID, QueuePosition: res.QueuePosition}
+	resp := rerunExecutionResponse{ExecutionID: res.ExecutionID, QueuePosition: res.QueuePosition, PatchedNodes: res.PatchedNodes}
 	if res.QueuePosition > 0 {
 		resp.Status = types.ExecutionStatusQueued
 	}
@@ -4548,6 +4728,18 @@ func writeExecutionRerunFail(w http.ResponseWriter, r *http.Request, err error) 
 	case errors.Is(err, engine.ErrRerunGraphUnsupported):
 		writeFail(w, r, http.StatusConflict, "rerun_graph_unsupported",
 			"the execution's graph does not support rerun from a node")
+		return
+	case errors.Is(err, engine.ErrRerunPatchForbidden):
+		writeFail(w, r, http.StatusForbidden, "rerun_patch_forbidden",
+			"a patched node may not have its result supplied")
+		return
+	case errors.Is(err, engine.ErrRerunPatchInvalid):
+		writeFail(w, r, http.StatusBadRequest, "rerun_patch_invalid",
+			"a patched node is not a strict ancestor of the rerun point")
+		return
+	case errors.Is(err, engine.ErrRerunPortIncompatible):
+		writeFail(w, r, http.StatusConflict, "rerun_port_incompatible",
+			"a rerun output port is not defined by the graph that will run")
 		return
 	case errors.Is(err, engine.ErrRerunUnsupported):
 		writeFail(w, r, http.StatusNotImplemented, "execution_rerun_unsupported",
