@@ -294,6 +294,23 @@ type DiagnosticSnapshotStore interface {
 	GetNodeAttemptHistory(ctx context.Context, id types.ExecutionID, name string) ([]NodeAttemptSummary, error)
 }
 
+// ResumeNonceStore is the optional StateStore capability behind the public
+// one-time resume callback URL (POST /v1/callbacks/resume/{token}).
+//
+// The nonce in a signed callback token is single-use within its namespace: the
+// first request that presents it wins and every replay must be refused, even
+// when two replicas receive the replay concurrently. Implementations MUST make
+// the claim atomic (Redis SET NX EX, or one critical section in memory) and
+// retain the claimed nonce for at least ttl so a replay inside the token's
+// remaining lifetime cannot win. A missing capability fails the route closed;
+// there is no unprotected fallback.
+type ResumeNonceStore interface {
+	// ConsumeResumeNonce atomically claims nonce for ttl. It returns
+	// (true, nil) exactly once per nonce, and (false, nil) on every replay.
+	// ttl <= 0 is a caller bug; implementations may treat it as 1ns.
+	ConsumeResumeNonce(ctx context.Context, ns namespace.Namespace, nonce string, ttl time.Duration) (firstUse bool, err error)
+}
+
 // ChildExecutionReader is the optional StateStore capability that returns the
 // live/transient child executions of one parent. It covers children whose Redis
 // or memory records are still alive; the durable SQL projection is merged by
