@@ -399,6 +399,11 @@ func TestSchemasMatchHandlerTypes(t *testing.T) {
 			value:  apiserver.ExampleWaitTimeoutResponse(execID, types.ExecutionStatusRunning),
 		},
 		{
+			name:   "execution stream event",
+			schema: "ExecutionStreamEvent",
+			value:  apiserver.ExampleExecutionStreamEvent(execID),
+		},
+		{
 			name:   "runner list item",
 			schema: "RunnerListItem",
 			value:  apiserver.ExampleRunnerListItem(),
@@ -1586,5 +1591,47 @@ func TestWaitAndSignalIdempotencyContract(t *testing.T) {
 	}
 	if signalSchema.Value.Properties["duplicate"] == nil {
 		t.Error("SignalResponse is missing the duplicate property")
+	}
+}
+
+// TestExecutionEventStreamContract pins the resumable SSE surface: the route
+// exists, advertises Last-Event-ID (header) and last_event_id (query), returns
+// text/event-stream, and declares the per-connection 429.
+func TestExecutionEventStreamContract(t *testing.T) {
+	spec := loadSpec(t)
+	path := spec.Paths.Value("/v1/executions/{id}/events")
+	if path == nil || path.Get == nil {
+		t.Fatal("GET /v1/executions/{id}/events is missing")
+	}
+	op := path.Get
+	if op.OperationID != "streamExecutionEvents" {
+		t.Fatalf("operationId = %q, want streamExecutionEvents", op.OperationID)
+	}
+	findParam := func(params openapi3.Parameters, name, in string) *openapi3.Parameter {
+		for _, ref := range params {
+			if ref != nil && ref.Value != nil && ref.Value.Name == name && ref.Value.In == in {
+				return ref.Value
+			}
+		}
+		return nil
+	}
+	if findParam(op.Parameters, "Last-Event-ID", "header") == nil {
+		t.Error("events route does not declare the Last-Event-ID header")
+	}
+	if findParam(op.Parameters, "last_event_id", "query") == nil {
+		t.Error("events route does not declare the last_event_id query fallback")
+	}
+	ok := op.Responses.Value("200")
+	if ok == nil || ok.Value == nil || ok.Value.Content.Get("text/event-stream") == nil {
+		t.Error("events 200 response does not declare text/event-stream")
+	}
+	if op.Responses.Value("429") == nil {
+		t.Error("events route does not declare the 429 stream-limit response")
+	}
+	if op.Responses.Value("501") == nil {
+		t.Error("events route does not declare the 501 streaming_unsupported response")
+	}
+	if spec.Components.Schemas["ExecutionStreamEvent"] == nil {
+		t.Error("ExecutionStreamEvent schema is missing")
 	}
 }

@@ -3655,6 +3655,91 @@ paths:
         default:
           $ref: "#/components/responses/DefaultError"
 
+  /v1/executions/{id}/events:
+    get:
+      operationId: streamExecutionEvents
+      summary: Stream an execution's node and lifecycle events (SSE)
+      description: |
+        Opens a Server-Sent Events stream of node and execution lifecycle
+        events: `node.claimed`, `node.committed`, `node.suspended`,
+        `node.retried` and `execution.status`. Events never carry node output
+        or credential material; use GET /v1/executions/{id} for output.
+
+        Each frame is `id: <stream-id>`, `event: <type>`, `data: <json>`.
+        Reconnect with the `Last-Event-ID` header (or the `last_event_id` query
+        parameter as a fallback) to resume STRICTLY AFTER the last received
+        event; the stream retains a bounded tail of 200 events. The stream ends
+        cleanly after the terminal `execution.status` event.
+
+        The route has its own connection guard, independent of the execute
+        admission pool: 32 concurrent streams per namespace and 512 per replica
+        by default, with a 10-minute maximum single-connection lifetime. A
+        connection beyond the bound is refused with 429 `sse_limit_exceeded`.
+        Keepalive comments (`: keepalive`) are sent every 15 seconds.
+      tags: [Executions]
+      parameters:
+        - $ref: "#/components/parameters/ExecutionId"
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: Resume strictly after this stream id.
+          schema:
+            type: string
+        - name: last_event_id
+          in: query
+          required: false
+          description: Fallback for the Last-Event-ID header.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: SSE stream of execution events.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          # Each frame's `data:` payload is one ExecutionStreamEvent. The
+          # media type itself is text/event-stream, so the JSON shape is
+          # attached as a vendor extension rather than by misdescribing the
+          # whole response body as JSON.
+          x-event-data-schema:
+            $ref: "#/components/schemas/ExecutionStreamEvent"
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          description: The supplied last event id is not a stream id (`last_event_id_invalid`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: The execution does not exist in the caller's namespace, or is not permitted (`execution_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: The namespace or replica stream quota is exhausted (`sse_limit_exceeded`).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "501":
+          description: The configured state store cannot stream execution events (`streaming_unsupported`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        default:
+          $ref: "#/components/responses/DefaultError"
+
   /v1/node-types:
     get:
       operationId: listNodeTypes
@@ -6088,6 +6173,53 @@ components:
             duplicate terminal write and a cyclic reactivation keep the first
             value. Absent while the node has not finished, under the same
             "unknown, never guess" rule as `started_at`.
+
+    ExecutionStreamEvent:
+      type: object
+      description: |
+        One event on GET /v1/executions/{id}/events. It deliberately carries no
+        node output, state or credential material: the stream is an observation
+        surface, and node output may be private or secret. `id` is the opaque
+        stream id a reconnect sends as Last-Event-ID.
+      required: [id, type, execution_id, timestamp]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: Backend-assigned stream id, used by Last-Event-ID.
+        type:
+          type: string
+          enum: [node.claimed, node.committed, node.suspended, node.retried, execution.status]
+        execution_id:
+          type: string
+        node:
+          type: string
+          description: The node the event is about. Absent on execution.status events.
+        status:
+          type: string
+          description: NodeStatus for node events, ExecutionStatus for execution.status.
+        attempt:
+          type: integer
+          description: The attempt number the event reports, when it applies.
+        port:
+          type: string
+          description: The output port a committed node left through.
+        error:
+          type: string
+          description: The failure text, when the event reports one.
+        error_kind:
+          type: string
+          enum: [transient, permanent, business, error_port]
+        error_code:
+          type: string
+        retryable:
+          type: boolean
+          description: |
+            Whether the reported failure may be retried. Absent means "never
+            classified", which is distinct from false.
+        timestamp:
+          type: string
+          format: date-time
 
     ExecutionStatus:
       type: string
