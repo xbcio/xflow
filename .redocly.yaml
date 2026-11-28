@@ -5,6 +5,13 @@ rules:
   # We use a single `default` error response (Problem Details-style Error
   # schema) rather than enumerating every possible 4XX.
   operation-4xx-response: off
+  # GET /v1/executions/{id}/events returns text/event-stream, and each frame's
+  # `data:` payload is one ExecutionStreamEvent. The component is attached to
+  # the 200 response as `x-event-data-schema`, not through a JSON media type,
+  # because the response body as a whole is not JSON. This rule only follows
+  # `$ref`s inside OpenAPI's own schema locations, so it would otherwise report
+  # the (used) component as unused.
+  no-unused-components: off
 
 apis:
   xflow-v1:
