@@ -149,6 +149,36 @@ CREATE TABLE IF NOT EXISTS xflow_schedule_overrides (
     UNIQUE INDEX uk_schedule_override (namespace, workflow_id, node)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- 工作流草稿（ADR-D4）：编排型 Agent 提交的待审定义。
+-- status 的合法值是 pending_review / approved / rejected / published，转移方向
+-- 是单向的：pending_review -> approved|rejected，approved -> published。任何其他
+-- 转移都必须以状态冲突拒绝（store.ErrWorkflowDraftConflict），不能静默覆盖。
+-- definition 是提交时的 WorkflowDef JSON；validation_report 是提交时校验结果的
+-- 证据，二者都只由 API 层解释，存储层不解析其结构。
+-- draft_id 全局唯一：它是客户端可见的资源标识，生成方是服务端，重复插入即冲突。
+CREATE TABLE IF NOT EXISTS xflow_workflow_drafts (
+    id                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    draft_id          VARCHAR(64)     NOT NULL              COMMENT '草稿唯一标识（服务端生成）',
+    namespace         VARCHAR(64)     NOT NULL DEFAULT ''   COMMENT '租户/命名空间，服务端注入',
+    workflow_id       VARCHAR(64)     NOT NULL              COMMENT '草稿拟发布到的工作流 id',
+    status            VARCHAR(24)     NOT NULL DEFAULT 'pending_review' COMMENT 'pending_review / approved / rejected / published',
+    definition        JSON            NOT NULL              COMMENT '提交时的 WorkflowDef JSON',
+    editor_metadata   JSON            NULL                  COMMENT '编辑器元数据 JSON',
+    validation_report JSON            NULL                  COMMENT '提交时校验结果 JSON',
+    author            VARCHAR(255)    NOT NULL DEFAULT ''   COMMENT '提交方 principal',
+    comment           TEXT            NULL                  COMMENT '提交说明',
+    reviewer          VARCHAR(255)    NOT NULL DEFAULT ''   COMMENT '审批方 principal',
+    review_comment    TEXT            NULL                  COMMENT '审批意见',
+    reviewed_at       DATETIME(3)     NULL                  COMMENT '审批决定时间',
+    published_version VARCHAR(64)     NOT NULL DEFAULT ''   COMMENT '发布后的版本标签',
+    published_at      DATETIME(3)     NULL                  COMMENT '发布时间',
+    created_at        DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at        DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    UNIQUE INDEX uk_draft_id (draft_id),
+    INDEX idx_ns_wf_created (namespace, workflow_id, created_at),
+    INDEX idx_ns_status_created (namespace, status, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- 字节层：全局按内容寻址，不可变，跨 namespace 去重
 -- content 使用 LONGTEXT 而非 blob：下游 schema 审核拒绝 blob 类型。应用层将
 -- 字节 base64 编码；utf8mb4_bin 是强制的，以保持 base64 的大小写敏感性。
