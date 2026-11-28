@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS xflow_executions (
     namespace    VARCHAR(64)  NOT NULL DEFAULT ''    COMMENT '服务端签发的隔离域；空串表示本列新增前写入的未归属行，对任何 namespace 查询均不可见（fail-closed）',
     workflow_id  VARCHAR(64)  NOT NULL DEFAULT ''    COMMENT '执行所属工作流的服务端 id（提交时由 definition 写入）；空串表示本列新增前写入或提交未携带 definition 的未归属行，对任何 workflow_id 过滤均不可见（fail-closed）',
     workflow_name VARCHAR(255) NOT NULL DEFAULT ''   COMMENT '工作流名称，用于查询过滤',
+    parent_execution_id VARCHAR(64) NOT NULL DEFAULT '' COMMENT '父执行 ID（rerun 来源或 subworkflow 父执行）；空串 = 根执行',
+    parent_node  VARCHAR(255) NOT NULL DEFAULT ''    COMMENT 'subworkflow 子执行对应的父执行节点名；空串 = 非子工作流',
+    rerun_from   VARCHAR(255) NOT NULL DEFAULT ''    COMMENT 'rerun 起始节点名；空串 = 非 rerun',
     workflow_def JSON         NOT NULL              COMMENT '完整 WorkflowDef JSON',
     params       JSON                               COMMENT '提交时的输入参数 JSON',
     runtime      JSON                               COMMENT '提交时的运行时上下文 JSON',
@@ -44,6 +47,7 @@ CREATE TABLE IF NOT EXISTS xflow_executions (
     updated_at   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     UNIQUE INDEX uk_execution_id (execution_id),
     INDEX idx_namespace_created_at (namespace, created_at),
+    INDEX idx_namespace_parent_created (namespace, parent_execution_id, created_at),
     INDEX idx_namespace_workflow_id_created_at (namespace, workflow_id, created_at),
     INDEX idx_namespace_created_status (namespace, created_at, status, workflow_id),
     INDEX idx_status (status),
@@ -1411,3 +1415,58 @@ END$$
 DELIMITER ;
 CALL xflow_add_node_classification_columns();
 DROP PROCEDURE IF EXISTS xflow_add_node_classification_columns;
+
+-- 父子执行索引列 parent_execution_id / parent_node / rerun_from 与
+-- idx_namespace_parent_created。CREATE TABLE IF NOT EXISTS 对已存在的表是 no-op，
+-- 因此用 INFORMATION_SCHEMA 守卫逐列/逐索引幂等补齐。三列均 NOT NULL DEFAULT ''，
+-- 空串就是"根执行" / "非子工作流" / "非 rerun"，与历史行一致。
+DROP PROCEDURE IF EXISTS xflow_add_execution_parent_columns;
+DELIMITER $$
+CREATE PROCEDURE xflow_add_execution_parent_columns()
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'xflow_executions'
+          AND COLUMN_NAME = 'parent_execution_id'
+    ) THEN
+        ALTER TABLE xflow_executions
+            ADD COLUMN parent_execution_id VARCHAR(64) NOT NULL DEFAULT ''
+                COMMENT '父执行 ID（rerun 来源或 subworkflow 父执行）；空串 = 根执行'
+                AFTER workflow_name;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'xflow_executions'
+          AND COLUMN_NAME = 'parent_node'
+    ) THEN
+        ALTER TABLE xflow_executions
+            ADD COLUMN parent_node VARCHAR(255) NOT NULL DEFAULT ''
+                COMMENT 'subworkflow 子执行对应的父执行节点名；空串 = 非子工作流'
+                AFTER parent_execution_id;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'xflow_executions'
+          AND COLUMN_NAME = 'rerun_from'
+    ) THEN
+        ALTER TABLE xflow_executions
+            ADD COLUMN rerun_from VARCHAR(255) NOT NULL DEFAULT ''
+                COMMENT 'rerun 起始节点名；空串 = 非 rerun'
+                AFTER parent_node;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'xflow_executions'
+          AND INDEX_NAME = 'idx_namespace_parent_created'
+    ) THEN
+        ALTER TABLE xflow_executions
+            ADD INDEX idx_namespace_parent_created (namespace, parent_execution_id, created_at);
+    END IF;
+END$$
+DELIMITER ;
+CALL xflow_add_execution_parent_columns();
+DROP PROCEDURE IF EXISTS xflow_add_execution_parent_columns;
