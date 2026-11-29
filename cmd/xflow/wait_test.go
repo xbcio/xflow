@@ -112,3 +112,20 @@ func TestRunWaitExitStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkflowRunExitStatus(t *testing.T) {
+	testEnv(t)
+	u := waitServerURL(t, "failed")
+	code, _, stderr := runCmd(t, "", "workflow", "run", "wf1", "--api", u, "--exit-status")
+	if code != exitUsage || !strings.Contains(stderr, "--wait") {
+		t.Fatalf("without --wait: code=%d stderr=%s", code, stderr)
+	}
+	code, stdout, stderr := runCmd(t, "", "workflow", "run", "wf1", "--api", u, "--wait", "5s", "--exit-status")
+	if code != exitRunFailed || !strings.Contains(stdout, "failed") {
+		t.Fatalf("failed: code=%d stdout=%s stderr=%s", code, stdout, stderr)
+	}
+	u = waitServerURL(t, "success")
+	if code, _, stderr := runCmd(t, "", "workflow", "run", "wf1", "--api", u, "--wait", "5s", "--exit-status"); code != exitOK {
+		t.Fatalf("success: code=%d stderr=%s", code, stderr)
+	}
+}

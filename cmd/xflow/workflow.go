@@ -545,7 +545,7 @@ func newWorkflowDraftPublishCommand(a *app) *cobra.Command {
 func newWorkflowRunCommand(a *app) *cobra.Command {
 	var entry, inputJSON, paramsJSON, file, version, idempotencyKey string
 	var inputFields, paramFlags []string
-	var testRun bool
+	var testRun, exitStatus bool
 	var wait time.Duration
 	cmd := &cobra.Command{
 		Use:   "run [<wf-id>]",
@@ -584,6 +584,9 @@ still printed and the command exits 6.`,
 
 			if wait < 0 {
 				return usageError("--wait must not be negative", "Omit it for asynchronous submission, or use a positive duration such as 30s.")
+			}
+			if exitStatus && wait <= 0 {
+				return usageError("--exit-status requires a positive --wait", "Add --wait 30s, or use `xflow run wait <id> --exit-status` on an existing execution.")
 			}
 			params := map[string]any{}
 			if paramsJSON != "" {
@@ -689,7 +692,13 @@ still printed and the command exits 6.`,
 				return exitErrorf(exitWaitTimeout, "wait_timeout",
 					"execution %s did not finish within %s", result.ExecutionID, wait)
 			}
-			return a.emit(detail)
+			if err := a.emit(detail); err != nil {
+				return err
+			}
+			if exitStatus {
+				return exitStatusError(string(result.ExecutionID), detail)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&entry, "entry", "", "Entry node name (Invoke mode)")
@@ -701,6 +710,7 @@ still printed and the command exits 6.`,
 	cmd.Flags().StringVarP(&file, "file", "f", "", "Execute an inline definition from a file, or '-' for stdin")
 	cmd.Flags().BoolVar(&testRun, "test", false, "Run with pinned test data")
 	cmd.Flags().DurationVar(&wait, "wait", 0, "Wait up to this duration for a terminal result")
+	cmd.Flags().BoolVar(&exitStatus, "exit-status", false, exitStatusHelp)
 	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Idempotency key for safe retries")
 	return cmd
 }
