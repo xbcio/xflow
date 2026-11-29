@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -69,11 +70,38 @@ func configPath() string {
 	return filepath.Join(dir, "xflow", "config.yaml")
 }
 
-func credentialsPath() string {
+// credentialsPathFor returns the default credentials file for a profile.
+// XFLOW_CREDENTIALS_FILE is an explicit override and is used as-is. Otherwise
+// profile "default" keeps "credentials" and every other profile gets its own
+// "credentials-<profile>" file so logins never overwrite each other.
+func credentialsPathFor(profile string) (string, error) {
 	if v := os.Getenv("XFLOW_CREDENTIALS_FILE"); v != "" {
-		return v
+		return v, nil
 	}
-	return filepath.Join(filepath.Dir(configPath()), "credentials")
+	dir := filepath.Dir(configPath())
+	if profile == "" || profile == "default" {
+		return filepath.Join(dir, "credentials"), nil
+	}
+	if err := validateProfileName(profile); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "credentials-"+profile), nil
+}
+
+// validateProfileName rejects names that cannot be embedded safely in a file
+// name: separators, "..", and anything outside letters, digits, '.', '_', '-'.
+func validateProfileName(name string) error {
+	if name == "" || strings.Contains(name, "..") || strings.HasPrefix(name, ".") {
+		return usageErrf("invalid profile name %q", name)
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+		default:
+			return usageError("invalid profile name "+strconv.Quote(name), "Use letters, digits, '.', '_' and '-' only.")
+		}
+	}
+	return nil
 }
 
 func loadConfig(path string) (*configDocument, error) {

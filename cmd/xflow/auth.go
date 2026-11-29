@@ -48,7 +48,10 @@ point at the credentials file.`,
 			}
 			path := credentialsFile
 			if path == "" {
-				path = credentialsPath()
+				path, err = credentialsPathFor(a.profileName)
+				if err != nil {
+					return err
+				}
 			}
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				return err
@@ -94,12 +97,24 @@ func newAuthLogoutCommand(a *app) *cobra.Command {
 			if values != nil {
 				path = values["token_file"]
 			}
-			if path == "" {
-				path = credentialsPath()
-			}
-			err = os.Remove(path)
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
+			removed := false
+			if path != "" {
+				shared := false
+				for name, other := range doc.Profiles {
+					if name != a.profileName && other["token_file"] == path {
+						shared = true
+						break
+					}
+				}
+				if !shared {
+					err = os.Remove(path)
+					switch {
+					case err == nil:
+						removed = true
+					case !errors.Is(err, os.ErrNotExist):
+						return err
+					}
+				}
 			}
 			if values != nil {
 				delete(values, "token_file")
@@ -107,7 +122,7 @@ func newAuthLogoutCommand(a *app) *cobra.Command {
 			if err := a.persistConfig(); err != nil {
 				return err
 			}
-			return a.emit(map[string]any{"logged_out": true, "profile": a.profileName})
+			return a.emit(map[string]any{"logged_out": true, "profile": a.profileName, "removed_file": removed})
 		},
 	}
 }
