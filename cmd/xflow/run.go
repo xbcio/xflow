@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -318,6 +319,13 @@ still prints the execution id and exits 6.`,
 	return cmd
 }
 
+// waitRetryBackoff is the initial and maximum sleep between retries of a
+// transient wait failure. Tests shorten it.
+var (
+	waitRetryInitial = time.Second
+	waitRetryMax     = 10 * time.Second
+)
+
 // waitForRun long-polls the wait route. Each request is bounded by the
 // remaining budget and at most the server's 10-minute hold cap.
 func (a *app) waitForRun(cmd *cobra.Command, runID string, timeout time.Duration, until string) (any, bool, error) {
@@ -327,6 +335,7 @@ func (a *app) waitForRun(cmd *cobra.Command, runID string, timeout time.Duration
 	}
 	client.requestTimeout = 0 // this helper owns the budget
 	deadline := time.Now().Add(timeout)
+	backoff := waitRetryInitial
 	for {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
@@ -349,8 +358,31 @@ func (a *app) waitForRun(cmd *cobra.Command, runID string, timeout time.Duration
 			if time.Now().After(deadline) {
 				return nil, true, nil
 			}
-			return nil, false, err
+			// A transient failure (5xx, network) must not forfeit the rest of
+			// the wait budget: back off and poll again until the deadline.
+			var cliErr *cliError
+			if !errors.As(err, &cliErr) || !cliErr.Retryable {
+				return nil, false, err
+			}
+			sleep := backoff
+			if left := time.Until(deadline); sleep > left {
+				sleep = left
+			}
+			if sleep > 0 {
+				timer := time.NewTimer(sleep)
+				select {
+				case <-cmd.Context().Done():
+					timer.Stop()
+					return nil, false, fromRemoteError(cmd.Context().Err())
+				case <-timer.C:
+				}
+			}
+			if backoff *= 2; backoff > waitRetryMax {
+				backoff = waitRetryMax
+			}
+			continue
 		}
+		backoff = waitRetryInitial
 		if status == 202 {
 			continue
 		}

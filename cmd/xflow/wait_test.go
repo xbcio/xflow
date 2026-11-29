@@ -1,0 +1,67 @@
+package main
+
+import (
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func fastWaitBackoff(t *testing.T) {
+	t.Helper()
+	oldInitial, oldMax := waitRetryInitial, waitRetryMax
+	waitRetryInitial, waitRetryMax = 5*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { waitRetryInitial, waitRetryMax = oldInitial, oldMax })
+}
+
+func TestWaitForRunRetriesTransientError(t *testing.T) {
+	testEnv(t)
+	fastWaitBackoff(t)
+	var calls atomic.Int32
+	srv := serverWithToken(t, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			writeErrorEnvelope(w, http.StatusServiceUnavailable, "unavailable", "try later")
+			return
+		}
+		writeEnvelope(w, 200, map[string]any{"execution_id": "run-1", "status": "success"})
+	})
+	code, stdout, stderr := runCmd(t, "", "run", "wait", "run-1", "--api", srv.URL, "--timeout", "10s")
+	if code != exitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	if calls.Load() != 2 || !strings.Contains(stdout, "success") {
+		t.Fatalf("calls=%d stdout=%s", calls.Load(), stdout)
+	}
+}
+
+func TestWaitForRunDoesNotRetryPermanentError(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   int
+	}{{http.StatusBadRequest, exitUsage}, {http.StatusNotFound, exitNotFound}} {
+		testEnv(t)
+		fastWaitBackoff(t)
+		var calls atomic.Int32
+		srv := serverWithToken(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			writeErrorEnvelope(w, tc.status, "bad", "nope")
+		})
+		code, _, stderr := runCmd(t, "", "run", "wait", "run-1", "--api", srv.URL, "--timeout", "10s")
+		if code != tc.code || calls.Load() != 1 {
+			t.Fatalf("status %d: code=%d calls=%d stderr=%s", tc.status, code, calls.Load(), stderr)
+		}
+	}
+}
+
+func TestWaitForRunTimesOutWhileRetrying(t *testing.T) {
+	testEnv(t)
+	fastWaitBackoff(t)
+	srv := serverWithToken(t, func(w http.ResponseWriter, r *http.Request) {
+		writeErrorEnvelope(w, http.StatusServiceUnavailable, "unavailable", "down")
+	})
+	code, stdout, _ := runCmd(t, "", "run", "wait", "run-1", "--api", srv.URL, "--timeout", "100ms")
+	if code != exitWaitTimeout || !strings.Contains(stdout, "timed_out") {
+		t.Fatalf("code=%d stdout=%s", code, stdout)
+	}
+}
