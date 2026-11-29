@@ -400,12 +400,26 @@ explicit output format is a usage error.`,
 				return fromRemoteError(err)
 			}
 			encoder := json.NewEncoder(a.stdout)
+			var lastID string
+			terminal := false
 			for event := range events {
+				lastID = event.ID
 				if err := encoder.Encode(event); err != nil {
 					return &cliError{Code: exitServer, Kind: "output_error", Message: "write event: " + err.Error(), Cause: err}
 				}
 				if event.IsTerminalExecution() {
+					terminal = true
 					break
+				}
+			}
+			// A closed channel with no terminal event and no signal means the
+			// stream dropped; exiting 0 would read as "execution finished".
+			if !terminal && ctx.Err() == nil {
+				return &cliError{
+					Code: exitServer, Kind: "stream_interrupted", Retryable: true,
+					Message: "event stream ended before the execution reached a terminal status",
+					Details: map[string]any{"last_event_id": lastID},
+					Hint:    "Reconnect with `xflow run watch <id> --last-event-id <last_event_id>`.",
 				}
 			}
 			return nil

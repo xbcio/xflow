@@ -55,3 +55,24 @@ func TestRunWatchRejectsNonJSONLOutput(t *testing.T) {
 		t.Fatalf("stderr = %s, want a jsonl hint", stderr)
 	}
 }
+
+func TestRunWatchStreamEndingWithoutTerminalIsInterrupted(t *testing.T) {
+	testEnv(t)
+	srv := serverWithToken(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, "id: 7-0\nevent: node.claimed\ndata: {\"id\":\"7-0\",\"type\":\"node.claimed\",\"execution_id\":\"run-1\",\"node\":\"start\",\"status\":\"running\",\"attempt\":1,\"timestamp\":\"2026-08-15T12:00:00Z\"}\n\n")
+	})
+	code, _, stderr := runCmd(t, "", "run", "watch", "run-1", "--api", srv.URL, "-o", "jsonl")
+	if code != exitServer {
+		t.Fatalf("code=%d, want %d; stderr=%s", code, exitServer, stderr)
+	}
+	env := mustJSON(t, strings.TrimSpace(stderr))
+	if env["code"] != "stream_interrupted" || env["retryable"] != true {
+		t.Fatalf("stderr=%s", stderr)
+	}
+	details, _ := env["details"].(map[string]any)
+	if details["last_event_id"] != "7-0" {
+		t.Fatalf("details=%v, want last_event_id 7-0", details)
+	}
+}
