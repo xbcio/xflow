@@ -195,7 +195,7 @@ func commandSchema(cmd *cobra.Command) map[string]any {
 	collectFlags(cmd.Root().PersistentFlags(), properties, &required)
 	schema := map[string]any{
 		"$schema":     "https://json-schema.org/draft/2020-12/schema",
-		"title":       "xflow " + commandPath(cmd),
+		"title":       commandPath(cmd),
 		"description": firstNonEmpty(cmd.Long, cmd.Short),
 		"type":        "object",
 		"properties":  properties,
