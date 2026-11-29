@@ -65,3 +65,50 @@ func TestWaitForRunTimesOutWhileRetrying(t *testing.T) {
 		t.Fatalf("code=%d stdout=%s", code, stdout)
 	}
 }
+
+func waitServerURL(t *testing.T, status string) string {
+	t.Helper()
+	srv := serverWithToken(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/execute"):
+			writeEnvelope(w, 201, map[string]any{"execution_id": "run-1", "status": "queued"})
+		case strings.HasSuffix(r.URL.Path, "/wait"):
+			writeEnvelope(w, 200, map[string]any{"execution_id": "run-1", "status": status})
+		default:
+			writeErrorEnvelope(w, 404, "not_found", "missing")
+		}
+	})
+	return srv.URL
+}
+
+func TestRunWaitExitStatus(t *testing.T) {
+	cases := []struct {
+		name   string
+		status string
+		args   []string
+		want   int
+	}{
+		{"failed", "failed", nil, exitRunFailed},
+		{"canceled", "canceled", nil, exitRunFailed},
+		{"timeout", "timeout", nil, exitRunFailed},
+		{"success", "success", nil, exitOK},
+		{"suspended is not a failure", "running", []string{"--until", "suspended"}, exitOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			testEnv(t)
+			u := waitServerURL(t, tc.status)
+			args := append([]string{"run", "wait", "run-1", "--api", u, "--exit-status"}, tc.args...)
+			code, stdout, stderr := runCmd(t, "", args...)
+			if code != tc.want {
+				t.Fatalf("code=%d want %d stderr=%s", code, tc.want, stderr)
+			}
+			if !strings.Contains(stdout, tc.status) {
+				t.Fatalf("stdout=%s", stdout)
+			}
+			if tc.want == exitRunFailed && !strings.Contains(stderr, "execution_not_successful") {
+				t.Fatalf("stderr=%s", stderr)
+			}
+		})
+	}
+}

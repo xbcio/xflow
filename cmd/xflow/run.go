@@ -304,19 +304,34 @@ still prints the execution id and exits 6.`,
 				return err
 			}
 			if exitStatus {
-				if m, ok := detail.(map[string]any); ok {
-					if status, _ := m["status"].(string); status != "" && status != string(types.ExecutionStatusSuccess) {
-						return exitErrorf(exitServer, "execution_not_successful", "execution %s finished with status %s", args[0], status)
-					}
-				}
+				return exitStatusError(args[0], detail)
 			}
 			return nil
 		},
 	}
 	cmd.Flags().DurationVar(&timeout, "timeout", 60*time.Second, "Total wait budget")
 	cmd.Flags().StringVar(&until, "until", "terminal", "Return condition: terminal or suspended")
-	cmd.Flags().BoolVar(&exitStatus, "exit-status", false, "Exit non-zero when the execution did not succeed")
+	cmd.Flags().BoolVar(&exitStatus, "exit-status", false, exitStatusHelp)
 	return cmd
+}
+
+// exitStatusHelp is the shared --exit-status help text.
+const exitStatusHelp = "Exit 9 when the execution ended in a terminal non-success status (failed, canceled, timeout)"
+
+// exitStatusError implements --exit-status for run wait and workflow run
+// --wait. Only a terminal non-success status is a failure: a non-terminal
+// status, such as a suspended run returned by --until suspended, is not.
+func exitStatusError(runID string, detail any) error {
+	m, ok := detail.(map[string]any)
+	if !ok {
+		return nil
+	}
+	status, _ := m["status"].(string)
+	st := types.ExecutionStatus(status)
+	if !types.IsTerminalExecutionStatus(st) || st == types.ExecutionStatusSuccess {
+		return nil
+	}
+	return exitErrorf(exitRunFailed, "execution_not_successful", "execution %s finished with status %s", runID, status)
 }
 
 // waitRetryBackoff is the initial and maximum sleep between retries of a

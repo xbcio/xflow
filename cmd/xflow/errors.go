@@ -22,6 +22,10 @@ const (
 	exitWaitTimeout = 6
 	exitRateLimited = 7
 	exitStateDrift  = 8
+	// exitRunFailed means the execution ended in a terminal non-success status
+	// (failed, canceled, timeout) under --exit-status. Exit 1 stays reserved for
+	// server errors.
+	exitRunFailed = 9
 )
 
 // cliError is the single error shape every command returns. It carries the
