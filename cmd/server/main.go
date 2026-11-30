@@ -39,6 +39,7 @@ import (
 
 	"github.com/xbcio/xflow/backend/providers/distributed"
 	"github.com/xbcio/xflow/engine"
+	"github.com/xbcio/xflow/ext/native"
 	"github.com/xbcio/xflow/namespace"
 	// Blank import: the server compiles, validates and (A6) describes workflows
 	// against the builtin node types, so it links them explicitly rather than
@@ -1090,6 +1091,14 @@ func buildServerOptions(cfg serverConfig, deps serverDeps) []xflowsdk.ServerOpti
 		xflowsdk.WithServerDiagnosticSnapshots(cfg.diagnosticSnapshots),
 		xflowsdk.WithServerResumeCallbackKey(deps.resumeCallbackKey),
 		xflowsdk.WithServerPublicBaseURL(cfg.publicBaseURL),
+		// POST /v1/artifacts?kind=native checks the ELF header before storing.
+		// Registering the validator only makes the kind available; uploading
+		// still needs a principal holding artifact.native.write.
+		xflowsdk.WithServerArtifactValidator(apiserver.ArtifactKindNative, native.ValidateELFHeader),
+		// xflow.native executes only on runners with a sandbox. The server
+		// declares its descriptor so the type is listed and its params are
+		// validated, without registering the handler or needing a sandbox.
+		xflowsdk.WithServerNodeDescriptors(native.Descriptors()...),
 	}
 	if cfg.enableRunnerMetricsProxy {
 		serverOpts = append(serverOpts, xflowsdk.WithServerRunnerMetricsProxy())
