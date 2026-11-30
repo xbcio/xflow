@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/xbcio/xflow/engine"
@@ -78,6 +79,7 @@ type Runner struct {
 	// credentialPolicyResolver overrides credentialPolicies when set.
 	credentialPolicyResolver func(namespace namespace.Namespace, name string) *types.CredentialPolicy
 	artifactCode             func(ctx context.Context, digest string) ([]byte, error)
+	artifactStream           func(ctx context.Context, digest string, w io.Writer) error
 	timeoutObserver          TimeoutObserver
 	// tracer instruments in-process task attempts with xflow.local.task. Nil
 	// (the default) means no local span: the embedded dispatcher and the
@@ -210,6 +212,14 @@ func WithArtifactCodeResolver(fn func(ctx context.Context, digest string) ([]byt
 	return func(r *Runner) { r.artifactCode = fn }
 }
 
+// WithArtifactStreamResolver installs a resolver that streams large artifacts
+// (native binaries up to store.MaxLargeArtifactBytes) by digest into a writer.
+// It is the streaming counterpart of WithArtifactCodeResolver: handlers read
+// it through Input.ArtifactStream so the bytes never exist as one slice.
+func WithArtifactStreamResolver(fn func(ctx context.Context, digest string, w io.Writer) error) RunnerOption {
+	return func(r *Runner) { r.artifactStream = fn }
+}
+
 // WithTimeoutObserver installs an observer for node execution timeout and
 // duration events. nil or unset leaves the runner with a no-op observer so
 // existing behaviour (no metrics) is byte-identical. The observer must be
@@ -329,6 +339,9 @@ func (r *Runner) execute(ctx context.Context, lease *engine.TaskLease) (result e
 	}
 	if r.artifactCode != nil && input != nil {
 		input.SetArtifactCodeResolver(r.artifactCode)
+	}
+	if r.artifactStream != nil && input != nil {
+		input.SetArtifactStreamResolver(r.artifactStream)
 	}
 	// Evaluate ${{ }} and {{ }} templates in non-exempt parameters. This runs
 	// BEFORE the SuspendingHandler branch so both the normal Execute path and
