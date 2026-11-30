@@ -2,6 +2,8 @@ package types
 
 import (
 	"context"
+	"errors"
+	"io"
 	"time"
 
 	"github.com/xbcio/xflow/namespace"
@@ -140,6 +142,10 @@ type Input struct {
 	// Execute so ScriptNode can load code from the artifact store rather than
 	// requiring it inline in parameters.
 	artifactCode func(ctx context.Context, digest string) ([]byte, error)
+
+	// artifactStream streams an artifact into a writer without materialising it
+	// as one []byte. See ArtifactStream.
+	artifactStream ArtifactStreamFunc
 }
 
 // Credential returns the credential values for the given name.
@@ -218,6 +224,40 @@ func (n *Input) HasArtifactResolver() bool {
 // digest. Called by the runner or embedded dispatcher before Execute.
 func (n *Input) SetArtifactCodeResolver(fn func(ctx context.Context, digest string) ([]byte, error)) {
 	n.artifactCode = fn
+}
+
+// ArtifactStreamFunc streams the artifact identified by digest into w. On any
+// error, including a digest mismatch detected at the end of the stream, the
+// bytes already written to w are invalid and the caller must discard them.
+type ArtifactStreamFunc func(ctx context.Context, digest string, w io.Writer) error
+
+// ArtifactStream streams a (possibly large) artifact by digest into w. It is
+// the large-artifact counterpart of ArtifactCode: the bytes never exist as one
+// slice in memory. Returns ErrArtifactStreamUnavailable when no resolver is
+// configured. If an error is returned, w may hold partial or unverified bytes
+// and the caller must discard them.
+func (n *Input) ArtifactStream(ctx context.Context, digest string, w io.Writer) error {
+	if n.artifactStream == nil {
+		return ErrArtifactStreamUnavailable
+	}
+	return n.artifactStream(ctx, digest, w)
+}
+
+// ErrArtifactStreamUnavailable is returned by Input.ArtifactStream when no
+// stream resolver was injected.
+var ErrArtifactStreamUnavailable = errors.New("artifact stream resolver not configured")
+
+// HasArtifactStream reports whether a stream resolver was injected. Like
+// HasArtifactResolver, handlers that cache what they resolved must check it
+// before consulting the cache.
+func (n *Input) HasArtifactStream() bool {
+	return n.artifactStream != nil
+}
+
+// SetArtifactStreamResolver sets the function that streams artifacts by
+// digest. Called by the runner or embedded dispatcher before Execute.
+func (n *Input) SetArtifactStreamResolver(fn func(ctx context.Context, digest string, w io.Writer) error) {
+	n.artifactStream = fn
 }
 
 // Output is the result produced by a node handler.
