@@ -714,3 +714,96 @@ describe("inspector 运行 tab", () => {
     expect((within(panel).getByRole("button", { name: "打开子执行" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
+
+describe("run re-entry and stale results", () => {
+  type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (reason: unknown) => void };
+  const deferred = <T,>(): Deferred<T> => {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+  const runButton = () => screen.getByRole("button", { name: "运行工作流" });
+  const done: RuntimeSnapshot = { status: "success", nodes: {} };
+  const otherWorkflow: WorkflowDef = { ...workflow, id: "wf-other", name: "Other" };
+
+  it("sends one onRun for a double press that lands before the first render", async () => {
+    const pending = deferred<RuntimeSnapshot>();
+    const onRun = vi.fn(() => pending.promise);
+    render(<XFlowEditor onRun={onRun} value={workflow} />);
+
+    // One act: the disabled state of the first press never reaches the DOM.
+    act(() => {
+      fireEvent.click(runButton());
+      fireEvent.click(runButton());
+    });
+
+    expect(onRun).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      pending.resolve(done);
+    });
+    expect(screen.getAllByText("运行完成").length).toBeGreaterThan(0);
+  });
+
+  it("ignores a node run while a workflow run is pending, and accepts one afterwards", async () => {
+    const pending = deferred<RuntimeSnapshot>();
+    const onRun = vi.fn(() => pending.promise);
+    const onRunNode = vi.fn(async () => done);
+    render(<XFlowEditor onRun={onRun} onRunNode={onRunNode} value={workflow} />);
+    const node = document.querySelector<HTMLElement>('.xflow-preview-node__select[aria-label^="approve 节点 "]');
+    if (!node) throw new Error("canvas node approve not found");
+    fireEvent.click(node);
+    const panel = screen.getByRole("region", { name: /^(属性|工作流设置)$/ });
+    const nodeRun = within(panel).getByRole("button", { name: "测试此节点" });
+
+    act(() => {
+      fireEvent.click(runButton());
+      fireEvent.click(nodeRun);
+    });
+
+    expect(onRun).toHaveBeenCalledTimes(1);
+    expect(onRunNode).not.toHaveBeenCalled();
+    await act(async () => {
+      pending.resolve(done);
+    });
+    fireEvent.click(within(screen.getByRole("region", { name: /^(属性|工作流设置)$/ })).getByRole("button", { name: "测试此节点" }));
+    await waitFor(() => expect(onRunNode).toHaveBeenCalledTimes(1));
+  });
+
+  it("drops a run result that resolves after the host replaced the value", async () => {
+    const pending = deferred<RuntimeSnapshot>();
+    const onRun = vi.fn(() => pending.promise);
+    const { rerender } = render(<XFlowEditor onRun={onRun} value={workflow} />);
+    fireEvent.click(runButton());
+    expect(onRun).toHaveBeenCalledTimes(1);
+
+    rerender(<XFlowEditor onRun={onRun} value={otherWorkflow} />);
+    await act(async () => {
+      pending.resolve({ status: "failed", nodes: {} });
+    });
+
+    expect(screen.queryByText("运行失败")).toBeNull();
+    expect(screen.queryByText("运行完成")).toBeNull();
+    // The flag still cleared, so the new workflow can run.
+    await waitFor(() => expect((runButton() as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it("drops a run rejection that arrives after the host replaced the value", async () => {
+    const pending = deferred<RuntimeSnapshot>();
+    const onRun = vi.fn(() => pending.promise);
+    const { rerender } = render(<XFlowEditor onRun={onRun} value={workflow} />);
+    fireEvent.click(runButton());
+
+    rerender(<XFlowEditor onRun={onRun} value={otherWorkflow} />);
+    await act(async () => {
+      pending.reject(new Error("boom-stale"));
+    });
+
+    expect(screen.queryByText("运行失败")).toBeNull();
+    expect(screen.queryByText(/boom-stale/)).toBeNull();
+    await waitFor(() => expect((runButton() as HTMLButtonElement).disabled).toBe(false));
+  });
+});
