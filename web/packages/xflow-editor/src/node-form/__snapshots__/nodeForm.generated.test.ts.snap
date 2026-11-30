@@ -387,14 +387,254 @@ exports[`A6-generated node-types fixture > xflow.browser.cdp@1 snapshot 1`] = `
         },
         "type": "ExpressionInput",
       },
-      "f.parameters.harvest:control": {
+      "f.parameters.harvest.cookie_name_exclude_prefixes": {
         "props": {
-          "label": "Harvest Rules",
+          "expect": {
+            "item": "string",
+            "type": "array",
+          },
+          "fxToggle": true,
+          "label": "cookie_name_exclude_prefixes",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/harvest/cookie_name_exclude_prefixes",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.harvest.cookie_name_exclude_prefixes:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.harvest.cookie_name_exclude_prefixes:control": {
+        "props": {
+          "label": "cookie_name_exclude_prefixes",
+          "value": {
+            "$bindState": "/parameters/harvest/cookie_name_exclude_prefixes",
+          },
+        },
+        "type": "Tags",
+      },
+      "f.parameters.harvest.cookie_urls": {
+        "props": {
+          "expect": {
+            "item": "string",
+            "type": "array",
+          },
+          "fxToggle": true,
+          "label": "cookie_urls",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/harvest/cookie_urls",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.harvest.cookie_urls:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.harvest.cookie_urls:control": {
+        "props": {
+          "label": "cookie_urls",
+          "value": {
+            "$bindState": "/parameters/harvest/cookie_urls",
+          },
+        },
+        "type": "Tags",
+      },
+      "f.parameters.harvest.header_exclude": {
+        "props": {
+          "expect": {
+            "item": "string",
+            "type": "array",
+          },
+          "fxToggle": true,
+          "label": "header_exclude",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/harvest/header_exclude",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.harvest.header_exclude:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.harvest.header_exclude:control": {
+        "props": {
+          "label": "header_exclude",
+          "value": {
+            "$bindState": "/parameters/harvest/header_exclude",
+          },
+        },
+        "type": "Tags",
+      },
+      "f.parameters.harvest.request_scope": {
+        "props": {
+          "expect": {
+            "type": "object",
+          },
+          "fxToggle": true,
+          "label": "request_scope",
+          "labelPlacement": "top",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/harvest/request_scope",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.harvest.request_scope:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.harvest.request_scope.api_path_patterns": {
+        "props": {
+          "expect": {
+            "item": "string",
+            "type": "array",
+          },
+          "fxToggle": true,
+          "label": "api_path_patterns",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/harvest/request_scope/api_path_patterns",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.harvest.request_scope.api_path_patterns:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.harvest.request_scope.api_path_patterns:control": {
+        "props": {
+          "label": "api_path_patterns",
+          "value": {
+            "$bindState": "/parameters/harvest/request_scope/api_path_patterns",
+          },
+        },
+        "type": "Tags",
+      },
+      "f.parameters.harvest.request_scope.host": {
+        "props": {
+          "expect": {
+            "type": "string",
+          },
+          "fxToggle": true,
+          "label": "host",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/harvest/request_scope/host",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.harvest.request_scope.host:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.harvest.request_scope.host:control": {
+        "props": {
+          "label": "host",
+          "value": {
+            "$bindState": "/parameters/harvest/request_scope/host",
+          },
+        },
+        "type": "Input",
+      },
+      "f.parameters.harvest.request_scope.skip_suffixes": {
+        "props": {
+          "expect": {
+            "item": "string",
+            "type": "array",
+          },
+          "fxToggle": true,
+          "label": "skip_suffixes",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/harvest/request_scope/skip_suffixes",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.harvest.request_scope.skip_suffixes:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.harvest.request_scope.skip_suffixes:control": {
+        "props": {
+          "label": "skip_suffixes",
+          "value": {
+            "$bindState": "/parameters/harvest/request_scope/skip_suffixes",
+          },
+        },
+        "type": "Tags",
+      },
+      "f.parameters.harvest.request_scope.whole_host_match": {
+        "props": {
+          "expect": {
+            "type": "boolean",
+          },
+          "fxToggle": true,
+          "label": "whole_host_match",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/harvest/request_scope/whole_host_match",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.harvest.request_scope.whole_host_match:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.harvest.request_scope.whole_host_match:control": {
+        "props": {
+          "label": "whole_host_match",
+          "value": {
+            "$bindState": "/parameters/harvest/request_scope/whole_host_match",
+          },
+        },
+        "type": "Switch",
+      },
+      "f.parameters.harvest.request_scope:control": {
+        "children": [
+          "f.parameters.harvest.request_scope.host",
+          "f.parameters.harvest.request_scope.skip_suffixes",
+          "f.parameters.harvest.request_scope.api_path_patterns",
+          "f.parameters.harvest.request_scope.whole_host_match",
+        ],
+        "props": {
+          "value": {
+            "$bindState": "/parameters/harvest/request_scope",
+          },
+        },
+        "type": "ObjectGroup",
+      },
+      "f.parameters.harvest:control": {
+        "children": [
+          "f.parameters.harvest.cookie_urls",
+          "f.parameters.harvest.cookie_name_exclude_prefixes",
+          "f.parameters.harvest.header_exclude",
+          "f.parameters.harvest.request_scope",
+        ],
+        "props": {
           "value": {
             "$bindState": "/parameters/harvest",
           },
         },
-        "type": "JsonEditor",
+        "type": "ObjectGroup",
       },
       "f.parameters.plan": {
         "props": {
@@ -416,14 +656,310 @@ exports[`A6-generated node-types fixture > xflow.browser.cdp@1 snapshot 1`] = `
         },
         "type": "ExpressionInput",
       },
-      "f.parameters.plan:control": {
+      "f.parameters.plan.fallback": {
         "props": {
-          "label": "Navigation Plan",
+          "expect": {
+            "type": "object",
+          },
+          "fxToggle": true,
+          "label": "fallback",
+          "labelPlacement": "top",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/plan/fallback",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.plan.fallback:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.plan.fallback.navigate_to_root": {
+        "props": {
+          "expect": {
+            "type": "boolean",
+          },
+          "fxToggle": true,
+          "label": "navigate_to_root",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/plan/fallback/navigate_to_root",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.plan.fallback.navigate_to_root:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.plan.fallback.navigate_to_root:control": {
+        "props": {
+          "label": "navigate_to_root",
+          "value": {
+            "$bindState": "/parameters/plan/fallback/navigate_to_root",
+          },
+        },
+        "type": "Switch",
+      },
+      "f.parameters.plan.fallback.reload": {
+        "props": {
+          "expect": {
+            "type": "boolean",
+          },
+          "fxToggle": true,
+          "label": "reload",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/plan/fallback/reload",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.plan.fallback.reload:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.plan.fallback.reload:control": {
+        "props": {
+          "label": "reload",
+          "value": {
+            "$bindState": "/parameters/plan/fallback/reload",
+          },
+        },
+        "type": "Switch",
+      },
+      "f.parameters.plan.fallback.settle_ms": {
+        "props": {
+          "expect": {
+            "type": "number",
+          },
+          "fxToggle": true,
+          "label": "settle_ms",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/plan/fallback/settle_ms",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.plan.fallback.settle_ms:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.plan.fallback.settle_ms:control": {
+        "props": {
+          "label": "settle_ms",
+          "value": {
+            "$bindState": "/parameters/plan/fallback/settle_ms",
+          },
+        },
+        "type": "InputNumber",
+      },
+      "f.parameters.plan.fallback:control": {
+        "children": [
+          "f.parameters.plan.fallback.navigate_to_root",
+          "f.parameters.plan.fallback.reload",
+          "f.parameters.plan.fallback.settle_ms",
+        ],
+        "props": {
+          "value": {
+            "$bindState": "/parameters/plan/fallback",
+          },
+        },
+        "type": "ObjectGroup",
+      },
+      "f.parameters.plan.navigate": {
+        "props": {
+          "expect": {
+            "type": "object",
+          },
+          "fxToggle": true,
+          "label": "navigate",
+          "labelPlacement": "top",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/plan/navigate",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.plan.navigate:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.plan.navigate.settle_ms": {
+        "props": {
+          "expect": {
+            "type": "number",
+          },
+          "fxToggle": true,
+          "label": "settle_ms",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/plan/navigate/settle_ms",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.plan.navigate.settle_ms:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.plan.navigate.settle_ms:control": {
+        "props": {
+          "label": "settle_ms",
+          "value": {
+            "$bindState": "/parameters/plan/navigate/settle_ms",
+          },
+        },
+        "type": "InputNumber",
+      },
+      "f.parameters.plan.navigate.wait_selector": {
+        "props": {
+          "expect": {
+            "type": "string",
+          },
+          "fxToggle": true,
+          "label": "wait_selector",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/plan/navigate/wait_selector",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.plan.navigate.wait_selector:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.plan.navigate.wait_selector:control": {
+        "props": {
+          "label": "wait_selector",
+          "value": {
+            "$bindState": "/parameters/plan/navigate/wait_selector",
+          },
+        },
+        "type": "Input",
+      },
+      "f.parameters.plan.navigate:control": {
+        "children": [
+          "f.parameters.plan.navigate.wait_selector",
+          "f.parameters.plan.navigate.settle_ms",
+        ],
+        "props": {
+          "value": {
+            "$bindState": "/parameters/plan/navigate",
+          },
+        },
+        "type": "ObjectGroup",
+      },
+      "f.parameters.plan.retries": {
+        "props": {
+          "expect": {
+            "type": "number",
+          },
+          "fxToggle": true,
+          "label": "retries",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/plan/retries",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.plan.retries:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.plan.retries:control": {
+        "props": {
+          "label": "retries",
+          "value": {
+            "$bindState": "/parameters/plan/retries",
+          },
+        },
+        "type": "InputNumber",
+      },
+      "f.parameters.plan.retry_backoff_ms": {
+        "props": {
+          "expect": {
+            "type": "number",
+          },
+          "fxToggle": true,
+          "label": "retry_backoff_ms",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/plan/retry_backoff_ms",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.plan.retry_backoff_ms:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.plan.retry_backoff_ms:control": {
+        "props": {
+          "label": "retry_backoff_ms",
+          "value": {
+            "$bindState": "/parameters/plan/retry_backoff_ms",
+          },
+        },
+        "type": "InputNumber",
+      },
+      "f.parameters.plan.retry_on": {
+        "props": {
+          "expect": {
+            "item": "string",
+            "type": "array",
+          },
+          "fxToggle": true,
+          "label": "retry_on",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/plan/retry_on",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.plan.retry_on:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.plan.retry_on:control": {
+        "props": {
+          "label": "retry_on",
+          "value": {
+            "$bindState": "/parameters/plan/retry_on",
+          },
+        },
+        "type": "Tags",
+      },
+      "f.parameters.plan:control": {
+        "children": [
+          "f.parameters.plan.navigate",
+          "f.parameters.plan.fallback",
+          "f.parameters.plan.retries",
+          "f.parameters.plan.retry_backoff_ms",
+          "f.parameters.plan.retry_on",
+        ],
+        "props": {
           "value": {
             "$bindState": "/parameters/plan",
           },
         },
-        "type": "JsonEditor",
+        "type": "ObjectGroup",
       },
       "f.parameters.seed_cookies": {
         "props": {
@@ -606,14 +1142,102 @@ exports[`A6-generated node-types fixture > xflow.browser.cdp@1 snapshot 1`] = `
         },
         "type": "ExpressionInput",
       },
-      "f.parameters.ttl:control": {
+      "f.parameters.ttl.credential_ttl_cap_ms": {
         "props": {
-          "label": "TTL Rules",
+          "expect": {
+            "type": "number",
+          },
+          "fxToggle": true,
+          "label": "credential_ttl_cap_ms",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/ttl/credential_ttl_cap_ms",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.ttl.credential_ttl_cap_ms:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.ttl.credential_ttl_cap_ms:control": {
+        "props": {
+          "label": "credential_ttl_cap_ms",
+          "value": {
+            "$bindState": "/parameters/ttl/credential_ttl_cap_ms",
+          },
+        },
+        "type": "InputNumber",
+      },
+      "f.parameters.ttl.early_expire_min_ms": {
+        "props": {
+          "expect": {
+            "type": "number",
+          },
+          "fxToggle": true,
+          "label": "early_expire_min_ms",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/ttl/early_expire_min_ms",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.ttl.early_expire_min_ms:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.ttl.early_expire_min_ms:control": {
+        "props": {
+          "label": "early_expire_min_ms",
+          "value": {
+            "$bindState": "/parameters/ttl/early_expire_min_ms",
+          },
+        },
+        "type": "InputNumber",
+      },
+      "f.parameters.ttl.early_expire_ratio": {
+        "props": {
+          "expect": {
+            "type": "number",
+          },
+          "fxToggle": true,
+          "label": "early_expire_ratio",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/ttl/early_expire_ratio",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.ttl.early_expire_ratio:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.ttl.early_expire_ratio:control": {
+        "props": {
+          "label": "early_expire_ratio",
+          "value": {
+            "$bindState": "/parameters/ttl/early_expire_ratio",
+          },
+        },
+        "type": "InputNumber",
+      },
+      "f.parameters.ttl:control": {
+        "children": [
+          "f.parameters.ttl.early_expire_ratio",
+          "f.parameters.ttl.early_expire_min_ms",
+          "f.parameters.ttl.credential_ttl_cap_ms",
+        ],
+        "props": {
           "value": {
             "$bindState": "/parameters/ttl",
           },
         },
-        "type": "JsonEditor",
+        "type": "ObjectGroup",
       },
       "form": {
         "children": [
@@ -1094,13 +1718,56 @@ exports[`A6-generated node-types fixture > xflow.end@1 snapshot 1`] = `
 {
   "spec": {
     "elements": {
+      "f.parameters.output": {
+        "props": {
+          "description": "Final output object. Template-evaluable; when omitted the upstream $input is passed through.",
+          "expect": {
+            "type": "object",
+          },
+          "fxToggle": true,
+          "label": "Output",
+          "labelPlacement": "top",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/output",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.output:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.output:control": {
+        "props": {
+          "label": "Output",
+          "value": {
+            "$bindState": "/parameters/output",
+          },
+        },
+        "type": "JsonEditor",
+      },
       "form": {
-        "children": [],
+        "children": [
+          "g.type.default",
+        ],
         "props": {
           "descriptionPlacement": "auto",
           "layout": "horizontal",
         },
         "type": "Form",
+      },
+      "g.type.default": {
+        "children": [
+          "f.parameters.output",
+        ],
+        "props": {
+          "collapsible": true,
+          "headerStatus": "errors",
+          "title": "参数",
+        },
+        "type": "FieldGroup",
       },
     },
     "minor": 0,
@@ -1389,14 +2056,76 @@ exports[`A6-generated node-types fixture > xflow.grpc@1 snapshot 1`] = `
         },
         "type": "ExpressionInput",
       },
-      "f.parameters.options:control": {
+      "f.parameters.options.timeout": {
         "props": {
-          "label": "Options",
+          "description": "Dial/call timeout as a Go duration string",
+          "expect": {
+            "type": "string",
+          },
+          "fxToggle": true,
+          "label": "Timeout",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/options/timeout",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.options.timeout:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.options.timeout:control": {
+        "props": {
+          "label": "Timeout",
+          "unit": "string",
+          "value": {
+            "$bindState": "/parameters/options/timeout",
+          },
+        },
+        "type": "DurationInput",
+      },
+      "f.parameters.options.tls": {
+        "props": {
+          "description": "Use TLS transport credentials",
+          "expect": {
+            "type": "boolean",
+          },
+          "fxToggle": true,
+          "label": "TLS",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/options/tls",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.options.tls:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.options.tls:control": {
+        "props": {
+          "label": "TLS",
+          "value": {
+            "$bindState": "/parameters/options/tls",
+          },
+        },
+        "type": "Switch",
+      },
+      "f.parameters.options:control": {
+        "children": [
+          "f.parameters.options.timeout",
+          "f.parameters.options.tls",
+        ],
+        "props": {
           "value": {
             "$bindState": "/parameters/options",
           },
         },
-        "type": "JsonEditor",
+        "type": "ObjectGroup",
       },
       "f.parameters.request": {
         "props": {
@@ -1553,7 +2282,7 @@ exports[`A6-generated node-types fixture > xflow.http@1 snapshot 1`] = `
         "props": {
           "description": "Request body, marshalled to JSON. Ignored when mode=raw",
           "expect": {
-            "type": "object",
+            "type": "any",
           },
           "fxToggle": true,
           "label": "Body",
@@ -1772,14 +2501,136 @@ exports[`A6-generated node-types fixture > xflow.http@1 snapshot 1`] = `
         },
         "type": "ExpressionInput",
       },
-      "f.parameters.options:control": {
+      "f.parameters.options.disable_redirect": {
         "props": {
-          "label": "Options",
+          "description": "Return the first 3xx response instead of following it",
+          "expect": {
+            "type": "boolean",
+          },
+          "fxToggle": true,
+          "label": "Disable Redirect",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/options/disable_redirect",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.options.disable_redirect:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.options.disable_redirect:control": {
+        "props": {
+          "label": "Disable Redirect",
+          "value": {
+            "$bindState": "/parameters/options/disable_redirect",
+          },
+        },
+        "type": "Switch",
+      },
+      "f.parameters.options.insecure_skip_verify": {
+        "props": {
+          "description": "Disable TLS certificate verification (never with authentication or under AgentSafe)",
+          "expect": {
+            "type": "boolean",
+          },
+          "fxToggle": true,
+          "label": "Insecure Skip Verify",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/options/insecure_skip_verify",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.options.insecure_skip_verify:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.options.insecure_skip_verify:control": {
+        "props": {
+          "label": "Insecure Skip Verify",
+          "value": {
+            "$bindState": "/parameters/options/insecure_skip_verify",
+          },
+        },
+        "type": "Switch",
+      },
+      "f.parameters.options.max_response_bytes": {
+        "props": {
+          "description": "Cap on the buffered response body, in bytes",
+          "expect": {
+            "type": "number",
+          },
+          "fxToggle": true,
+          "label": "Max Response Bytes",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/options/max_response_bytes",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.options.max_response_bytes:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.options.max_response_bytes:control": {
+        "props": {
+          "label": "Max Response Bytes",
+          "value": {
+            "$bindState": "/parameters/options/max_response_bytes",
+          },
+        },
+        "type": "InputNumber",
+      },
+      "f.parameters.options.timeout": {
+        "props": {
+          "description": "Per-request timeout as a Go duration string",
+          "expect": {
+            "type": "string",
+          },
+          "fxToggle": true,
+          "label": "Timeout",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/options/timeout",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.options.timeout:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.options.timeout:control": {
+        "props": {
+          "label": "Timeout",
+          "unit": "string",
+          "value": {
+            "$bindState": "/parameters/options/timeout",
+          },
+        },
+        "type": "DurationInput",
+      },
+      "f.parameters.options:control": {
+        "children": [
+          "f.parameters.options.timeout",
+          "f.parameters.options.max_response_bytes",
+          "f.parameters.options.disable_redirect",
+          "f.parameters.options.insecure_skip_verify",
+        ],
+        "props": {
           "value": {
             "$bindState": "/parameters/options",
           },
         },
-        "type": "JsonEditor",
+        "type": "ObjectGroup",
       },
       "f.parameters.query": {
         "checks": [
@@ -2840,6 +3691,36 @@ exports[`A6-generated node-types fixture > xflow.script@1 snapshot 1`] = `
         },
         "type": "Select",
       },
+      "f.parameters.timeout": {
+        "props": {
+          "description": "Per-execution timeout as a Go duration string ("30s") or a number of seconds; clamped by the active script policy",
+          "expect": {
+            "type": "any",
+          },
+          "fxToggle": true,
+          "label": "Timeout",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/timeout",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.timeout:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.timeout:control": {
+        "props": {
+          "label": "Timeout",
+          "unit": "string",
+          "value": {
+            "$bindState": "/parameters/timeout",
+          },
+        },
+        "type": "DurationInput",
+      },
       "form": {
         "checks": [
           {
@@ -2873,6 +3754,7 @@ exports[`A6-generated node-types fixture > xflow.script@1 snapshot 1`] = `
         "children": [
           "f.parameters.credentials",
           "f.parameters.roots",
+          "f.parameters.timeout",
         ],
         "props": {
           "collapsible": true,
@@ -3117,6 +3999,477 @@ exports[`A6-generated node-types fixture > xflow.subworkflow@1 snapshot 1`] = `
           "f.parameters.entry",
           "f.parameters.input",
           "f.parameters.output",
+        ],
+        "props": {
+          "collapsible": true,
+          "headerStatus": "validity",
+          "title": "参数",
+        },
+        "type": "FieldGroup",
+      },
+    },
+    "minor": 0,
+    "root": "form",
+    "spec": "composer/v1",
+  },
+  "warnings": [],
+}
+`;
+
+exports[`A6-generated node-types fixture > xflow.supply.external@1 snapshot 1`] = `
+{
+  "spec": {
+    "elements": {
+      "f.parameters.require_ready": {
+        "props": {
+          "description": "When true (default) a runner will not take over the entry activation until this supply has content",
+          "expect": {
+            "type": "boolean",
+          },
+          "fxToggle": true,
+          "label": "Require Ready",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/require_ready",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.require_ready:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.require_ready:control": {
+        "props": {
+          "defaultHint": true,
+          "label": "Require Ready",
+          "value": {
+            "$bindState": "/parameters/require_ready",
+          },
+        },
+        "type": "Switch",
+      },
+      "f.parameters.resource": {
+        "props": {
+          "description": "SupplyResource name; defaults to the node name",
+          "expect": {
+            "type": "string",
+          },
+          "fxToggle": true,
+          "label": "Resource",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/resource",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.resource:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.resource:control": {
+        "props": {
+          "label": "Resource",
+          "value": {
+            "$bindState": "/parameters/resource",
+          },
+        },
+        "type": "Input",
+      },
+      "f.parameters.secret": {
+        "props": {
+          "description": "When true the content is never exposed through $supplies; it remains available to registered consumers such as wasm modules",
+          "expect": {
+            "type": "boolean",
+          },
+          "fxToggle": true,
+          "label": "Secret",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/secret",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.secret:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.secret:control": {
+        "props": {
+          "label": "Secret",
+          "value": {
+            "$bindState": "/parameters/secret",
+          },
+        },
+        "type": "Switch",
+      },
+      "form": {
+        "children": [
+          "g.type.default",
+        ],
+        "props": {
+          "descriptionPlacement": "auto",
+          "layout": "horizontal",
+        },
+        "type": "Form",
+      },
+      "g.type.default": {
+        "children": [
+          "f.parameters.resource",
+          "f.parameters.require_ready",
+          "f.parameters.secret",
+        ],
+        "props": {
+          "collapsible": true,
+          "headerStatus": "errors",
+          "title": "参数",
+        },
+        "type": "FieldGroup",
+      },
+    },
+    "minor": 0,
+    "root": "form",
+    "spec": "composer/v1",
+  },
+  "warnings": [],
+}
+`;
+
+exports[`A6-generated node-types fixture > xflow.supply.http@1 snapshot 1`] = `
+{
+  "spec": {
+    "elements": {
+      "f.parameters.authentication": {
+        "props": {
+          "description": "Name of a runner-side credential to send with the fetch; the credential never appears in the definition",
+          "expect": {
+            "type": "string",
+          },
+          "fxToggle": true,
+          "label": "Authentication",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/authentication",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.authentication:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.authentication:control": {
+        "props": {
+          "credentials": {
+            "$state": "/$ctx/credentials",
+          },
+          "label": "Authentication",
+          "multiple": false,
+          "value": {
+            "$bindState": "/parameters/authentication",
+          },
+        },
+        "type": "CredentialSelect",
+      },
+      "f.parameters.poll_interval": {
+        "checks": [
+          {
+            "args": {
+              "allowExpression": true,
+              "format": "duration",
+            },
+            "message": "需要 Go duration，例如 30s、5m",
+            "type": "format",
+          },
+        ],
+        "props": {
+          "description": "Refresh cadence for this supply (e.g. "30s"), at least 10s. Defaults to the runner's global interval and can only make it faster",
+          "expect": {
+            "type": "string",
+          },
+          "fxToggle": true,
+          "label": "Poll Interval",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/poll_interval",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.poll_interval:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.poll_interval:control": {
+        "props": {
+          "label": "Poll Interval",
+          "unit": "string",
+          "value": {
+            "$bindState": "/parameters/poll_interval",
+          },
+        },
+        "type": "DurationInput",
+      },
+      "f.parameters.require_ready": {
+        "props": {
+          "description": "When true (default) a runner will not take over the entry activation until this supply has content",
+          "expect": {
+            "type": "boolean",
+          },
+          "fxToggle": true,
+          "label": "Require Ready",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/require_ready",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.require_ready:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.require_ready:control": {
+        "props": {
+          "defaultHint": true,
+          "label": "Require Ready",
+          "value": {
+            "$bindState": "/parameters/require_ready",
+          },
+        },
+        "type": "Switch",
+      },
+      "f.parameters.secret": {
+        "props": {
+          "description": "When true the content is never exposed through $supplies; it remains available to registered consumers such as wasm modules",
+          "expect": {
+            "type": "boolean",
+          },
+          "fxToggle": true,
+          "label": "Secret",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/secret",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.secret:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.secret:control": {
+        "props": {
+          "label": "Secret",
+          "value": {
+            "$bindState": "/parameters/secret",
+          },
+        },
+        "type": "Switch",
+      },
+      "f.parameters.url": {
+        "checks": [
+          {
+            "message": "必填",
+            "type": "required",
+          },
+          {
+            "args": {
+              "allowExpression": true,
+              "format": "url",
+            },
+            "message": "需要完整的 URL",
+            "severity": "warning",
+            "type": "format",
+          },
+        ],
+        "props": {
+          "description": "HTTPS source the runner fetches. Only https is accepted and redirects are not followed",
+          "expect": {
+            "type": "string",
+          },
+          "fxToggle": true,
+          "label": "URL",
+          "mode": "template",
+          "required": true,
+          "value": {
+            "$bindState": "/parameters/url",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.url:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.url:control": {
+        "props": {
+          "label": "URL",
+          "required": true,
+          "value": {
+            "$bindState": "/parameters/url",
+          },
+        },
+        "type": "Input",
+      },
+      "form": {
+        "children": [
+          "g.type.default",
+        ],
+        "props": {
+          "descriptionPlacement": "auto",
+          "layout": "horizontal",
+        },
+        "type": "Form",
+      },
+      "g.type.default": {
+        "children": [
+          "f.parameters.url",
+          "f.parameters.authentication",
+          "f.parameters.require_ready",
+          "f.parameters.poll_interval",
+          "f.parameters.secret",
+        ],
+        "props": {
+          "collapsible": true,
+          "headerStatus": "validity",
+          "title": "参数",
+        },
+        "type": "FieldGroup",
+      },
+    },
+    "minor": 0,
+    "root": "form",
+    "spec": "composer/v1",
+  },
+  "warnings": [],
+}
+`;
+
+exports[`A6-generated node-types fixture > xflow.supply.static@1 snapshot 1`] = `
+{
+  "spec": {
+    "elements": {
+      "f.parameters.content": {
+        "checks": [
+          {
+            "message": "必填",
+            "type": "required",
+          },
+        ],
+        "props": {
+          "description": "Literal supply content",
+          "expect": {
+            "type": "string",
+          },
+          "fxToggle": true,
+          "label": "Content",
+          "mode": "template",
+          "required": true,
+          "value": {
+            "$bindState": "/parameters/content",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.content:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.content:control": {
+        "props": {
+          "label": "Content",
+          "required": true,
+          "value": {
+            "$bindState": "/parameters/content",
+          },
+        },
+        "type": "Input",
+      },
+      "f.parameters.require_ready": {
+        "props": {
+          "expect": {
+            "type": "boolean",
+          },
+          "fxToggle": true,
+          "label": "Require Ready",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/require_ready",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.require_ready:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.require_ready:control": {
+        "props": {
+          "defaultHint": true,
+          "label": "Require Ready",
+          "value": {
+            "$bindState": "/parameters/require_ready",
+          },
+        },
+        "type": "Switch",
+      },
+      "f.parameters.secret": {
+        "props": {
+          "description": "When true the content is never exposed through $supplies; it remains available to registered consumers such as wasm modules",
+          "expect": {
+            "type": "boolean",
+          },
+          "fxToggle": true,
+          "label": "Secret",
+          "mode": "template",
+          "value": {
+            "$bindState": "/parameters/secret",
+          },
+        },
+        "slots": {
+          "literal": [
+            "f.parameters.secret:control",
+          ],
+        },
+        "type": "ExpressionInput",
+      },
+      "f.parameters.secret:control": {
+        "props": {
+          "label": "Secret",
+          "value": {
+            "$bindState": "/parameters/secret",
+          },
+        },
+        "type": "Switch",
+      },
+      "form": {
+        "children": [
+          "g.type.default",
+        ],
+        "props": {
+          "descriptionPlacement": "auto",
+          "layout": "horizontal",
+        },
+        "type": "Form",
+      },
+      "g.type.default": {
+        "children": [
+          "f.parameters.content",
+          "f.parameters.require_ready",
+          "f.parameters.secret",
         ],
         "props": {
           "collapsible": true,

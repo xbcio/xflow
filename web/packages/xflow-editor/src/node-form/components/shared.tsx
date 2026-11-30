@@ -36,7 +36,7 @@ export interface ChromeProps {
   labelPlacement?: "side" | "top";
 }
 
-const fieldType = z.enum(["string", "number", "boolean", "array", "object"]);
+const fieldType = z.enum(["string", "number", "boolean", "array", "object", "any"]);
 
 export const expectationSchema = z.strictObject({
   type: fieldType,

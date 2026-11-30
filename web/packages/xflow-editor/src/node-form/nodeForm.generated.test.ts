@@ -6,13 +6,30 @@
 
 import { resolve, validateSpec, type ResolvedNode } from "@xflow/composer/core";
 import { describe, expect, it } from "vitest";
-import { compileNodeForm, JSON_EDITOR_PARAMS } from "./compile";
+import { compileNodeForm } from "./compile";
 import { createNodeFormRegistry } from "./components/index";
 import type { NodeFormField, NodeFormSchema, NodeTypesResponse } from "./schema";
 import generated from "./testdata/node-types.generated.json";
 
 const response = generated as unknown as NodeTypesResponse;
 const schemas: NodeFormSchema[] = response.node_types;
+/**
+ * Params the generated fixture still renders with JsonEditor: the Doc C §3.1
+ * list minus params the backend now describes with structured `fields`
+ * (http/grpc `options`, browser.cdp `ttl`/`plan`/`harvest`), plus free-form
+ * `end.output` (an open object with no known sub-fields).
+ */
+const GENERATED_JSON_EDITOR_PARAMS: Readonly<Record<string, readonly string[]>> = {
+  "xflow.http": ["body"],
+  "xflow.grpc": ["request", "metadata"],
+  "xflow.database": ["where", "data"],
+  "xflow.notification": ["data"],
+  "xflow.function": ["params"],
+  "xflow.browser.cdp": ["seed_cookies"],
+  "xflow.transform.set": ["fields"],
+  "xflow.map": ["body"],
+  "xflow.end": ["output"]
+};
 const registry = createNodeFormRegistry({ onRename: () => {} });
 
 function walk(node: ResolvedNode | null, visit: (node: ResolvedNode) => void): void {
@@ -88,7 +105,7 @@ describe("A6-generated node-types fixture", () => {
       if (params.length > 0) got[schema.node_type] = params;
     }
     const want = Object.fromEntries(
-      Object.entries(JSON_EDITOR_PARAMS)
+      Object.entries(GENERATED_JSON_EDITOR_PARAMS)
         .filter(([type]) => schemas.some((schema) => schema.node_type === type))
         .map(([type, params]) => [type, [...params].sort()])
     );

@@ -87,7 +87,7 @@ describe("node library from /v1/node-types (Doc C §6.3)", () => {
     render(<XFlowEditor nodeTypes={nodeTypes} value={workflow} />);
     expandAllGroups();
 
-    expect(tiles().map((element) => element.dataset.nodeType).sort()).toEqual([...builtinTypes, ...supplyTypes].sort());
+    expect(tiles().map((element) => element.dataset.nodeType).sort()).toEqual([...new Set([...builtinTypes, ...supplyTypes])].sort());
     for (const item of nodeTypes.node_types) {
       expect(tile(item.node_type).getAttribute("aria-label")).toBe(shownLabel(item));
     }
@@ -106,7 +106,7 @@ describe("node library from /v1/node-types (Doc C §6.3)", () => {
     // ("appstore 其他 3 down"), so an anchored match silently passed.
     expect(within(library()).queryByRole("button", { name: /其他/ })).toBeNull();
     expect(within(library()).getByRole("button", { name: /触发器 5/ })).toBeTruthy();
-    expect(within(library()).getByRole("button", { name: /动作 7/ })).toBeTruthy();
+    expect(within(library()).getByRole("button", { name: /动作 8/ })).toBeTruthy();
     expect(within(library()).getByRole("button", { name: /代码与转换 10/ })).toBeTruthy();
     expect(within(library()).getByRole("button", { name: /人工 1/ })).toBeTruthy();
   });
@@ -173,7 +173,9 @@ describe("node library from /v1/node-types (Doc C §6.3)", () => {
       const expected = item.description?.trim() || nodePurposeByType[item.node_type];
       expect(hintOf(tile(item.node_type)), `${item.node_type} hint`).toBe(expected);
     }
-    expect(hintOf(tile("xflow.supply.static"))).toBe(nodePurposeByType["xflow.supply.static"]);
+    // The fixture's static supply carries its own description, which wins over the table.
+    const staticSupply = nodeTypes.node_types.find((item) => item.node_type === "xflow.supply.static");
+    expect(hintOf(tile("xflow.supply.static"))).toBe(staticSupply?.description?.trim() || nodePurposeByType["xflow.supply.static"]);
   });
 
   it("prefers a descriptor description and falls back to the type id when absent", () => {

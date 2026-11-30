@@ -438,7 +438,33 @@ const messages: Record<string, string> = {
   "Duration": "时长",
   "Fixed wait duration (timer mode, e.g. \"5m\")": "固定等待时长（timer 模式，如 \"5m\"）",
   "Until": "截止时间",
-  "Absolute time expression to wait until (timer mode)": "要等到的绝对时间表达式（timer 模式）"
+  "Absolute time expression to wait until (timer mode)": "要等到的绝对时间表达式（timer 模式）",
+
+  // ---------------------------------------------------------- end / options / supplies
+  "Final output object. Template-evaluable; when omitted the upstream $input is passed through.": "最终输出对象，可使用模板求值；不设置时透传上游 $input",
+  "Dial/call timeout as a Go duration string": "连接/调用超时，Go 时长字符串",
+  "Use TLS transport credentials": "使用 TLS 传输凭证",
+  "Per-request timeout as a Go duration string": "单次请求超时，Go 时长字符串",
+  "Max Response Bytes": "响应体上限（字节）",
+  "Cap on the buffered response body, in bytes": "缓冲响应体的大小上限，单位为字节",
+  "Disable Redirect": "禁用重定向",
+  "Return the first 3xx response instead of following it": "直接返回首个 3xx 响应，不跟随跳转",
+  "Insecure Skip Verify": "跳过证书校验",
+  "Disable TLS certificate verification (never with authentication or under AgentSafe)": "关闭 TLS 证书校验（配置了认证或处于 AgentSafe 下时不可使用）",
+  "Per-execution timeout as a Go duration string (\"30s\") or a number of seconds; clamped by the active script policy": "单次执行超时，可写成 Go 时长字符串（\"30s\"）或秒数；受当前脚本策略限制",
+  "HTTP Supply (Runner Pull)": "HTTP 供应（Runner 拉取）",
+  "Resource": "资源",
+  "SupplyResource name; defaults to the node name": "SupplyResource 名称；默认为节点名",
+  "Require Ready": "要求就绪",
+  "When true (default) a runner will not take over the entry activation until this supply has content": "为 true（默认）时，该供应有内容之前 runner 不会接管入口激活",
+  "Secret": "密文",
+  "When true the content is never exposed through $supplies; it remains available to registered consumers such as wasm modules": "为 true 时内容不会通过 $supplies 暴露，仅供 wasm 模块等已注册的消费者使用",
+  "Content": "内容",
+  "Literal supply content": "供应的字面内容",
+  "HTTPS source the runner fetches. Only https is accepted and redirects are not followed": "runner 拉取的 HTTPS 来源；仅接受 https，且不跟随重定向",
+  "Name of a runner-side credential to send with the fetch; the credential never appears in the definition": "拉取时附带的 runner 侧凭证名称；凭证不会出现在工作流定义中",
+  "Poll Interval": "拉取间隔",
+  "Refresh cadence for this supply (e.g. \"30s\"), at least 10s. Defaults to the runner's global interval and can only make it faster": "该供应的刷新间隔（如 \"30s\"），不得小于 10s。默认使用 runner 的全局间隔，只能调得更快"
 };
 
 export const zhCN: NodeFormCatalog = {
@@ -463,6 +489,28 @@ export const zhCN: NodeFormCatalog = {
     "DB",
     "Stream",
     "Pub/Sub",
+    "TLS",
+    // Param names used as labels of structured sub-fields: what the user types.
+    "navigate",
+    "wait_selector",
+    "settle_ms",
+    "fallback",
+    "navigate_to_root",
+    "reload",
+    "retries",
+    "retry_backoff_ms",
+    "retry_on",
+    "cookie_urls",
+    "cookie_name_exclude_prefixes",
+    "header_exclude",
+    "request_scope",
+    "host",
+    "skip_suffixes",
+    "api_path_patterns",
+    "whole_host_match",
+    "early_expire_ratio",
+    "early_expire_min_ms",
+    "credential_ttl_cap_ms",
     // Offline node library labels that are product or protocol names.
     "Webhook",
     "Kafka",
@@ -500,6 +548,9 @@ export const zhCN: NodeFormCatalog = {
     "消费 Redis Stream 或订阅 Pub/Sub 频道并触发工作流。",
     "按固定间隔周期性触发工作流。",
     "由入站 HTTP 请求触发，可配置 HMAC 签名校验。",
-    "等待外部信号或定时器到期后继续，可按超时走单独端口。"
+    "等待外部信号或定时器到期后继续，可按超时走单独端口。",
+    "声明由外部系统写入的供应值，工作流运行前必须就绪。",
+    "声明随工作流定义一起保存的静态供应值。",
+    "声明由 runner 定期从 HTTPS 地址拉取的供应值。"
   ]
 };
