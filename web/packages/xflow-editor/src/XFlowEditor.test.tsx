@@ -1785,6 +1785,107 @@ describe("XFlowEditor", () => {
     expect(screen.queryByText("已保存")).toBeNull();
   });
 
+  describe("a save outcome that arrives after the host replaced the value", () => {
+    const issue = { node: "start", path: "/parameters/x", code: "format.url", message: "issue from workflow A", severity: "error" as const };
+    const other = { ...workflow, id: "wf-other", name: "Other workflow" };
+    const chipText = () => document.querySelector(".xflow-editor-draft-chip")?.textContent;
+    const statusText = () => document.querySelector("[aria-live='polite']")?.textContent ?? "";
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+    /** Opens the diagnostics drawer when it is closed, then looks for the locator of the server's finding. */
+    const issueRows = () => {
+      const open = screen.queryByRole("button", { name: "展开诊断台" });
+      if (open) fireEvent.click(open);
+      return screen.queryAllByRole("button", { name: "定位字段 start /parameters/x" });
+    };
+    const startSave = async (onSave: ReturnType<typeof vi.fn>) => {
+      fireEvent.change(within(workflowSettings()).getByLabelText("工作流名称"), { target: { value: "Edited A" } });
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    };
+
+    it("leaves the new workflow's baseline and param issues alone", async () => {
+      const pending = deferred<{ workflow: WorkflowDef; paramIssues: (typeof issue)[] }>();
+      const onSave = vi.fn(() => pending.promise);
+      const { rerender } = render(<XFlowEditor value={workflow} onSave={onSave} />);
+      await startSave(onSave);
+
+      rerender(<XFlowEditor value={other} onSave={onSave} />);
+      await act(async () => {
+        pending.resolve({ workflow: { ...workflow, name: "Edited A" }, paramIssues: [issue] });
+        await pending.promise;
+      });
+
+      expect(issueRows()).toHaveLength(0);
+      // Had B's baseline become A's saved definition, one rename would count more than one change.
+      expect(chipText() ?? "").not.toContain("未保存");
+      fireEvent.change(within(workflowSettings()).getByLabelText("工作流名称"), { target: { value: "Edited B" } });
+      expect(chipText()).toBe("未保存 1 处");
+    });
+
+    it("shows no error for a rejection that answers a replaced workflow", async () => {
+      const pending = deferred<WorkflowDef>();
+      const onSave = vi.fn(() => pending.promise);
+      const { rerender } = render(<XFlowEditor value={workflow} onSave={onSave} />);
+      await startSave(onSave);
+
+      rerender(<XFlowEditor value={other} onSave={onSave} />);
+      await act(async () => {
+        pending.reject(new Error("disk full"));
+        await pending.promise.catch(() => undefined);
+      });
+
+      expect(statusText()).not.toContain("保存失败");
+      expect(screen.queryAllByText(/disk full/)).toHaveLength(0);
+    });
+
+    it("reports a rejection although the user edited while the save was pending", async () => {
+      const pending = deferred<WorkflowDef>();
+      const onSave = vi.fn(() => pending.promise);
+      render(<XFlowEditor value={workflow} onSave={onSave} />);
+      await startSave(onSave);
+
+      fireEvent.change(within(workflowSettings()).getByLabelText("工作流名称"), { target: { value: "Edited again" } });
+      await act(async () => {
+        pending.reject(new Error("disk full"));
+        await pending.promise.catch(() => undefined);
+      });
+
+      await waitFor(() => expect(statusText()).toContain("保存失败"));
+      expect(screen.getAllByText(/disk full/).length).toBeGreaterThan(0);
+    });
+
+    it("keeps the param issues of a result the host adopted (first save of a new workflow)", async () => {
+      const pending = deferred<{ workflow: WorkflowDef; paramIssues: (typeof issue)[] }>();
+      const draft: WorkflowDef = { ...workflow, id: undefined };
+      const onSave = vi.fn(() => pending.promise);
+      const { rerender } = render(<XFlowEditor value={draft} onSave={onSave} />);
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+
+      // Like detail.tsx's create path: the host adopts the server id inside
+      // onSave, i.e. this rerender happens while the save is still pending and
+      // so bumps valueEpochRef before the result arrives. The pending promise
+      // is unresolved here, which orders the rerender first.
+      const created = { ...draft, id: "new-id" };
+      rerender(<XFlowEditor value={created} onSave={onSave} />);
+      await act(async () => {
+        pending.resolve({ workflow: created, paramIssues: [issue] });
+        await pending.promise;
+      });
+
+      await waitFor(() => expect(issueRows().length).toBeGreaterThan(0));
+      expect(statusText()).toContain("已保存");
+    });
+  });
+
   it("draws no run button without onRun, and reports the missing capability", () => {
     render(<XFlowEditor value={workflow} />);
 

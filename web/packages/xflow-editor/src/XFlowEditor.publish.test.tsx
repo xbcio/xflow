@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { NodeTypesResponse, WorkflowDef, XFlowEditorCapabilities } from "@xflow/core";
 import { XFlowEditor } from "./index";
@@ -415,6 +415,32 @@ describe("XFlowEditor publish wiring (§6.10)", () => {
     expect(onPublish.mock.calls[0][0]).toMatchObject({ id: "wf-publish", version: "1.3.1" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.querySelector('[aria-live="polite"]')?.textContent).toContain("已发布 v1.3.1");
+  });
+
+  it("ignores a publish result that arrives after the host replaced the workflow", async () => {
+    let resolvePublish!: (value: WorkflowDef) => void;
+    const pending = new Promise<WorkflowDef>((resolve) => {
+      resolvePublish = resolve;
+    });
+    const onPublish = vi.fn(() => pending);
+    const { rerender } = render(<XFlowEditor capabilities={allCapabilities} value={workflow} onPublish={onPublish} />);
+    fireEvent.click(screen.getByRole("button", { name: "发布" }));
+    fireEvent.click(await screen.findByRole("button", { name: "发布 v1.2.1" }));
+    await waitFor(() => expect(onPublish).toHaveBeenCalledTimes(1));
+
+    rerender(<XFlowEditor capabilities={allCapabilities} value={{ ...workflow, id: "wf-other", name: "Other" }} onPublish={onPublish} />);
+    await act(async () => {
+      resolvePublish({ ...workflow, version: "1.2.1" });
+      await pending;
+    });
+
+    expect(document.querySelector('[aria-live="polite"]')?.textContent).not.toContain("已发布");
+    // B's baseline is untouched: one rename is one change, not a diff against A's published definition.
+    let inspector = screen.getByRole("region", { name: /^(属性|工作流设置)$/ });
+    if (inspector.querySelector(".xflow-editor-inspector-head")) fireEvent.keyDown(window, { key: "Escape" });
+    inspector = screen.getByRole("region", { name: /^(属性|工作流设置)$/ });
+    fireEvent.change(within(inspector).getByLabelText("工作流名称"), { target: { value: "Other edited" } });
+    expect(document.querySelector(".xflow-editor-draft-chip")?.textContent).toBe("未保存 1 处 · 基于 v1.2.0");
   });
 
   it("names the dialog close button 关闭 rather than rc-dialog's hardcoded \"Close\"", async () => {

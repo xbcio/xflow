@@ -2114,6 +2114,24 @@ export function XFlowEditor({
     [commitWorkflow, draftWorkflow, editMode]
   );
 
+  /**
+   * Whether a save/publish outcome describes a definition the editor no longer
+   * holds. `epochAtStart` is `valueEpochRef` when the request began; the epoch
+   * moves whenever the host replaced `value` with different content. A moved
+   * epoch alone does not make a successful `result` stale: a host that adopts
+   * the result (detail.tsx's first save of a new workflow calls
+   * `setWorkflow(createdWorkflow)` with the server id inside `onSave`, before
+   * resolving) bumps the epoch for the save's own outcome, and that is not a
+   * swap. So a success is stale only when the epoch moved AND the editor's
+   * definition is not content-equal to `result`. A rejection has no result to
+   * compare, so a moved epoch alone means stale.
+   */
+  const isStaleOutcome = React.useCallback((epochAtStart: number, result?: WorkflowDef): boolean => {
+    if (valueEpochRef.current === epochAtStart) return false;
+    if (!result) return true;
+    return serializeJson(latestDraftRef.current) !== serializeJson(result);
+  }, []);
+
   const saveWorkflow = React.useCallback(async () => {
     if (readOnly) return;
     if (!onSave) {
@@ -2143,6 +2161,9 @@ export function XFlowEditor({
         : await onSave(workflowToSave);
       const savedWorkflow = isSaveResult(saved) ? saved.workflow : saved;
       if (!savedWorkflow) throw new Error("保存处理器未返回工作流定义");
+      // The host swapped in another workflow while this save was in flight:
+      // nothing here describes the definition on screen.
+      if (isStaleOutcome(valueEpochAtSave, savedWorkflow)) return;
       // Server findings describe the snapshot just saved; show them even if
       // the user kept editing meanwhile (they are replaced on the next save).
       setParamIssues(isSaveResult(saved) && saved.paramIssues?.length ? saved.paramIssues : undefined);
@@ -2162,26 +2183,28 @@ export function XFlowEditor({
       // `value`: another kind of failure says nothing about the stale version.
       // A conflict answering a save the host has since replaced `value` under is
       // about a definition that is gone, so it raises nothing.
-      if (isWorkflowConflictError(error) && valueEpochRef.current === valueEpochAtSave) {
+      // A failure for a replaced definition reports nothing.
+      if (isStaleOutcome(valueEpochAtSave)) return;
+      if (isWorkflowConflictError(error)) {
         setSaveConflict(true);
         // The banner is the way out; an expanded drawer would cover and inert it.
         setDock((current) => (current === "expanded" ? "docked" : current));
       }
       const rejectedIssues = paramIssuesOf(error);
       if (rejectedIssues) setParamIssues(rejectedIssues.length > 0 ? rejectedIssues : undefined);
-      if (draftRevisionRef.current === revisionAtSave) {
-        // A conflict's server message is an internal string; the issue row
-        // repeats the banner's wording instead.
-        setOperationError(isWorkflowConflictError(error) ? "保存失败：工作流已被更新" : errorMessage(error, "保存失败"));
-        setOperationStatus("保存失败");
-        revealDock();
-      }
+      // Reported even when the user kept editing: the edits do not make the
+      // rejected save succeed, and a silent failure reads as "saved".
+      // A conflict's server message is an internal string; the issue row
+      // repeats the banner's wording instead.
+      setOperationError(isWorkflowConflictError(error) ? "保存失败：工作流已被更新" : errorMessage(error, "保存失败"));
+      setOperationStatus("保存失败");
+      revealDock();
       // The host application owns error presentation.
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
-  }, [blockedByParameterDraft, editorSections, onSave, readOnly]);
+  }, [blockedByParameterDraft, editorSections, isStaleOutcome, onSave, readOnly]);
 
   // §6.10 versions. The current row is the online version; before the list
   // answers, the baseline definition's own label is the fallback (the hash is
@@ -2273,6 +2296,7 @@ export function XFlowEditor({
         : await onPublish(next);
       const savedWorkflow = isSaveResult(saved) ? saved.workflow : saved;
       if (!savedWorkflow) throw new Error("发布处理器未返回工作流定义");
+      if (isStaleOutcome(valueEpochAtPublish, savedWorkflow)) return;
       setParamIssues(isSaveResult(saved) && saved.paramIssues?.length ? saved.paramIssues : undefined);
       setBaselineWorkflow(savedWorkflow);
       setSaveConflict(false);
@@ -2289,14 +2313,13 @@ export function XFlowEditor({
       // §6.10: a publish conflict is the save conflict (§6.5.1), so the banner
       // with 重新加载 / 另存为副本 comes up behind the dialog — unless the host
       // has replaced `value` since, in which case that definition is gone.
-      if (isWorkflowConflictError(error) && valueEpochRef.current === valueEpochAtPublish) {
+      if (isStaleOutcome(valueEpochAtPublish)) return;
+      if (isWorkflowConflictError(error)) {
         setSaveConflict(true);
         setDock((current) => (current === "expanded" ? "docked" : current));
       }
-      if (draftRevisionRef.current === revisionAtPublish) {
-        setOperationStatus("发布失败");
-        revealDock();
-      }
+      setOperationStatus("发布失败");
+      revealDock();
       const rejectedIssues = paramIssuesOf(error);
       if (rejectedIssues) setParamIssues(rejectedIssues.length > 0 ? rejectedIssues : undefined);
       setPublishError(publishErrorText(error));
@@ -2304,7 +2327,7 @@ export function XFlowEditor({
       publishingRef.current = false;
       setPublishing(false);
     }
-  }, [blockedByParameterDraft, editorSections, onPublish, publishVersion, readOnly]);
+  }, [blockedByParameterDraft, editorSections, isStaleOutcome, onPublish, publishVersion, readOnly]);
 
   const rollbackToVersion = React.useCallback(async (version: string) => {
     if (!canWriteWorkflow || !onRollback || rollingBackRef.current) return;
