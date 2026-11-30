@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/xbcio/xflow/backend/providers/local"
@@ -24,6 +25,7 @@ type SubgraphRuntimeOption func(*subgraphRuntimeConfig)
 
 type subgraphRuntimeConfig struct {
 	artifactCode          func(ctx context.Context, digest string) ([]byte, error)
+	artifactStream        func(ctx context.Context, digest string, w io.Writer) error
 	mapConcurrencyLimiter *subgraph.MapConcurrencyLimiter
 	hooks                 engine.Hooks
 	queueLogger           engine.Logger
@@ -48,6 +50,14 @@ func WithSubgraphQueueLogger(l engine.Logger) SubgraphRuntimeOption {
 // runtime builds, not through the runner's top-level dispatcher.
 func WithSubgraphArtifactCodeResolver(fn func(ctx context.Context, digest string) ([]byte, error)) SubgraphRuntimeOption {
 	return func(c *subgraphRuntimeConfig) { c.artifactCode = fn }
+}
+
+// WithSubgraphArtifactStreamResolver installs the large-artifact stream
+// resolver on every per-item inner backend, for the same reason as
+// WithSubgraphArtifactCodeResolver: a map body's xflow.native member streams
+// its binary through the backend this runtime builds.
+func WithSubgraphArtifactStreamResolver(fn func(ctx context.Context, digest string, w io.Writer) error) SubgraphRuntimeOption {
+	return func(c *subgraphRuntimeConfig) { c.artifactStream = fn }
 }
 
 // WithSubgraphHooks makes the nodes inside a map body item observable. See
@@ -101,6 +111,9 @@ func NewSubgraphRuntime(reg *execution.Registry, cache *PackageCache, opts ...Su
 		}
 		if cfg.artifactCode != nil {
 			backendOpts = append(backendOpts, local.WithArtifactCodeResolver(cfg.artifactCode))
+		}
+		if cfg.artifactStream != nil {
+			backendOpts = append(backendOpts, local.WithArtifactStreamResolver(cfg.artifactStream))
 		}
 		if cfg.queueLogger != nil {
 			backendOpts = append(backendOpts, local.WithQueueLogger(cfg.queueLogger))

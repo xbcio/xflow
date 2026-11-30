@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sort"
 	"sync"
@@ -166,6 +167,11 @@ type Config struct {
 	// addressable digest. ScriptNode calls Input.ArtifactCode(ctx, digest) at
 	// Execute time; the runner wires the read-through artifact cache here.
 	ArtifactCodeResolver func(ctx context.Context, digest string) ([]byte, error)
+	// ArtifactStreamResolver, when set, streams large artifacts (native
+	// binaries, up to store.MaxLargeArtifactBytes) by digest into a writer.
+	// Native nodes call Input.ArtifactStream at Execute time. Install the
+	// same store as ArtifactCodeResolver reads from.
+	ArtifactStreamResolver func(ctx context.Context, digest string, w io.Writer) error
 	// SupportsEncryption, when true, declares to the server that this runner
 	// can receive and decrypt AES-256-GCM encrypted supply content. The server
 	// responds with a SupplyKey on registration and encrypts supply GET bodies.
@@ -304,6 +310,7 @@ func New(client ProtocolClient, registry engine.HandlerRegistry, config Config) 
 	executorOpts := []execution.RunnerOption{
 		execution.WithResourcePool(config.ResourcePool),
 		execution.WithArtifactCodeResolver(config.ArtifactCodeResolver),
+		execution.WithArtifactStreamResolver(config.ArtifactStreamResolver),
 		execution.WithTimeoutObserver(config.TimeoutObserver),
 	}
 	if config.NamespacedCredentials != nil {

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"io"
 
 	"github.com/xbcio/xflow/backend/providers/local"
 	"github.com/xbcio/xflow/engine"
@@ -37,6 +38,13 @@ func WithSuspendDisabled() GroupRuntimeOption {
 // members are wasm scripts takes.
 func WithGroupArtifactCodeResolver(fn func(ctx context.Context, digest string) ([]byte, error)) GroupRuntimeOption {
 	return func(r *GroupRuntime) { r.artifactCode = fn }
+}
+
+// WithGroupArtifactStreamResolver installs the large-artifact stream resolver on
+// every per-attempt inner backend, so a member xflow.native node can stream its
+// binary. See WithGroupArtifactCodeResolver for why the chain needs this.
+func WithGroupArtifactStreamResolver(fn func(ctx context.Context, digest string, w io.Writer) error) GroupRuntimeOption {
+	return func(r *GroupRuntime) { r.artifactStream = fn }
 }
 
 // WithGroupQueueLogger installs the logger the per-attempt inner backend's
@@ -80,6 +88,7 @@ func WithGroupHooks(h engine.Hooks) GroupRuntimeOption {
 type GroupRuntime struct {
 	suspendDisabled       bool
 	artifactCode          func(ctx context.Context, digest string) ([]byte, error)
+	artifactStream        func(ctx context.Context, digest string, w io.Writer) error
 	mapConcurrencyLimiter *subgraph.MapConcurrencyLimiter
 	hooks                 engine.Hooks
 	queueLogger           engine.Logger
@@ -125,6 +134,9 @@ func NewGroupRuntime(reg *execution.Registry, cache *PackageCache, opts ...Group
 		// this same executor) calls, so the resolver must travel with it.
 		if r.artifactCode != nil {
 			backendOpts = append(backendOpts, local.WithArtifactCodeResolver(r.artifactCode))
+		}
+		if r.artifactStream != nil {
+			backendOpts = append(backendOpts, local.WithArtifactStreamResolver(r.artifactStream))
 		}
 		return local.New(backendOpts...)
 	}, execOpts...)
