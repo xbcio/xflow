@@ -36,6 +36,7 @@ export function OutlinePanel({
   onAddNode,
   onLocate,
   onSelectNode,
+  onDeleteSelected,
   onFocusLost
 }: {
   workflow: WorkflowDef;
@@ -62,6 +63,12 @@ export function OutlinePanel({
   onLocate: () => void;
   /** A row was chosen: select the node and bring it to the middle of the canvas. */
   onSelectNode: (key: string) => void;
+  /**
+   * Delete / Backspace on the selected row: remove the current selection. The
+   * tree never deletes on its own and the canvas key listener ignores keys
+   * aimed at the outline, so without this the key does nothing.
+   */
+  onDeleteSelected?: () => void;
   /**
    * The focused row was deleted and it was the last one, so no row can take
    * focus and the empty note cannot hold it. The owner hands focus to a
@@ -184,6 +191,7 @@ export function OutlinePanel({
           selectedKey={selectedKey}
           showStatus={showStatus}
           onAddNode={onAddNode}
+          onDeleteSelected={onDeleteSelected}
           onFocusLost={onFocusLost}
           onSelectNode={onSelectNode}
         />
@@ -231,6 +239,7 @@ function OutlineTree({
   selectedKey,
   query,
   onAddNode,
+  onDeleteSelected,
   onFocusLost,
   onSelectNode
 }: {
@@ -241,6 +250,7 @@ function OutlineTree({
   /** The active filter, so hits are highlighted; empty when not searching. */
   query: string;
   onAddNode?: () => void;
+  onDeleteSelected?: () => void;
   onFocusLost?: () => void;
   onSelectNode: (key: string) => void;
 }): React.ReactElement {
@@ -306,18 +316,17 @@ function OutlineTree({
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === "Delete" || event.key === "Backspace") {
       // The editor deletes the *selected* node on this key. Arrow keys move focus
-      // without selecting, so on any other row the key must not reach it: the
+      // without selecting, so on any other row the key must not delete: the
       // user would remove a node other than the one they are looking at.
-      if (item.key !== selectedKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (item.key !== selectedKey || !onDeleteSelected) return;
       const at = [...(treeRef.current?.querySelectorAll('[role="treeitem"]') ?? [])].indexOf(event.currentTarget);
       refocusAt.current = at;
       window.setTimeout(() => {
         refocusAt.current = undefined;
       }, 0);
+      onDeleteSelected();
       return;
     }
     const moves: Record<string, "next" | "previous" | "first" | "last"> = {

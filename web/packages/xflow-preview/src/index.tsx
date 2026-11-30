@@ -2244,6 +2244,12 @@ function SelectedNodeDetails({
   );
 }
 
+// Shared by every mounted preview on purpose: it records which preview the user
+// last pressed a pointer in, so body-targeted keys reach only that one.
+// undefined: no pointer interaction yet (unscoped). null: the last press was
+// outside every preview (no preview claims body-targeted keys).
+let lastPointerSection: Element | null | undefined;
+
 export function XFlowPreview({
   workflow,
   runtime,
@@ -2827,6 +2833,18 @@ export function XFlowPreview({
       return next.size === current.size ? current : next;
     });
   }, [canDeleteConnections, graphEdgesById]);
+  // Which preview the pointer last touched (null: something outside every
+  // preview). A key aimed at document.body carries no hint of its preview, so
+  // only the last-touched one acts on it; before any pointer interaction
+  // (undefined) it stays unscoped, as it was before.
+  React.useEffect(() => {
+    const handlePointerDown = (event: Event) => {
+      const target = event.target;
+      lastPointerSection = target instanceof Element ? target.closest(".xflow-preview") : null;
+    };
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    return () => document.removeEventListener("pointerdown", handlePointerDown, true);
+  }, []);
   // Node deletion rides its own listener rather than React Flow's delete key:
   // onBeforeDelete returns `nodes: []`, so the library only ever removes edges.
   // Standing down while only an edge is selected keeps that press meaning
@@ -2839,6 +2857,12 @@ export function XFlowPreview({
     const handleDeleteKey = (event: KeyboardEvent) => {
       if (event.key !== "Delete" && event.key !== "Backspace") return;
       if (isTextEntryTarget(event.target)) return;
+      // Scope to this preview: focus inside it, or focus on the body while this
+      // is the preview the pointer last touched. Anything else belongs elsewhere.
+      const target = event.target;
+      const insideSection = target instanceof Node && Boolean(sectionRef.current?.contains(target));
+      const onBody = !(target instanceof Node) || target === document.body || target === document.documentElement;
+      if (!insideSection && !(onBody && (lastPointerSection === undefined || lastPointerSection === sectionRef.current))) return;
       if (!multiSelectEnabled) {
         // Legacy single-selection contract: a selected edge is the subject of
         // the press, and the library's own handler removes it.

@@ -3564,6 +3564,12 @@ export function XFlowEditor({
     setSelectedKey(undefined);
   }, [commitWorkflow, draftWorkflow, editMode]);
 
+  // The outline tree's Delete: the same subject the canvas key deletes (the whole
+  // selection, else the primary node), as one undo step.
+  const deleteSelection = React.useCallback(() => {
+    deleteNodesByKeys(selectedKeys.length > 0 ? selectedKeys : selectedKey ? [selectedKey] : []);
+  }, [deleteNodesByKeys, selectedKey, selectedKeys]);
+
   // The menu and Inspector verbs stay single-node: each names the node it acts
   // on. The Delete key and the marquee go through the batch callback instead.
   const deleteSelectedNode = React.useCallback(() => {
@@ -5215,6 +5221,7 @@ export function XFlowEditor({
           showStatus={replayRuntime !== undefined}
           workflow={draftWorkflow}
           onAddNode={editMode ? openNodeLibrary : undefined}
+          onDeleteSelected={runsMode || dock === "expanded" || canvasDialogOpen ? undefined : deleteSelection}
           onFocusLost={handleOutlineFocusLost}
           onLocate={locateSelectedNode}
           onSelectNode={selectOutlineNode}
@@ -5515,10 +5522,11 @@ export function XFlowEditor({
 
   const sectionPendingDeleteTitle = editorSections.find((section) => section.id === sectionPendingDelete)?.title;
 
-  // The preview's Delete / Backspace listener is on the window, so anything that
-  // floats over the workbench must withdraw its callback: a control focused
-  // inside a dialog is not a text field and the press would delete the node
-  // behind it. One flag for every modal (and the canvas menu, which already
+  // The preview's Delete / Backspace listener is on the window but acts only on
+  // keys aimed at its own canvas (or at the body, once the pointer last touched
+  // it), so anything that floats over the workbench must still withdraw its
+  // callback: focus left on the body behind a dialog would otherwise delete the
+  // node. The outline tree has its own callback, gated by the same flag. One flag for every modal (and the canvas menu, which already
   // owns the keyboard), so a new surface only has to join it.
   const canvasDialogOpen = Boolean(
     shortcutsOpen
@@ -6231,9 +6239,10 @@ export function XFlowEditor({
               onNodePositionsChange={runsMode ? undefined : updateNodePositions}
               onConnect={runsMode ? undefined : addCanvasConnection}
               onDeleteConnection={runsMode ? undefined : removeCanvasConnection}
-              // The preview's Delete / Backspace listener is on the window: with the
-              // workbench inert behind an expanded drawer, or covered by a dialog or
-              // the canvas menu, it must not delete a node. One call for the whole
+              // The preview's window Delete / Backspace listener acts only on keys
+              // aimed at the canvas or the body: with the workbench inert behind an
+              // expanded drawer, or covered by a dialog or the canvas menu, it must
+              // not delete a node. One call for the whole
               // selection, so it lands as one undo step.
               onDeleteNodes={runsMode || dock === "expanded" || canvasDialogOpen ? undefined : deleteNodesByKeys}
               onDropNode={runsMode ? undefined : dropNode}

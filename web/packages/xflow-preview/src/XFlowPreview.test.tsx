@@ -346,6 +346,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** Click-then-key flow: the pointer lands on the preview, focus stays on body. */
+function pressDeleteOnBody(key: string, preview: Element = document.querySelector(".xflow-preview")!) {
+  fireEvent.pointerDown(preview);
+  fireEvent.keyDown(document.body, { key });
+}
+
 describe("XFlowPreview", () => {
   it("passes defaultViewport through to ReactFlow and disables auto-fit", () => {
     const frameCallbacks: FrameRequestCallback[] = [];
@@ -1298,10 +1304,10 @@ describe("XFlowPreview", () => {
       />
     );
 
-    fireEvent.keyDown(window, { key: "Delete" });
+    pressDeleteOnBody("Delete");
     expect(onDeleteNode).toHaveBeenCalledWith("source-id");
 
-    fireEvent.keyDown(window, { key: "Backspace" });
+    pressDeleteOnBody("Backspace");
     expect(onDeleteNode).toHaveBeenCalledTimes(2);
   });
 
@@ -1348,23 +1354,67 @@ describe("XFlowPreview", () => {
     }
   });
 
+  it("deletes when focus is inside the preview, ignores focus in an outside element", () => {
+    const onDeleteNode = vi.fn();
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    try {
+      render(<XFlowPreview workflow={portWorkflow} editable selectedNodeId="source-id" onDeleteNode={onDeleteNode} />);
+      const inside = document.querySelector(".xflow-preview-canvas")!;
+      fireEvent.keyDown(inside, { key: "Delete" });
+      expect(onDeleteNode).toHaveBeenCalledTimes(1);
+
+      fireEvent.keyDown(outside, { key: "Delete" });
+      // Even a pointer press inside does not make a key aimed at an outside element ours.
+      fireEvent.pointerDown(inside);
+      fireEvent.keyDown(outside, { key: "Backspace" });
+      expect(onDeleteNode).toHaveBeenCalledTimes(1);
+
+      // A pointer press outside every preview releases body-targeted keys too.
+      fireEvent.pointerDown(outside);
+      fireEvent.keyDown(document.body, { key: "Delete" });
+      expect(onDeleteNode).toHaveBeenCalledTimes(1);
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it("only the last-interacted of two previews deletes on a body-targeted key", () => {
+    const onDeleteA = vi.fn();
+    const onDeleteB = vi.fn();
+    render(
+      <>
+        <XFlowPreview workflow={portWorkflow} editable selectedNodeId="source-id" onDeleteNode={onDeleteA} />
+        <XFlowPreview workflow={portWorkflow} editable selectedNodeId="source-id" onDeleteNode={onDeleteB} />
+      </>
+    );
+    const [a, b] = Array.from(document.querySelectorAll(".xflow-preview"));
+    pressDeleteOnBody("Delete", b);
+    expect(onDeleteA).not.toHaveBeenCalled();
+    expect(onDeleteB).toHaveBeenCalledTimes(1);
+
+    pressDeleteOnBody("Delete", a);
+    expect(onDeleteA).toHaveBeenCalledTimes(1);
+    expect(onDeleteB).toHaveBeenCalledTimes(1);
+  });
+
   it("withholds node deletion without a handler, in read-only mode, or with nothing selected", () => {
     const onDeleteNode = vi.fn();
     const { rerender } = render(<XFlowPreview workflow={portWorkflow} selectedNodeId="source-id" />);
-    fireEvent.keyDown(window, { key: "Delete" });
+    pressDeleteOnBody("Delete");
 
     rerender(<XFlowPreview workflow={portWorkflow} editable selectedNodeId="source-id" onDeleteNode={onDeleteNode} />);
-    fireEvent.keyDown(window, { key: "Delete" });
+    pressDeleteOnBody("Delete");
     expect(onDeleteNode).toHaveBeenCalledTimes(1);
 
     // Read-only: the same handler and selection, but the canvas is not editable.
     rerender(<XFlowPreview workflow={portWorkflow} selectedNodeId="source-id" onDeleteNode={onDeleteNode} />);
-    fireEvent.keyDown(window, { key: "Delete" });
+    pressDeleteOnBody("Delete");
     expect(onDeleteNode).toHaveBeenCalledTimes(1);
 
     // Editable again, but this time nothing is selected.
     rerender(<XFlowPreview workflow={portWorkflow} editable onDeleteNode={onDeleteNode} />);
-    fireEvent.keyDown(window, { key: "Delete" });
+    pressDeleteOnBody("Delete");
     expect(onDeleteNode).toHaveBeenCalledTimes(1);
   });
 
@@ -3453,7 +3503,7 @@ describe("XFlowPreview multi-selection (§6.2)", () => {
       />
     );
 
-    fireEvent.keyDown(window, { key: "Delete" });
+    pressDeleteOnBody("Delete");
     expect(onDeleteNodes).toHaveBeenCalledTimes(1);
     expect(onDeleteNodes).toHaveBeenCalledWith(["a-id", "b-id", "c-id"]);
 

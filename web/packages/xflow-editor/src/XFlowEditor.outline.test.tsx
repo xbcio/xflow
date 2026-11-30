@@ -263,7 +263,9 @@ describe("outline keyboard (§6.0.1)", () => {
     act(() => check.focus());
     fireEvent.keyDown(check, { key: "Delete" });
 
-    expect(handleChange).toHaveBeenCalled();
+    // One press, one change (one undo step): the key bubbles to the window, where
+    // the preview's listener must leave it alone.
+    expect(handleChange).toHaveBeenCalledTimes(1);
     expect(items().map(rowName)).not.toContain("check");
     // Focus lands on the row that took its place rather than dropping to <body>.
     expect(document.activeElement).not.toBe(document.body);
