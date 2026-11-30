@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"regexp"
 	"sync"
@@ -100,6 +101,7 @@ type config struct {
 	consumer                bool
 	resourcePool            types.ResourcePool
 	artifactCode            func(ctx context.Context, digest string) ([]byte, error)
+	artifactStream          func(ctx context.Context, digest string, w io.Writer) error
 	auditObserver           AuditObserver
 	leaseObserver           LeaseObserver
 	orphanObserver          engine.OrphanReclaimObserver
@@ -175,6 +177,12 @@ func WithResourcePool(p types.ResourcePool) Option {
 // dispatcher. ScriptNode calls Input.ArtifactCode(ctx, digest) at Execute time.
 func WithArtifactCodeResolver(fn func(ctx context.Context, digest string) ([]byte, error)) Option {
 	return func(c *config) { c.artifactCode = fn }
+}
+
+// WithArtifactStreamResolver installs a large-artifact stream resolver for the
+// embedded dispatcher. Native nodes call Input.ArtifactStream at Execute time.
+func WithArtifactStreamResolver(fn func(ctx context.Context, digest string, w io.Writer) error) Option {
+	return func(c *config) { c.artifactStream = fn }
 }
 
 // WithAuditObserver installs an external observer for audit-store dual-write
@@ -468,6 +476,7 @@ type Backend struct {
 	queueStatsObserver queue.StatsObserver
 	queueStatsInterval time.Duration
 	artifactCode       func(ctx context.Context, digest string) ([]byte, error)
+	artifactStream     func(ctx context.Context, digest string, w io.Writer) error
 	leaderElector      backend.LeaderElector
 	shutdownObserver   ShutdownObserver
 	logger             engine.Logger
@@ -719,6 +728,7 @@ func New(redisAddr string, db store.Store, opts ...Option) (*Backend, error) {
 		transient:        cfg.transient,
 		resourcePool:     cfg.resourcePool,
 		artifactCode:     cfg.artifactCode,
+		artifactStream:   cfg.artifactStream,
 		leaderElector:    leaderElector,
 		ownedNamespaces:  owned,
 		shutdownObserver: cfg.shutdownObserver,
@@ -751,6 +761,9 @@ func (b *Backend) Bind(eng *engine.Engine) func() {
 	if b.artifactCode != nil {
 		opts = append(opts, execution.WithArtifactCodeResolver(b.artifactCode))
 	}
+	if b.artifactStream != nil {
+		opts = append(opts, execution.WithArtifactStreamResolver(b.artifactStream))
+	}
 	dispatcher := execution.NewEmbeddedDispatcher(eng, b.registry, opts...)
 	stop, err := b.bindHandler(eng, dispatcher.HandleTask, true)
 	if err != nil {
@@ -776,6 +789,9 @@ func (b *Backend) StartBinding(eng *engine.Engine) (func(), error) {
 	}
 	if b.artifactCode != nil {
 		opts = append(opts, execution.WithArtifactCodeResolver(b.artifactCode))
+	}
+	if b.artifactStream != nil {
+		opts = append(opts, execution.WithArtifactStreamResolver(b.artifactStream))
 	}
 	dispatcher := execution.NewEmbeddedDispatcher(eng, b.registry, opts...)
 	return b.bindHandler(eng, dispatcher.HandleTask, true)

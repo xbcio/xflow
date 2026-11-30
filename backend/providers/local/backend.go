@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 
 	"github.com/xbcio/xflow/backend"
@@ -21,6 +22,7 @@ type config struct {
 	queueCapacity           int
 	resourcePool            types.ResourcePool
 	artifactCode            func(ctx context.Context, digest string) ([]byte, error)
+	artifactStream          func(ctx context.Context, digest string, w io.Writer) error
 	registry                *execution.Registry
 	logger                  engine.Logger
 	store                   store.Store
@@ -138,6 +140,12 @@ func WithArtifactCodeResolver(fn func(ctx context.Context, digest string) ([]byt
 	return func(c *config) { c.artifactCode = fn }
 }
 
+// WithArtifactStreamResolver installs a large-artifact stream resolver for the
+// embedded dispatcher. Native nodes call Input.ArtifactStream at Execute time.
+func WithArtifactStreamResolver(fn func(ctx context.Context, digest string, w io.Writer) error) Option {
+	return func(c *config) { c.artifactStream = fn }
+}
+
 // WithTracer installs the tracer the embedded execution dispatcher uses for
 // xflow.local.task spans. Nil (the default) records nothing. This is the
 // embedded-engine counterpart of service/runner's Config.Tracer: an in-process
@@ -204,6 +212,7 @@ type Backend struct {
 	triggerRuntime   *triggerPrimitives
 	resourcePool     types.ResourcePool
 	artifactCode     func(ctx context.Context, digest string) ([]byte, error)
+	artifactStream   func(ctx context.Context, digest string, w io.Writer) error
 	logger           engine.Logger
 	tracer           tracing.Tracer
 	// deadlineExpiredObserver reports the executions the embedded deadline
@@ -240,6 +249,7 @@ func New(opts ...Option) *Backend {
 		triggerRuntime:   newTriggerPrimitives(state),
 		resourcePool:     cfg.resourcePool,
 		artifactCode:     cfg.artifactCode,
+		artifactStream:   cfg.artifactStream,
 		logger:           cfg.logger,
 		tracer:           cfg.tracer,
 
@@ -272,6 +282,9 @@ func (b *Backend) Bind(eng *engine.Engine) func() {
 	}
 	if b.artifactCode != nil {
 		opts = append(opts, execution.WithArtifactCodeResolver(b.artifactCode))
+	}
+	if b.artifactStream != nil {
+		opts = append(opts, execution.WithArtifactStreamResolver(b.artifactStream))
 	}
 	if b.tracer != nil {
 		opts = append(opts, execution.WithTracer(b.tracer))
