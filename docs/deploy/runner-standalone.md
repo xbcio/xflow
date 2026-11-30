@@ -66,3 +66,74 @@ runner 默认拒绝在没有任何 TLS 材料的情况下启动，因为 bearer 
 3. 修改后重新发布 workflow 定义。
 
 这一步目前只能靠发布流程里的人工检查项兜底。
+
+## `native:` 配置与 `xflow.native` 节点
+
+`xflow.native` 在沙箱里运行用户上传的 Linux ELF 二进制。**默认关闭**：不配置 `native:`（或 `enabled: false`）时，runner 不注册、不宣告该节点，也不会做任何沙箱自检。该段只能写在 YAML 里（没有对应的 flag / 环境变量），解析时对未知键严格报错，写错的键名不会静默退回默认值。实现见 `sdk/runner/config_native.go`（解析）与 `sdk/xflow/runner_native.go`（校验与装配）。
+
+```yaml
+native:
+  enabled: true
+  sandbox: ns                                # P1 只接受 ns
+  cgroup_root: /sys/fs/cgroup/xflow-native   # 已委派给 runner 用户、可写的 cgroup v2 目录
+  cache_dir: /var/lib/xflow/native           # 二进制落在 <cache_dir>/native/<sha256>
+  cache_max_bytes: 4Gi                       # 默认 4Gi；整数字节数，或 Ki/Mi/Gi/Ti 后缀
+  rootfs:
+    mode: host-libs                          # host-libs（默认）| dir | none
+    path: ""                                 # 仅 mode: dir 使用且必填，必须是绝对路径
+  ceilings:                                  # 节点可申请资源的上限；超出则拒绝，不会被钳制
+    cpu: 4                                   # 核数
+    memory: 4Gi
+    pids: 512
+    timeout: 10m
+    # 以下三项可选，缺省使用内置上限：
+    # tmp: 4Gi
+    # open_files: 4096
+    # max_output_bytes: 64Mi
+```
+
+校验规则（任一不满足则 `config validate` 与 `run` 都会报错并拒绝启动）：
+
+- `enabled: true` 时 `cgroup_root` 与 `cache_dir` 必填且为绝对路径。
+- `sandbox` 只能是 `ns`（空值等同 `ns`）；`gvisor` 等其它值被拒绝。
+- `rootfs.mode` 只能是 `host-libs`、`dir`、`none`；`path` 只和 `dir` 搭配，且 `dir` 必须给 `path`。
+- `cache_max_bytes`、`ceilings.memory`、`tmp`、`max_output_bytes` 必须是正的字节量；`cpu`、`pids`、`open_files` 必须为正数；`timeout` 必须是带单位的正时长（如 `10m`，裸数字 `10` 会被拒绝）。
+- 不要在 `runner.capabilities` 里手写 `xflow.native`，配置校验会拒绝。该能力只由 `native:` 在自检通过后宣告。
+
+### 启动自检与能力宣告
+
+`enabled: true` 时 runner 启动阶段先执行沙箱自检（user namespace、cgroup v2 可写且 `cpu`/`memory`/`pids` 控制器可用、seccomp、真正拉起一个空沙箱并退出码为 0）：
+
+- 通过：注册 `xflow.native` 处理器，并宣告能力 `xflow.native`，features 为 `native.sandbox.v1` 与 `arch.<GOARCH>`（例如 `arch.amd64`），同时上报该节点的 descriptor。控制面据产物的 `arch` 把任务只派给架构匹配的 runner。
+- 失败：日志里 `xflow.native disabled: sandbox self-check failed`，附失败原因；**不宣告能力，不注册处理器，runner 其余功能照常运行**。排障时先看这条日志。
+
+### 宿主要求
+
+- Linux，内核 5.14 或更高（沙箱依赖 `CLONE_INTO_CGROUP` 与 cgroup v2 的 `cgroup.kill`）。非 Linux 的 runner 自检必然失败，不宣告该能力。
+- 一个已委派、可写的 cgroup v2 目录作为 `cgroup_root`：systemd 下用 `Delegate=yes`，容器里用 `cgroupns=private` 并把该目录交给 runner 用户。`cpu`、`memory`、`pids` 三个控制器必须能在其 `cgroup.subtree_control` 中启用。
+- 未被屏蔽的 `/proc`（容器里不能用 masked `/proc`，需要 `unmask=ALL` 一类设置），沙箱要在新的 pid namespace 里重新挂载 `/proc`。
+- 允许非特权 user namespace：`user.max_user_namespaces > 0`，且 `kernel.unprivileged_userns_clone` 不为 0（有该项的发行版）。容器内运行时 seccomp 与能力集不能禁止 `unshare`/`clone` 的 namespace 标志与 `mount`。
+- 宿主二进制必须在 `main()` 的第一条语句调用 `sandbox.Init()`（`github.com/xbcio/xflow/ext/native/sandbox`）：沙箱会以隐藏的 bootstrap 模式重新执行 runner 自身。`cmd/runner` 已经这样做；自己写 `main` 并嵌入 `sdk/runner` 的宿主也要照做（`runner.NewCommand` 会再调用一次作为兜底，正常进程里是空操作）。`cmd/server` 不执行节点，不需要。
+
+### 部署建议
+
+执行用户上传的原生代码，等于把 runner 宿主的内核暴露给上传者；命名空间沙箱的强度低于虚拟机级隔离。**请把启用 `native` 的 runner 部署在专用主机上，与控制面、数据库、凭证存储分开**，不要与它们同机或同网段混部。当前上传者按组织内部团队设计；若要向不受信任的外部租户开放上传，需要先有 gVisor 后端（P3）。
+
+### 缓存
+
+`<cache_dir>/native` 有独立的大小上限 `cache_max_bytes`，与 `XFLOW_ARTIFACT_CACHE_DIR` / `XFLOW_ARTIFACT_CACHE_MAX_BYTES` 对应的产物缓存预算互不影响。超限后按最近使用时间淘汰最久未用的二进制，正被任何调用使用的二进制不会被淘汰，所以当多个二进制同时在用时总量可短暂高于上限。进程重启后尚未使用过的文件按修改时间排序。
+
+### 上传授权：`artifact.native.write`
+
+向 `POST /v1/artifacts?kind=native` 上传二进制需要独立的 `artifact.native.write` scope，`artifact.write` 不能代替，`runner.resource` / `artifact.read` 也不含它（被攻破的 runner 令牌无法发布二进制）。在控制面的 `--auth-tokens-file` 里只给负责发布的主体授予，例如：
+
+```json
+[{"token":"<publisher-token>","subject":"native-publisher","namespace":"team-a",
+  "scopes":["artifact.native.write","artifact.read"]}]
+```
+
+上传的命名空间永远是该主体自己的命名空间。单个原生产物上限 512 MiB，服务端写入前会检查 ELF 头（小端 64 位 Linux 可执行文件，x86-64 或 AArch64），不合格返回 422。
+
+### 指标
+
+runner 配置了指标时会输出 `xflow_native_invocations_total{mode,outcome}`、`xflow_native_duration_seconds`、`xflow_native_cpu_seconds`、`xflow_native_memory_peak_bytes`、`xflow_native_oom_kills_total`。`outcome` 取值：`ok`、`guest_error`、`timeout`、`oom`、`canceled`、`limit_exceeded`、`exec_failed`、`protocol`、`invalid`、`artifact`、`sandbox`、`error`。
