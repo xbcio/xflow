@@ -9,12 +9,10 @@ import {
   EditIcon,
   EyeIcon,
   FitIcon,
-  GearIcon,
   GridIcon,
   HelpIcon,
   HistoryIcon,
   LayoutIcon,
-  LinkIcon,
   MoreIcon,
   NodeIndexIcon,
   PlayIcon,
@@ -27,7 +25,6 @@ import {
   SideRightIcon,
   SkipIcon,
   SlidersIcon,
-  ThemeIcon,
   TrashIcon,
   UndoIcon,
   UploadIcon,
@@ -51,8 +48,6 @@ import {
 import zhCN from "antd/locale/zh_CN";
 import type {
   CardSummaryRow,
-  ConnectionTargets,
-  Connections,
   GraphNode,
   NodeTypesResponse,
   ParamIssue,
@@ -69,9 +64,7 @@ import {
   approvalParamsFrom,
   approvalProgress,
   approvalWaitText,
-  breakpoints,
   cardSummaryRows,
-  declaredOutputPorts,
   executionOpLabel,
   formatNodeTimeout,
   foundationTokens,
@@ -79,7 +72,6 @@ import {
   isTextEntryTarget,
   missingCapabilityScopes,
   nodeStatusMeta,
-  resolveAppearance,
   toGraphModel,
   workflowStatusMeta
 } from "@xflow/core";
@@ -92,23 +84,20 @@ import {
   externalIssuesByNode,
   localizeNodeTypes,
   NodeFormCompiler,
-  nodeFormCatalogs,
-  nodeHasTemplate,
-  portsForNode,
-  reduceNodePatches,
-  translateNodeFormText,
-  type DanglingEdge
+  reduceNodePatches
 } from "./node-form";
-import type { NodeFormKind, NodeFormPorts, NodeFormSchema, NodeFormSource } from "./node-form/schema";
-import { nodeLibraryLabel } from "./nodeLibraryCopy";
 import { statusGlyph } from "./panels/statusGlyph";
 import { VariablesPanel } from "./panels/variables";
-import type { WorkflowDiagnostic } from "./panels/diagnostics";
 import { DiagnosticsDock, type DiagnosticsDockController, type DockState } from "./panels/diagnostics";
 import { NodeSearch, type NodeSearchOption } from "./panels/nodeSearch";
-import { NodeCategoryIcon, categoryGlyphFor, nodeTypeGlyph } from "./panels/categoryIcon";
+import {
+  categoryGlyphFor,
+  nodeTypeGlyph
+} from "./panels/categoryIcon";
 import { NodeLibrary } from "./panels/nodeLibrary";
-import { nodeLibraryGroups, type NodeLibraryGroup } from "./panels/nodeLibraryGroups";
+import {
+  nodeLibraryGroups
+} from "./panels/nodeLibraryGroups";
 import { workflowHasTrigger } from "./panels/libraryExpansion";
 import { LeftZones } from "./panels/leftZones";
 import { readRecentNodeTypes, rememberRecentNodeType } from "./panels/recentNodeTypes";
@@ -136,7 +125,10 @@ import {
   type XFlowExecutionListQuery,
   type XFlowExecutionListState
 } from "./panels/executionList";
-import { STARTER_TEMPLATES, applyStarterTemplate, type StarterTemplate } from "./panels/emptyTemplates";
+import {
+  applyStarterTemplate,
+  type StarterTemplate
+} from "./panels/emptyTemplates";
 import type { WorkflowOverviewData } from "./panels/workflowOverview";
 import { RerunDialog, type XFlowRerunRequest, type XFlowRerunResult } from "./panels/rerunDialog";
 import { RunParamsDialog, type RunParamsRequest, type XFlowRunOptions } from "./panels/runParamsDialog";
@@ -146,10 +138,11 @@ import { ApprovalDialog, type XFlowApprovalSignal } from "./panels/approvalDialo
 import { VersionHistory, type XFlowWorkflowVersions } from "./panels/versionHistory";
 import { CanvasContextMenu, ContextMenuLabel, type ContextMenuRequest } from "./panels/contextMenu";
 import { defaultNodeBox, layoutWorkflowPositions, type LayoutPoint } from "./panels/autoLayout";
-import { placeNewNode, type PlacementRect } from "./panels/placement";
+import {
+  placeNewNode
+} from "./panels/placement";
 import {
   addConnection,
-  connectionTypeFor,
   formSchemaForNode,
   listConnectionReferences,
   nodeKey,
@@ -159,9 +152,7 @@ import {
   removeConnectionFromWorkflow,
   supportedInputPorts,
   supportedOutputPorts,
-  targetsFor,
   updateNodeByKey,
-  withTargets,
   workflowNodeByName,
   type ParameterDraft,
   type ParameterTab
@@ -191,9 +182,53 @@ import {
   createEditorThemeConfig,
   editorDensityTheme,
   useReducedMotion,
-  type ResolvedXFlowEditorAppearance,
   type XFlowEditorAppearance
 } from "./theme";
+import {
+  type LayoutPolicy,
+  type EditorLayout,
+  useEditorWidth,
+  toolbarFoldLevel,
+  layoutTier,
+  editorCompactDrawerClassNamesStart,
+  editorCompactDrawerClassNamesEnd
+} from "./editorLayout";
+import { useResolvedAppearance } from "./theme";
+import { ThemeContrastIcon, ThemeSettings } from "./panels/themeSettings";
+import { isPrimaryModifier, editorShortcuts, isInsidePopup, expandedDockShortcuts } from "./editorShortcuts";
+import {
+  nodeFormCatalog,
+  type NodeDescriptor,
+  nodeLibraryDescriptors,
+  nodeCategoriesFromTypes
+} from "./panels/nodeDescriptors";
+import {
+  type FormIssueSummary,
+  REQUIRED_CHECKS,
+  NO_PRISTINE_NODES,
+  summarizeFormIssues,
+  mergeParameterDiagnostics
+} from "./parameterDiagnostics";
+import {
+  canvasOutputPorts,
+  validateWorkflow,
+  validateTemplateReferences,
+  validateVariableReferences
+} from "./workflowValidation";
+import {
+  defaultSelectedKey,
+  upstreamNodeNames,
+  removeNodeFromWorkflow,
+  duplicateNodeInWorkflow,
+  duplicateNodesInWorkflow,
+  createNodeFromDescriptor,
+  createDraftWorkflow,
+  connectSelectedNode
+} from "./workflowMutations";
+import { measuredNodeSize, measuredNodeBox } from "./canvasMeasure";
+import { readPanelCollapse, writePanelCollapse } from "./panelCollapse";
+import { EmptyCanvasCard } from "./panels/emptyCanvasCard";
+import { ShortcutsHelp } from "./panels/shortcutsHelp";
 // Tokens declare the --xflow-* variables every stylesheet below reads. Both sheets are
 // layered — the composer's in `@layer xflow.composer`, this editor's in `@layer
 // xflow.editor`. The host declares the order (tailwind.css) with xflow.editor after
@@ -202,13 +237,6 @@ import {
 import "@xflow/core/tokens.css";
 import "@xflow/composer/form/styles.css";
 import "./styles.css";
-
-/**
- * Node Descriptor text arrives in English (GET /v1/node-types); the editor UI
- * is Chinese, so the response is localized once where it enters the editor
- * (Doc C §8 item 1). Custom types without catalog entries stay English.
- */
-const nodeFormCatalog = nodeFormCatalogs["zh-CN"];
 
 export type { XFlowEditorAppearance } from "./theme";
 export type {
@@ -225,9 +253,7 @@ export type { XFlowRerunRequest, XFlowRerunResult } from "./panels/rerunDialog";
 export type { XFlowRunOptions } from "./panels/runParamsDialog";
 export type { XFlowApprovalSignal } from "./panels/approvalDialog";
 export type { XFlowWorkflowVersion, XFlowWorkflowVersions } from "./panels/versionHistory";
-type LayoutPolicy = "auto" | "compact";
-/** a = both panels docked, c = at or below 1280 both panes are rails with drawers. */
-type EditorLayout = "a" | "c";
+
 type CanvasTool = "select" | "connect";
 
 interface WorkflowHistory {
@@ -283,191 +309,6 @@ function newSectionId(): string {
     ? crypto.randomUUID()
     : `section-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
-
-/**
- * Which keystrokes survive focus landing in a text field. Canvas bindings defer
- * to the field — ⌘Z there means undo typing and V means the letter V — and so
- * does any printable key without a primary modifier, whatever its scope (the
- * `?` of the shortcut reference is the character the user typed). The modifier
- * chords still fire, because the browser's own ⌘S and ⌘Enter are no use to
- * anyone editing a workflow.
- */
-type ShortcutScope = "global" | "canvas";
-
-interface EditorShortcut {
-  id: string;
-  label: string;
-  /** Rendered in the tooltip and the shortcut reference, hence a display string. */
-  keys: string;
-  scope: ShortcutScope;
-  /** Escape leaves the key's default alone so it can still cancel a live drag. */
-  preventDefault?: boolean;
-  /**
-   * A printable-key binding is only acted on (and only has its browser default
-   * swallowed) while the event comes from this editor: the host page keeps its
-   * own keyboard behavior everywhere else.
-   */
-  inEditorOnly?: boolean;
-  match: (event: KeyboardEvent) => boolean;
-}
-
-const isPrimaryModifier = (event: KeyboardEvent): boolean => event.metaKey || event.ctrlKey;
-const isBareKey = (event: KeyboardEvent): boolean =>
-  !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
-const isModifiedKey = (event: KeyboardEvent, key: string): boolean =>
-  isPrimaryModifier(event) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === key;
-
-/**
- * The single declaration of every binding: the window handler dispatches from
- * this list and the shortcut reference renders from it, so the advertised keys
- * and the live behavior cannot drift apart.
- */
-const editorShortcuts: EditorShortcut[] = [
-  {
-    id: "undo",
-    label: "撤销",
-    keys: "⌘ / Ctrl + Z",
-    scope: "canvas",
-    match: (event) => isModifiedKey(event, "z")
-  },
-  {
-    id: "redo",
-    label: "重做",
-    keys: "⌘ / Ctrl + ⇧ + Z 或 ⌘ / Ctrl + Y",
-    scope: "canvas",
-    match: (event) => isPrimaryModifier(event) && !event.altKey
-      && (event.shiftKey ? event.key.toLowerCase() === "z" : event.key.toLowerCase() === "y")
-  },
-  {
-    id: "save",
-    label: "保存工作流",
-    keys: "⌘ / Ctrl + S",
-    scope: "global",
-    match: (event) => isModifiedKey(event, "s")
-  },
-  {
-    id: "run",
-    label: "运行工作流",
-    keys: "⌘ / Ctrl + Enter",
-    scope: "global",
-    match: (event) => isPrimaryModifier(event) && !event.altKey && event.key === "Enter"
-  },
-  {
-    id: "duplicate",
-    label: "复制选中节点",
-    keys: "⌘ / Ctrl + D",
-    scope: "canvas",
-    match: (event) => isModifiedKey(event, "d")
-  },
-  {
-    id: "findNode",
-    label: "定位节点",
-    keys: "⌘ / Ctrl + K",
-    scope: "global",
-    match: (event) => isModifiedKey(event, "k")
-  },
-  {
-    id: "toggleLeftPanel",
-    label: "收起 / 展开左栏",
-    keys: "⌘ / Ctrl + B",
-    scope: "canvas",
-    match: (event) => isModifiedKey(event, "b")
-  },
-  {
-    id: "toggleDiagnostics",
-    label: "收起 / 展开诊断台",
-    keys: "⌘ / Ctrl + J",
-    // Global like ⌘K: J has no text-editing meaning, and the browser's own
-    // ⌘J (downloads) is no use inside a workflow editor.
-    scope: "global",
-    // The physical key, so a layout that composes another character still hits.
-    match: (event) => isPrimaryModifier(event) && !event.altKey && !event.shiftKey && event.code === "KeyJ"
-  },
-  {
-    id: "toggleDiagnosticsSummary",
-    label: "切换诊断台摘要 / 展开",
-    keys: "⇧ + P",
-    // A printable key: only outside text fields (canvas scope does that) and
-    // only while the event belongs to this editor (inEditorOnly), so the host
-    // page keeps its own ⇧P behavior.
-    scope: "canvas",
-    inEditorOnly: true,
-    // ⇧P produces "P" on most layouts; the physical key covers the rest.
-    match: (event) =>
-      event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey
-      && (event.code === "KeyP" || event.key.toLowerCase() === "p")
-  },
-  {
-    id: "toggleRightPanel",
-    label: "收起 / 展开属性面板",
-    keys: "⌥⌘B / Ctrl + Alt + B",
-    scope: "canvas",
-    // Option composes the produced character on macOS (⌥B reports "∫"), so the
-    // physical key is the reliable discriminator; `key` stays as the fallback
-    // for layouts that report "b" with Alt held.
-    match: (event) =>
-      isPrimaryModifier(event) && event.altKey && !event.shiftKey
-      && (event.code === "KeyB" || event.key.toLowerCase() === "b")
-  },
-  {
-    id: "selectTool",
-    label: "选择工具",
-    keys: "V",
-    scope: "canvas",
-    match: (event) => isBareKey(event) && event.key.toLowerCase() === "v"
-  },
-  {
-    id: "connectTool",
-    label: "连线工具",
-    keys: "L",
-    scope: "canvas",
-    match: (event) => isBareKey(event) && event.key.toLowerCase() === "l"
-  },
-  {
-    id: "addNode",
-    label: "添加节点",
-    keys: "A",
-    scope: "canvas",
-    match: (event) => isBareKey(event) && event.key.toLowerCase() === "a"
-  },
-  {
-    id: "searchLibrary",
-    label: "搜索节点库",
-    keys: "/",
-    scope: "canvas",
-    match: (event) => isBareKey(event) && event.key === "/"
-  },
-  {
-    id: "escape",
-    label: "关闭抽屉 / 退出连线工具",
-    keys: "Esc",
-    scope: "canvas",
-    preventDefault: false,
-    match: (event) => event.key === "Escape"
-  },
-  {
-    id: "shortcutsHelp",
-    label: "快捷键速查",
-    keys: "?",
-    scope: "global",
-    match: (event) => event.key === "?"
-  }
-];
-
-/** Whether the key event came from inside an open popup that owns its own Esc. */
-const isInsidePopup = (target: EventTarget | null): boolean =>
-  target instanceof Element && target.closest('[role="menu"], [role="listbox"], [role="dialog"], [role="tooltip"]') !== null;
-
-/** The shortcuts that stay live while an expanded diagnostics drawer covers the workbench. */
-const expandedDockShortcuts: ReadonlySet<string> = new Set([
-  "save",
-  "run",
-  "findNode",
-  "toggleDiagnostics",
-  "toggleDiagnosticsSummary",
-  "escape",
-  "shortcutsHelp"
-]);
 
 /**
  * What `onSave` may resolve to besides the saved definition itself: the
@@ -803,119 +644,6 @@ export interface XFlowEditorProps {
   onRerun?: (request: XFlowRerunRequest) => Promise<XFlowRerunResult> | XFlowRerunResult;
 }
 
-function systemAppearance(): ResolvedXFlowEditorAppearance {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return "dark";
-  }
-  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
-function useResolvedAppearance(
-  appearance: XFlowEditorAppearance
-): ResolvedXFlowEditorAppearance {
-  const [systemMode, setSystemMode] = React.useState<ResolvedXFlowEditorAppearance>(systemAppearance);
-
-  React.useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-      return undefined;
-    }
-
-    const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    const sync = () => setSystemMode(mediaQuery.matches ? "dark" : "light");
-    sync();
-
-    if (typeof mediaQuery.addEventListener === "function") {
-      mediaQuery.addEventListener("change", sync);
-      return () => mediaQuery.removeEventListener("change", sync);
-    }
-
-    mediaQuery.addListener?.(sync);
-    return () => mediaQuery.removeListener?.(sync);
-  }, []);
-
-  return resolveAppearance(appearance, systemMode === "dark");
-}
-
-/** Content-box inline size: the same box an `@container` size query reads. */
-function contentInlineSize(element: HTMLElement): number {
-  const rect = element.getBoundingClientRect();
-  const style = window.getComputedStyle(element);
-  const px = (value: string) => Number.parseFloat(value) || 0;
-  return Math.max(
-    0,
-    rect.width -
-      px(style.borderLeftWidth) -
-      px(style.borderRightWidth) -
-      px(style.paddingLeft) -
-      px(style.paddingRight)
-  );
-}
-
-/**
- * Border-box inline size, the unit the §6.3 fold thresholds are stated in: the
- * header's own 24px padding and 16px of gaps are part of its budget, so feeding
- * the content box here would fold 24px early. `borderBoxSize` is the RO-native
- * value; the content-box fallback keeps mocked/older observers on the same
- * number the caller passed in.
- */
-function borderInlineSize(element: HTMLElement, entry?: ResizeObserverEntry): number {
-  const size = entry?.borderBoxSize as ResizeObserverSize | ReadonlyArray<ResizeObserverSize> | undefined;
-  const first = Array.isArray(size) ? size[0] : size;
-  if (first && typeof first.inlineSize === "number" && first.inlineSize > 0) {
-    return first.inlineSize;
-  }
-  if (entry) {
-    const style = window.getComputedStyle(element);
-    const px = (value: string) => Number.parseFloat(value) || 0;
-    return (
-      entry.contentRect.width +
-      px(style.paddingLeft) +
-      px(style.paddingRight) +
-      px(style.borderLeftWidth) +
-      px(style.borderRightWidth)
-    );
-  }
-  return element.getBoundingClientRect().width;
-}
-
-/**
- * Inline size of the editor's own box (the `.xflow-editor` root, which is the
- * named inline-size container). The breakpoints are measured here rather than
- * on the window, so an editor embedded in a narrow host collapses with the box
- * it was given. The size is the content box, the same measurement `@container`
- * uses, so JS and CSS compare identical numbers (no rounding). 0 means "not
- * measured yet": SSR and hosts without ResizeObserver stay on the wide layout
- * instead of guessing.
- */
-function useEditorWidth(
-  ref: React.RefObject<HTMLElement | null>,
-  box: "content" | "border" = "content"
-): number {
-  const [width, setWidth] = React.useState(0);
-
-  React.useLayoutEffect(() => {
-    const element = ref.current;
-    if (!element || typeof ResizeObserver === "undefined") {
-      return undefined;
-    }
-    const read = (entry?: ResizeObserverEntry) =>
-      box === "border"
-        ? borderInlineSize(element, entry)
-        : entry
-          ? entry.contentRect.width
-          : contentInlineSize(element);
-    const commit = (next: number) => setWidth((current) => (current === next ? current : next));
-    // Seed before the first paint: a ResizeObserver callback lands after it, so
-    // a narrow editor would otherwise paint one frame of the wide layout.
-    commit(read());
-    const observer = new ResizeObserver(([entry]) => commit(read(entry)));
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [box, ref]);
-
-  return width;
-}
-
 /**
  * The save tooltip's default copy. It already names the shortcut, so fold 4's
  * short `（⌘S）` suffix must not be appended to it — the other states carry no
@@ -933,204 +661,12 @@ const DEFAULT_SAVE_TOOLTIP = "保存工作流（⌘ / Ctrl + S）";
  */
 const CONFIRM_BUTTON_STYLE = { height: foundationTokens.controlHeightSm } as const;
 
-/**
- * Top bar fold thresholds (§6.3, re-measured 2026-11-07 after the save key
- * gained its icon): measured in a real browser on the
- * header itself, not copied from the baseline. The bar is
- * `minmax(0, 1fr) auto minmax(0, 1fr)`, so both side tracks are equal and
- * whichever cluster is wider sets both. Widths below are border-box (the unit
- * `useEditorWidth(toolbarRef, "border")` reports). Per tier:
- *
- *   header = 24px padding + two 12px column gaps + tools + 2 × max(right, left)
- *          = 48 + tools + 2 × max(right natural, left width)
- *
- * The column gap is the same 12px at every width (§6.3): the compact
- * `@container` rule no longer rewrites it, so 48 is a constant, not a stair.
- *
- * Left is the logo plus the 8px gap plus the title row's natural width (the
- * strong name plus the chips); the subtitle ellipsizes and is not counted. The
- * title only gives way below the supported minimum, so the whole title row is
- * part of the measured width, not just the chips. Measured on the real 52px bar
- * (headless Chromium, name 客户同步, dirty after one node drag so the version
- * and draft chips are both present):
- *   tools 298 (8 keys, same as the ui-preview baseline) / 265 (7, no onRunNode)
- *         / 139 (3 at tier 3+)
- *   right 533.36 (tier 0) / 412.36 (tiers 1–3, 校验 + 主题 folded into ⋯)
- *         / 297 (tier 4, mode switch icon-only, ⌘S keycap hidden). The cluster's
- *         screen-reader span is absolutely positioned and not counted. The save
- *         key is 110.36 with the icon (89.36 without) and 73 at tier 4, so the
- *         icon and its 8px gap widened tiers 0–3 by 21px.
- *   left 409.08 (tiers 0–1, spec chip present) / 340.67 (tiers 2+; the chips
- *         alone are 256.67, the 84px name is still counted). The right cluster
- *         decides tiers 0–3; tier 4 is the one tier the left cluster decides.
- *
- *   tier 0 fits: 48 + 298 + 2 × 533.36 = 1412.72 → 1413
- *   tier 1 fits: 48 + 298 + 2 × 412.36 = 1170.72 → 1171 (the right cluster wins
- *   by 3.28px over the 409.08 left).
- *   tier 2 hides the subtitle and the spec chip; the left drops to 340.67 but
- *   the right and the tools do not change, so the fit stays 1170.72 → 1171.
- *   Tiers 1 and 2 therefore share one boundary: fold 2 buys no width, and the
- *   cumulative ladder never reports it (below 1171 the bar goes straight to
- *   fold 3, which also hides the subtitle). The equal steps encode that.
- *   tier 3 folds the canvas extras into ⋯:
- *   48 + 139 + 2 × 412.36 = 1011.72 → 1012.
- *   tier 4 makes the mode switch icon-only (names move to tooltips) and drops
- *   the ⌘S keycap. The left cluster is now the wider one (340.67 > 297), so
- *   48 + 139 + 2 × 340.67 = 868.34 → 869 is the bottom of the supported range;
- *   below it the title itself is squeezed, and there is no further fold step.
- *   At 969 the left row is the 47.19 version chip + the 157.48 draft chip + the
- *   84px name + two 8px row gaps + the 36px logo and its 8px gap = 340.67; the
- *   spec chip is not rendered at this tier (it leaves at tier 2). The draft chip
- *   carries the change count, so this bottom follows its copy.
- *
- * 1280 (the §6.3 hard case) sits in tier 1: all 8 keys stay on the bar,
- * centred, with 校验 / 主题 in ⋯. 1600 stays at tier 0.
- */
-const TOOLBAR_FOLD_STEPS = [1413, 1171, 1171, 1012] as const;
-
-/**
- * 0 while unmeasured, so the first paint shows everything the bar can hold.
- * STEPS[1] === STEPS[2]: hiding the subtitle / spec chip buys no width, so the
- * ladder returns fold 3 below 1171 and the fold-2 state is never reported.
- */
-function toolbarFoldLevel(width: number): number {
-  if (width <= 0) return 0;
-  if (width >= TOOLBAR_FOLD_STEPS[0]) return 0;
-  if (width >= TOOLBAR_FOLD_STEPS[1]) return 1;
-  if (width >= TOOLBAR_FOLD_STEPS[2]) return 2;
-  if (width >= TOOLBAR_FOLD_STEPS[3]) return 3;
-  return 4;
-}
-
-/**
- * Layout tier from the container width; `xflow-core`'s `breakpoints` is the
- * single source shared with the stylesheet's `@container` rules. §6.0: at or
- * below `compact` both panes collapse to rails/drawers, so compact and narrow
- * share layout "c"; there is no docked middle band. The comparison is inclusive
- * so a 1280-wide host is compact: at that width the docked 700px of panels left
- * the canvas under half the screen (EL-02).
- */
-function layoutTier(width: number): "wide" | "compact" {
-  if (width <= 0) return "wide";
-  if (width <= breakpoints.compact) return "compact";
-  return "wide";
-}
-
-const editorCompactDrawerClassNames = {
-  body: "xflow-editor-compact-drawer__body",
-  close: "xflow-editor-compact-drawer__close",
-  header: "xflow-editor-compact-drawer__header",
-  section: "xflow-editor-compact-drawer__section",
-  title: "xflow-editor-compact-drawer__title",
-  wrapper: "xflow-editor-compact-drawer__wrapper"
-};
-
-// The side modifier carries the divider on the canvas side, as the baseline's
-// floating panes draw it (border-right on the left pane, border-left on the right).
-const editorCompactDrawerClassNamesStart = {
-  ...editorCompactDrawerClassNames,
-  wrapper: "xflow-editor-compact-drawer__wrapper xflow-editor-compact-drawer__wrapper--start"
-};
-const editorCompactDrawerClassNamesEnd = {
-  ...editorCompactDrawerClassNames,
-  wrapper: "xflow-editor-compact-drawer__wrapper xflow-editor-compact-drawer__wrapper--end"
-};
-
-/**
- * The baseline's theme trigger (#i-theme) is a half-filled circle. AntD has no
- * contrast glyph, and its paint-bucket icon reads as a colour picker rather
- * than the light/dark switch this trigger opens.
- */
-function ThemeContrastIcon(): React.ReactElement {
-  return (
-    <svg aria-hidden="true" className="xflow-editor-theme-glyph" viewBox="0 0 24 24">
-      <circle cx="12" cy="12" r="8.5" />
-      <path d="M12 3.5v17a8.5 8.5 0 0 0 0-17z" fill="currentColor" />
-    </svg>
-  );
-}
-
-function ThemeSettings({
-  appearance,
-  layoutPolicy,
-  onAppearanceChange,
-  onLayoutPolicyChange
-}: {
-  appearance: XFlowEditorAppearance;
-  layoutPolicy: LayoutPolicy;
-  onAppearanceChange: (appearance: XFlowEditorAppearance) => void;
-  onLayoutPolicyChange: (policy: LayoutPolicy) => void;
-}): React.ReactElement {
-  const segmentedClassNames = {
-    icon: "xflow-editor-theme-segmented__icon",
-    item: "xflow-editor-theme-segmented__item",
-    label: "xflow-editor-theme-segmented__label",
-    root: "xflow-editor-theme-segmented__root"
-  };
-  return (
-    <div className="xflow-editor-theme-settings">
-      <div className="xflow-editor-theme-settings__row">
-        <div>
-          <span className="xflow-editor-theme-settings__label">颜色模式</span>
-          <span className="xflow-editor-theme-settings__hint">仅在当前编辑器会话生效</span>
-        </div>
-        <Segmented
-          aria-label="颜色模式"
-          classNames={segmentedClassNames}
-          rootClassName="xflow-editor-theme-segmented"
-          options={[
-            { icon: <ThemeIcon />, label: "浅色", value: "light" },
-            { icon: <ThemeIcon style={{ transform: "rotate(180deg)" }} />, label: "深色", value: "dark" },
-            { icon: <GearIcon />, label: "跟随系统", value: "system" }
-          ]}
-          value={appearance}
-          onChange={(nextAppearance) => onAppearanceChange(nextAppearance as XFlowEditorAppearance)}
-        />
-      </div>
-      <div className="xflow-editor-theme-settings__row">
-        <div>
-          <span className="xflow-editor-theme-settings__label">布局</span>
-          <span className="xflow-editor-theme-settings__hint">自动布局随宽度适配，沉浸布局固定为紧凑工作台</span>
-        </div>
-        {/* Same Segmented contract as 颜色模式: a radiogroup of one choice. */}
-        <Segmented
-          aria-label="布局"
-          classNames={segmentedClassNames}
-          rootClassName="xflow-editor-theme-segmented"
-          options={[
-            { label: "自动布局", value: "auto" },
-            { label: "沉浸布局", value: "compact" }
-          ]}
-          value={layoutPolicy}
-          onChange={(nextLayout) => onLayoutPolicyChange(nextLayout as LayoutPolicy)}
-        />
-      </div>
-    </div>
-  );
-}
-
-type NodeTone = "blue" | "cyan" | "green" | "amber" | "violet";
-
-/** One node-library tile: what the type is (from the schema) plus how it looks. */
-interface NodeDescriptor {
-  label: string;
-  type: string;
-  group: NodeLibraryGroup;
-  tone: NodeTone;
-  icon: React.ReactNode;
-  kind?: NonNullable<WorkflowNode["kind"]>;
-  description?: string;
-  ports?: NodeFormPorts;
-  /** The category its descriptor declares (spec §6.13); absent keeps the prefix fallback. */
-  category?: string;
-  /** "runner" for a type live runners reported; absent = server registry or offline list. */
-  source?: NodeFormSource;
-  /** Pool names reporting a runner type; empty when its runners have no pool. */
-  pools?: string[];
-}
-
 /** Debounce of a parseable parameters-JSON edit before it commits (Doc C §6.2). */
 const parameterDraftDebounceMs = 300;
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
 
 function isSaveResult(value: unknown): value is XFlowEditorSaveResult {
   return Boolean(value) && typeof value === "object" && "workflow" in (value as object)
@@ -1140,1166 +676,6 @@ function isSaveResult(value: unknown): value is XFlowEditorSaveResult {
 function paramIssuesOf(error: unknown): ParamIssue[] | undefined {
   const issues = error && typeof error === "object" ? (error as XFlowEditorSaveError).paramIssues : undefined;
   return Array.isArray(issues) ? issues : undefined;
-}
-
-/** Ports the canvas adds to a node on its own; they stay valid next to the schema's ports. */
-function canvasOutputPorts(node: WorkflowNode): string[] {
-  const declared = declaredOutputPorts(node);
-  return [...(declared.hasMain ? ["main"] : []), ...declared.ports];
-}
-
-/**
- * Per-node issue counts of the node forms, for the save button and enforce
- * blocking. `diagnostics` holds the very rows those counts are taken from
- * (WB-13), so the drawer and the button can never disagree about the set.
- */
-interface FormIssueSummary {
-  errors: number;
-  warnings: number;
-  nodes: string[];
-  diagnostics: WorkflowDiagnostic[];
-  /** Per node, the missing required fields a pristine node does not count yet. */
-  pending: { node: string; count: number }[];
-}
-
-/** Check types a pristine node keeps quiet until the user touches it (D-4). */
-const REQUIRED_CHECKS: readonly string[] = ["required"];
-const NO_PRISTINE_NODES: ReadonlySet<string> = new Set();
-
-/**
- * One pass over every node's compiled form (Doc C §1 rule 3, WB-13): the
- * counts and the diagnostics rows are produced together, never by filtering a
- * separately computed set. `pristine` demotes a node's missing required fields
- * to the 待填 count instead of errors; passing an empty set is the settled pass
- * the save / publish path uses.
- */
-function summarizeFormIssues(
-  workflow: WorkflowDef,
-  nodeTypes: NodeTypesResponse | undefined,
-  formHost: NodeFormHost,
-  pristine: ReadonlySet<string>
-): FormIssueSummary {
-  const diagnostics: WorkflowDiagnostic[] = [];
-  const summary: FormIssueSummary = { errors: 0, warnings: 0, nodes: [], diagnostics, pending: [] };
-  if (!nodeTypes) return summary;
-  const credentials = Object.keys(workflow.credentials ?? {});
-  (workflow.nodes ?? []).forEach((node, index) => {
-    const schema = formSchemaForNode(nodeTypes, node);
-    if (!schema) return;
-    const issues = formHost.compiler.issues(
-      schema,
-      node,
-      { hasTemplate: nodeHasTemplate(workflow, node), parameters: node.parameters, schemasLoaded: true },
-      { ports: portsForNode(schema, node), credentials }
-    );
-    if (issues.length === 0) return;
-    const name = nodeName(node, index);
-    const isPristine = pristine.has(nodeKey(node, index));
-    let errors = 0;
-    // One count per field: an expression wrapper can report the same missing
-    // value through more than one frame.
-    const pendingPaths = new Set<string>();
-    for (const issue of issues) {
-      if (isPristine && issue.severity === "error" && issue.check === "required") {
-        pendingPaths.add(issue.path ?? "");
-        continue;
-      }
-      const status = issue.severity === "warning" ? "warn" : "error";
-      if (status === "error") errors += 1;
-      else summary.warnings += 1;
-      diagnostics.push({
-        status,
-        area: "parameters",
-        message: issue.message,
-        nodeName: name,
-        ...(issue.path ? { path: issue.path } : {}),
-        source: "local"
-      });
-    }
-    if (pendingPaths.size > 0) summary.pending.push({ node: name, count: pendingPaths.size });
-    if (errors > 0) {
-      summary.errors += errors;
-      summary.nodes.push(name);
-    }
-  });
-  return summary;
-}
-
-/**
- * Offline node library, used only when the host passes no `nodeTypes` (it did
- * not fetch GET /v1/node-types, or the fetch failed). With `nodeTypes` the
- * library is derived from the server's schemas instead (Doc C §6.3), so a new
- * builtin shows up without a frontend change. This list is kept, not deleted,
- * because the editor must stay usable offline and in hosts that never call the
- * API; it is also the presentation source (group, tone, icon) for these types.
- * Custom types registered only on runners reach the library through the
- * response itself once the host requests it for a namespace (`source:
- * "runner"`); offline they are absent, and such nodes still load and edit as
- * no-schema nodes (Doc C §2.1).
- */
-const fallbackNodeDescriptors: NodeDescriptor[] = ([
-  { label: "Webhook", type: "xflow.trigger.webhook", group: "触发器", tone: "blue", icon: nodeTypeGlyph("xflow.trigger.webhook") },
-  { label: "Kafka", type: "xflow.trigger.kafka", group: "触发器", tone: "cyan", icon: nodeTypeGlyph("xflow.trigger.kafka") },
-  { label: "Cron", type: "xflow.trigger.cron", group: "触发器", tone: "amber", icon: nodeTypeGlyph("xflow.trigger.cron") },
-  { label: "Timer", type: "xflow.trigger.timer", group: "触发器", tone: "violet", icon: nodeTypeGlyph("xflow.trigger.timer") },
-  { label: "Start", type: "xflow.start", group: "流程控制", tone: "green", icon: nodeTypeGlyph("xflow.start") },
-  { label: "End", type: "xflow.end", group: "流程控制", tone: "green", icon: nodeTypeGlyph("xflow.end") },
-  { label: "Switch", type: "xflow.switch", group: "流程控制", tone: "blue", icon: nodeTypeGlyph("xflow.switch") },
-  { label: "If", type: "xflow.if", group: "流程控制", tone: "blue", icon: nodeTypeGlyph("xflow.if") },
-  { label: "Merge", type: "xflow.merge", group: "流程控制", tone: "cyan", icon: nodeTypeGlyph("xflow.merge") },
-  { label: "Wait", type: "xflow.wait", group: "流程控制", tone: "amber", icon: nodeTypeGlyph("xflow.wait") },
-  { label: "HTTP", type: "xflow.http", group: "动作", tone: "blue", icon: nodeTypeGlyph("xflow.http") },
-  { label: "gRPC", type: "xflow.grpc", group: "动作", tone: "cyan", icon: nodeTypeGlyph("xflow.grpc") },
-  { label: "Database", type: "xflow.database", group: "动作", tone: "green", icon: nodeTypeGlyph("xflow.database") },
-  { label: "Approval", type: "xflow.approval", group: "人工", tone: "amber", icon: nodeTypeGlyph("xflow.approval") },
-  { label: "Function", type: "xflow.function", group: "代码与转换", tone: "violet", icon: nodeTypeGlyph("xflow.function") },
-  { label: "Script", type: "xflow.script", group: "代码与转换", tone: "violet", icon: nodeTypeGlyph("xflow.script") },
-  { label: "Set", type: "xflow.transform.set", group: "代码与转换", tone: "blue", icon: nodeTypeGlyph("xflow.transform.set") },
-  { label: "Pick", type: "xflow.transform.pick", group: "代码与转换", tone: "cyan", icon: nodeTypeGlyph("xflow.transform.pick") },
-  { label: "Filter", type: "xflow.transform.filter", group: "代码与转换", tone: "amber", icon: nodeTypeGlyph("xflow.transform.filter") },
-  { label: "External Supply", type: "xflow.supply.external", group: "动作", tone: "cyan", icon: nodeTypeGlyph("xflow.supply.external"), kind: "supply" },
-  { label: "Static Supply", type: "xflow.supply.static", group: "动作", tone: "violet", icon: nodeTypeGlyph("xflow.supply.static"), kind: "supply" }
-] satisfies NodeDescriptor[]).map((descriptor) => ({
-  ...descriptor,
-  label: nodeLibraryLabel(translateNodeFormText(nodeFormCatalog, descriptor.label, descriptor.type), descriptor.type)
-}));
-
-type NodePresentation = Pick<NodeDescriptor, "group" | "tone" | "icon">;
-
-/**
- * Look only (group, tone, icon), keyed by node type. Builtins that predate the
- * schema-driven library but were missing from the offline list get an entry
- * here so they land in their natural group. Anything else falls back to
- * {@link fallbackPresentation}: presentation is cosmetic, never a gate.
- */
-const nodePresentation: ReadonlyMap<string, NodePresentation> = new Map<string, NodePresentation>([
-  ...fallbackNodeDescriptors.map(({ type, group, tone, icon }): [string, NodePresentation] => [type, { group, tone, icon }]),
-  ["xflow.trigger.redis", { group: "触发器", tone: "green", icon: nodeTypeGlyph("xflow.trigger.redis") }],
-  ["xflow.map", { group: "流程控制", tone: "violet", icon: nodeTypeGlyph("xflow.map") }],
-  ["xflow.subworkflow", { group: "流程控制", tone: "cyan", icon: nodeTypeGlyph("xflow.subworkflow") }],
-  ["xflow.notification", { group: "动作", tone: "amber", icon: nodeTypeGlyph("xflow.notification") }],
-  ["xflow.browser.cdp", { group: "动作", tone: "cyan", icon: nodeTypeGlyph("xflow.browser.cdp") }],
-  ["xflow.transform.rename", { group: "代码与转换", tone: "violet", icon: nodeTypeGlyph("xflow.transform.rename") }],
-  ["xflow.transform.sort", { group: "代码与转换", tone: "green", icon: nodeTypeGlyph("xflow.transform.sort") }],
-  ["xflow.transform.limit", { group: "代码与转换", tone: "amber", icon: nodeTypeGlyph("xflow.transform.limit") }],
-  ["xflow.transform.aggregate", { group: "代码与转换", tone: "blue", icon: nodeTypeGlyph("xflow.transform.aggregate") }],
-  ["xflow.transform.remove_duplicates", { group: "代码与转换", tone: "cyan", icon: nodeTypeGlyph("xflow.transform.remove_duplicates") }]
-]);
-/** Tile order inside a group: presentation-map order, then unknown types by label. */
-const nodePresentationOrder = new Map([...nodePresentation.keys()].map((type, index) => [type, index]));
-
-/** The design's category vocabulary (descriptor.category) → library group. */
-const categoryGroups: Readonly<Record<string, NodeLibraryGroup>> = {
-  trigger: "触发器",
-  control: "流程控制",
-  action: "动作",
-  code: "代码与转换",
-  transform: "代码与转换",
-  human: "人工"
-};
-
-/**
- * Presentation for a type with no entry: the group follows the schema's
- * declared category first, then its kind. Supply declarations join 动作: they
- * are data-resource declarations like Database/HTTP, and unlike the 代码与转换
- * group they execute neither code nor a transformation.
- */
-function fallbackPresentation(kind: NodeFormKind, category?: string): NodePresentation {
-  const group = category ? categoryGroups[category] : undefined;
-  if (group) return { group, tone: "blue", icon: <GridIcon /> };
-  if (kind === "trigger") return { group: "触发器", tone: "blue", icon: <GridIcon /> };
-  if (kind === "supply") return { group: "动作", tone: "violet", icon: <GridIcon /> };
-  return { group: "其他", tone: "blue", icon: <GridIcon /> };
-}
-
-/**
- * Supply declarations are resolved by the engine's supply subsystem, not the
- * handler registry, so GET /v1/node-types never lists them. They stay in the
- * library next to the schema-derived types.
- */
-const engineDeclaredNodeDescriptors = fallbackNodeDescriptors.filter((descriptor) => descriptor.kind === "supply");
-
-const derivedNodeDescriptors = new WeakMap<NodeTypesResponse, NodeDescriptor[]>();
-
-/**
- * The node library for a `/v1/node-types` response (Doc C §6.3): one tile per
- * type (its latest version, which is what a node without `version` resolves
- * to), labelled by `display_name`, with look from {@link nodePresentation}.
- * Without a response it is the offline {@link fallbackNodeDescriptors}.
- */
-function nodeLibraryDescriptors(nodeTypes: NodeTypesResponse | undefined): NodeDescriptor[] {
-  if (!nodeTypes || !Array.isArray(nodeTypes.node_types)) return fallbackNodeDescriptors;
-  const cached = derivedNodeDescriptors.get(nodeTypes);
-  if (cached) return cached;
-
-  const latest = new Map<string, NodeFormSchema>();
-  for (const schema of nodeTypes.node_types) {
-    if (!schema || typeof schema.node_type !== "string" || !schema.node_type) continue;
-    const current = latest.get(schema.node_type);
-    if (!current || (schema.node_version ?? 0) > (current.node_version ?? 0)) latest.set(schema.node_type, schema);
-  }
-  const derived: NodeDescriptor[] = [...latest.values()].map((schema) => {
-    const kind: NodeFormKind = schema.kind === "trigger" || schema.kind === "supply" ? schema.kind : "action";
-    const declaredCategory = typeof schema.category === "string" && schema.category.trim() ? schema.category.trim() : undefined;
-    const presentation = nodePresentation.get(schema.node_type) ?? fallbackPresentation(kind, declaredCategory);
-    return {
-      ...presentation,
-      label: nodeLibraryLabel(schema.display_name?.trim() || schema.node_type, schema.node_type),
-      type: schema.node_type,
-      kind,
-      ...(schema.description ? { description: schema.description } : {}),
-      ...(typeof schema.category === "string" && schema.category ? { category: schema.category } : {}),
-      ...(schema.ports ? { ports: schema.ports } : {}),
-      // Runner types usually have no presentation entry, so they keep the
-      // kind-based fallback group; the tile badges where they came from.
-      ...(schema.source === "runner"
-        ? { source: schema.source, pools: Array.isArray(schema.runner_pools) ? schema.runner_pools : [] }
-        : {})
-    };
-  });
-  const descriptors = [...derived, ...engineDeclaredNodeDescriptors.filter((descriptor) => !latest.has(descriptor.type))].sort(
-    (left, right) =>
-      (nodePresentationOrder.get(left.type) ?? Number.MAX_SAFE_INTEGER) - (nodePresentationOrder.get(right.type) ?? Number.MAX_SAFE_INTEGER)
-      || left.label.localeCompare(right.label)
-  );
-  derivedNodeDescriptors.set(nodeTypes, descriptors);
-  return descriptors;
-}
-
-const derivedNodeCategories = new WeakMap<NodeTypesResponse, Readonly<Record<string, string>>>();
-
-/**
- * The category each node type's descriptor declares (spec §6.13), from
- * GET /v1/node-types. The latest version of a type wins, like the library, and
- * an undeclared or empty category is left out so `categoryOf` keeps its prefix
- * fallback. Feeds the preview, the outline, the library and the diagnostics mix,
- * so all four name a type's category the same way.
- */
-function nodeCategoriesFromTypes(nodeTypes: NodeTypesResponse | undefined): Readonly<Record<string, string>> {
-  if (!nodeTypes || !Array.isArray(nodeTypes.node_types)) return {};
-  const cached = derivedNodeCategories.get(nodeTypes);
-  if (cached) return cached;
-  const latestVersion = new Map<string, number>();
-  // Null-prototype: a node type named `constructor` must not read an inherited
-  // member back out of the map (the same hazard as a node named `constructor`).
-  const categories: Record<string, string> = Object.create(null);
-  for (const schema of nodeTypes.node_types) {
-    if (!schema || typeof schema.node_type !== "string" || !schema.node_type) continue;
-    const version = schema.node_version ?? 0;
-    const seen = latestVersion.get(schema.node_type);
-    if (seen !== undefined && seen >= version) continue;
-    latestVersion.set(schema.node_type, version);
-    const category = typeof schema.category === "string" ? schema.category.trim() : "";
-    if (category) categories[schema.node_type] = category;
-    else delete categories[schema.node_type];
-  }
-  derivedNodeCategories.set(nodeTypes, categories);
-  return categories;
-}
-
-function defaultSelectedKey(nodes: WorkflowNode[]): string | undefined {
-  const switchIndex = nodes.findIndex((node) => node.type?.includes("switch"));
-  if (switchIndex >= 0) return nodeKey(nodes[switchIndex], switchIndex);
-  return nodes[0] ? nodeKey(nodes[0], 0) : undefined;
-}
-
-/**
- * Every node upstream of `start`, following data connections backwards (§6.8).
- * These are the nodes a rerun copies instead of re-executing; the set is
- * walked from the graph, never listed by hand, so an edited connection changes
- * the annotations with it. Dependency ports are not dataflow and are skipped.
- */
-function upstreamNodeNames(workflow: WorkflowDef, start: string): Set<string> {
-  const incoming = new Map<string, string[]>();
-  for (const [source, ports] of Object.entries(workflow.connections ?? {})) {
-    for (const targets of Object.values(ports)) {
-      const list = Array.isArray(targets) ? targets : targets?.targets ?? [];
-      for (const target of list) {
-        if (!target.node || target.node === source) continue;
-        incoming.set(target.node, [...(incoming.get(target.node) ?? []), source]);
-      }
-    }
-  }
-  const upstream = new Set<string>();
-  const queue = [start];
-  while (queue.length > 0) {
-    const current = queue.pop() as string;
-    for (const source of incoming.get(current) ?? []) {
-      if (source === start || upstream.has(source)) continue;
-      upstream.add(source);
-      queue.push(source);
-    }
-  }
-  return upstream;
-}
-
-/**
- * Panel collapse is a workflow-level view preference (§6.0): remembered per
- * workflow id in localStorage. An unsaved workflow has no id and therefore no
- * stored state; a browser that denies storage simply starts expanded every time.
- */
-const PANEL_STORAGE_PREFIX = "xflow-editor:panels:";
-
-interface PanelCollapseState {
-  leftCollapsed: boolean;
-  rightCollapsed: boolean;
-}
-
-function readPanelCollapse(id: string | undefined): PanelCollapseState | undefined {
-  if (!id || typeof window === "undefined") return undefined;
-  try {
-    const raw = window.localStorage.getItem(`${PANEL_STORAGE_PREFIX}${id}`);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
-    if (!parsed || typeof parsed !== "object") return undefined;
-    if (typeof parsed.leftCollapsed !== "boolean" || typeof parsed.rightCollapsed !== "boolean") return undefined;
-    return { leftCollapsed: parsed.leftCollapsed, rightCollapsed: parsed.rightCollapsed };
-  } catch {
-    return undefined;
-  }
-}
-
-function writePanelCollapse(id: string | undefined, state: PanelCollapseState): void {
-  if (!id || typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(`${PANEL_STORAGE_PREFIX}${id}`, JSON.stringify(state));
-  } catch {
-    // Storage can be full or blocked; the in-memory state still works.
-  }
-}
-
-/**
- * param_issues (Doc C §1 rule 3) as diagnostics rows: one per issue, on the
- * parent node, with the same pointer externalIssuesByNode places it on — so
- * the panel can offer 定位字段 next to every locatable finding.
- */
-function paramIssueDiagnostics(issues: readonly ParamIssue[] | undefined): WorkflowDiagnostic[] {
-  const rows: WorkflowDiagnostic[] = [];
-  for (const [node, byPath] of externalIssuesByNode(issues)) {
-    for (const [path, list] of Object.entries(byPath)) {
-      for (const issue of list) {
-        rows.push({
-          status: issue.severity === "warning" ? "warn" : "error",
-          area: "parameters",
-          message: issue.message,
-          nodeName: node,
-          path
-        });
-      }
-    }
-  }
-  return rows;
-}
-
-/** Every identity a diagnostics row may name a node by → the editor's own nodeName. */
-function nodeIdentityIndex(workflow: WorkflowDef): Map<string, string> {
-  const identities = new Map<string, string>();
-  (workflow.nodes ?? []).forEach((node, index) => {
-    const name = nodeName(node, index);
-    identities.set(name, name);
-    if (node.id) identities.set(node.id, name);
-    if (node.name) identities.set(node.name, name);
-  });
-  return identities;
-}
-
-/** A parameter finding's identity: same node, same JSON Pointer, same severity. */
-function parameterDiagnosticKey(row: WorkflowDiagnostic, identities: ReadonlyMap<string, string>): string {
-  const node = row.nodeName ? identities.get(row.nodeName) ?? row.nodeName : "";
-  return `${node}\u0000${row.path ?? ""}\u0000${row.status}`;
-}
-
-/**
- * WB-13: the live node forms and the backend's `param_issues` both report into
- * the 参数 area. A server row that repeats a local finding (same node, pointer
- * and severity) is dropped: the local row describes the draft on screen, while
- * `param_issues` describes the last save attempt and is cleared by the next
- * one. Server-only rows stay and are marked as such in the drawer.
- */
-function mergeParameterDiagnostics(
-  local: readonly WorkflowDiagnostic[],
-  issues: readonly ParamIssue[] | undefined,
-  workflow: WorkflowDef
-): WorkflowDiagnostic[] {
-  const rows = [...local];
-  if (!issues?.length) return rows;
-  const identities = nodeIdentityIndex(workflow);
-  const seen = new Set(local.map((row) => parameterDiagnosticKey(row, identities)));
-  for (const row of paramIssueDiagnostics(issues)) {
-    const key = parameterDiagnosticKey(row, identities);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    rows.push({ ...row, source: "server" });
-  }
-  return rows;
-}
-
-/**
- * The input ports an authored node declares, or undefined when it declares
- * none. Mirrors `declaredInputPorts` in `engine/graph/input_ports.go`: only a
- * declaration constrains an edge target, and an empty name means the implicit
- * main port. A node with no declaration accepts any incoming label at
- * compile time — which is how trigger→`xflow.start` entry edges and cyclic
- * back-edges into start compile — so the diagnostics must not reuse
- * `supportedInputPorts`, whose [] for entry nodes describes what the editor
- * OFFERS for new connections, not what the compiler accepts.
- */
-function declaredInputPortNames(node: WorkflowNode | undefined): string[] | undefined {
-  if (!node?.inputs?.length) return undefined;
-  const names: string[] = [];
-  for (const input of node.inputs) {
-    const name = typeof input.name === "string" && input.name.trim() ? input.name : "main";
-    if (!names.includes(name)) names.push(name);
-  }
-  return names;
-}
-
-function validateWorkflow(
-  workflow: WorkflowDef,
-  operationError?: string,
-  nodeTypes?: NodeTypesResponse
-): WorkflowDiagnostic[] {
-  // Doc C §4.3: edges left behind by a removed dynamic port are reported, never deleted.
-  const dangling = new Set(danglingPorts(workflow, nodeTypes, canvasOutputPorts).map((edge: DanglingEdge) => `${edge.source}\u0000${edge.port}`));
-  const registeredTypes = new Set((nodeTypes?.node_types ?? []).map((schema) => schema.node_type));
-  const nodes = workflow.nodes ?? [];
-  const names = nodes.map((node, index) => nodeName(node, index));
-  const knownNames = new Set(names);
-  const duplicateNames = names.filter((name, index) => names.indexOf(name) !== index);
-  const diagnostics: WorkflowDiagnostic[] = [];
-
-  diagnostics.push({
-    status: workflow.name && workflow.name.trim() ? "pass" : "error",
-    area: "DSL",
-    message: workflow.name && workflow.name.trim() ? "spec/name/version 已通过基础校验" : "工作流名称不能为空"
-  });
-  diagnostics.push({
-    status: nodes.length > 0 ? "pass" : "error",
-    area: "nodes",
-    message: nodes.length > 0 ? `${nodes.length} 个节点可用于编排` : "至少需要 1 个节点"
-  });
-
-  if (duplicateNames.length > 0) {
-    diagnostics.push({
-      status: "error",
-      area: "nodes",
-      message: `节点名称重复: ${Array.from(new Set(duplicateNames)).join(", ")}`,
-      nodeName: duplicateNames[0]
-    });
-  }
-  // A type outside the library may still be real (registered only on a
-  // runner, Doc C §2.1): the node stays editable as a no-schema node, so this
-  // is a warning, not an error.
-  const libraryTypes = new Set(nodeLibraryDescriptors(nodeTypes).map((descriptor) => descriptor.type));
-  const unsupportedTypes = nodes
-    .map((node, index) => ({ node, index }))
-    .filter(({ node }) => node.type && !libraryTypes.has(node.type) && !registeredTypes.has(node.type))
-    .map(({ node, index }) => ({ name: nodeName(node, index), type: node.type }));
-  if (unsupportedTypes.length > 0) {
-    diagnostics.push({
-      status: "warn",
-      area: "nodes",
-      message: `${nodeTypes ? "节点类型未在 server 注册" : "节点类型不在离线节点库中"}，参数按 JSON 编辑: ${unsupportedTypes.map(({ name, type }) => `${name}:${type}`).join(", ")}`,
-      nodeName: unsupportedTypes[0].name
-    });
-  }
-  if (workflow.runner_selector?.mode === "required" && Object.keys(workflow.runner_selector.match_labels ?? {}).length === 0) {
-    diagnostics.push({
-      status: "error",
-      area: "runner",
-      message: "Runner required 模式必须配置 matchLabels"
-    });
-  }
-  const nodeRequiredSelectors = nodes
-    .filter((node) => node.runner_selector?.mode === "required")
-    .map((node, index) => nodeName(node, index));
-  if (nodeRequiredSelectors.length > 0) {
-    diagnostics.push({
-      status: "error",
-      area: "runner",
-      message: `节点级 runnerSelector 不支持 required 模式: ${nodeRequiredSelectors.join(", ")}`,
-      nodeName: nodeRequiredSelectors[0]
-    });
-  }
-
-  const diagnosticsBeforeEdges = diagnostics.length;
-  let dataEdgeCount = 0;
-  let dependencyEdgeCount = 0;
-  for (const [sourceName, ports] of Object.entries(workflow.connections ?? {})) {
-    const sourceNode = workflowNodeByName(workflow, sourceName);
-    if (!knownNames.has(sourceName)) {
-      diagnostics.push({ status: "error", area: "edges", message: `连接源不存在: ${sourceName}` });
-    }
-    for (const [portName, portConnections] of Object.entries(ports)) {
-      const type = connectionTypeFor(portConnections);
-      const targets = targetsFor(portConnections);
-      if (type === "invalid") {
-        diagnostics.push({ status: "error", area: "edges", message: `${sourceName}.${portName} 使用了未知连接类型`, nodeName: sourceName });
-        continue;
-      }
-
-      if (type === "dependency") {
-        dependencyEdgeCount += targets.length;
-        if (sourceNode && !isSupplyNode(sourceNode)) {
-          diagnostics.push({ status: "error", area: "edges", message: `${sourceName}.${portName} 的 dependency 源必须是 supply 节点`, nodeName: sourceName });
-        }
-        for (const target of targets) {
-          const targetName = target.node ?? "";
-          const targetNode = targetName ? workflowNodeByName(workflow, targetName) : undefined;
-          if (!targetNode) {
-            diagnostics.push({
-              status: "error",
-              area: "edges",
-              message: `${sourceName}.${portName} dependency 目标不存在: ${targetName || "unknown"}`,
-              nodeName: sourceName
-            });
-            continue;
-          }
-          if (isSupplyNode(targetNode)) {
-            diagnostics.push({ status: "error", area: "edges", message: `supply 节点不能依赖另一个 supply: ${targetName}`, nodeName: targetName });
-          }
-          if (Object.prototype.hasOwnProperty.call(target, "input")) {
-            diagnostics.push({ status: "error", area: "edges", message: `${sourceName} → ${targetName} 的 dependency 不得声明 input`, nodeName: sourceName });
-          }
-        }
-        continue;
-      }
-
-      dataEdgeCount += targets.length;
-      if (dangling.has(`${sourceName}\u0000${portName}`)) {
-        diagnostics.push({ status: "error", area: "edges", message: `${sourceName}.${portName} 端口已不存在，连线悬空；请删除或改接连线`, nodeName: sourceName });
-        continue;
-      }
-      if (sourceNode && isSupplyNode(sourceNode)) {
-        diagnostics.push({ status: "error", area: "edges", message: `supply 节点不能参与数据连接: ${sourceName}.${portName}`, nodeName: sourceName });
-      } else if (sourceNode && !supportedOutputPorts(sourceNode, workflow).includes(portName)) {
-        diagnostics.push({ status: "error", area: "edges", message: `${sourceName}.${portName} 不是有效输出端口`, nodeName: sourceName });
-      }
-      for (const target of targets) {
-        const targetName = target.node ?? "";
-        if (!targetName || !knownNames.has(targetName)) {
-          diagnostics.push({
-            status: "error",
-            area: "edges",
-            message: `${sourceName}.${portName} 连接目标不存在: ${targetName || "unknown"}`,
-            nodeName: sourceName
-          });
-          continue;
-        }
-        const targetNode = workflowNodeByName(workflow, targetName);
-        if (targetNode && isSupplyNode(targetNode)) {
-          diagnostics.push({ status: "error", area: "edges", message: `supply 节点不能参与数据连接: ${targetName}`, nodeName: targetName });
-          continue;
-        }
-        const targetInput = target.input ?? "main";
-        // Backend `validateEdgeTarget`: a node that declares nothing accepts
-        // any label, so only a declaration can make this edge invalid.
-        const declaredInputs = declaredInputPortNames(targetNode);
-        if (declaredInputs && !declaredInputs.includes(targetInput)) {
-          diagnostics.push({
-            status: "error",
-            area: "edges",
-            message: `${targetName}.${targetInput} 不是有效输入端口`,
-            nodeName: targetName
-          });
-        }
-      }
-    }
-  }
-
-  for (const edge of workflow.dependency_edges ?? []) {
-    dependencyEdgeCount += 1;
-    const consumer = workflowNodeByName(workflow, edge.node);
-    const supply = workflowNodeByName(workflow, edge.supply);
-    if (!consumer) {
-      diagnostics.push({ status: "error", area: "dependencies", message: `dependency consumer 不存在: ${edge.node}` });
-    } else if (isSupplyNode(consumer)) {
-      diagnostics.push({ status: "error", area: "dependencies", message: `supply 节点不能依赖另一个 supply: ${edge.node}`, nodeName: edge.node });
-    }
-    if (!supply) {
-      diagnostics.push({ status: "error", area: "dependencies", message: `dependency supply 不存在: ${edge.supply}` });
-    } else if (!isSupplyNode(supply)) {
-      diagnostics.push({ status: "error", area: "dependencies", message: `dependency supply 不是 supply 节点: ${edge.supply}`, nodeName: edge.supply });
-    }
-  }
-
-  // The edge check reads as passed only when none of its findings is an error;
-  // the findings themselves are the errors, so a failing check adds no second row.
-  if (!diagnostics.slice(diagnosticsBeforeEdges).some((item) => item.status === "error")) {
-    diagnostics.push({
-      status: "pass",
-      area: "edges",
-      message: `${dataEdgeCount} 条数据连接和 ${dependencyEdgeCount} 条依赖连接已解析`
-    });
-  }
-  const credentialNames = Object.keys(workflow.credentials ?? {});
-  diagnostics.push({
-    status: credentialNames.length > 0 ? "pass" : "warn",
-    area: "credentials",
-    message: credentialNames.length > 0 ? `${credentialNames.length} 个凭证引用已声明` : "未声明凭证引用；涉及外部资源的节点运行前需要配置"
-  });
-  const pinDataNames = Object.keys(workflow.pin_data ?? {});
-  const unknownPinDataNames = pinDataNames.filter((name) => !knownNames.has(name));
-  if (pinDataNames.length > 0) {
-    diagnostics.push({
-      status: unknownPinDataNames.length > 0 ? "warn" : "pass",
-      area: "pin_data",
-      message: unknownPinDataNames.length > 0 ? `Pin Data 节点不存在: ${unknownPinDataNames.join(", ")}` : `${pinDataNames.length} 个节点配置了 Pin Data`
-    });
-  }
-  if (operationError) {
-    diagnostics.push({
-      status: "error",
-      area: "operation",
-      message: operationError
-    });
-  }
-
-  return diagnostics;
-}
-
-/**
- * WB-07: node-template references, the one rule a draft can check without the
- * server. `engine/graph/node_templates.go` expands each node's `template`
- * against `workflow.node_templates` and rejects a node carrying both `type`
- * and `template`. This pre-check mirrors only those two structural facts.
- * Template parameter merging, a template without a type, and the compiled
- * result stay with the server: reproducing them here would drift as soon as
- * the compiler's merge rules move.
- */
-function validateTemplateReferences(workflow: WorkflowDef): WorkflowDiagnostic[] {
-  const diagnostics: WorkflowDiagnostic[] = [];
-  const templates = workflow.node_templates ?? {};
-  const nodes = (workflow.nodes ?? []).map((node, index) => ({ node, name: nodeName(node, index) }));
-  let referenced = 0;
-  for (const { node, name } of nodes) {
-    if (!node.template) continue;
-    referenced += 1;
-    if (node.type) {
-      diagnostics.push({
-        status: "error",
-        area: "templates",
-        message: `节点 ${name} 同时声明了 type 与 template；模板已提供类型，二者不能并存`,
-        nodeName: name
-      });
-      continue;
-    }
-    if (!Object.hasOwn(templates, node.template)) {
-      diagnostics.push({
-        status: "error",
-        area: "templates",
-        message: `节点 ${name} 引用了不存在的节点模板 ${node.template}`,
-        nodeName: name
-      });
-    }
-  }
-  // A check with a finding does not also read as passed; the error row is the
-  // finding, exactly as the edge check reports itself.
-  if (!diagnostics.some((row) => row.status === "error")) {
-    diagnostics.push({
-      status: "pass",
-      area: "templates",
-      message: referenced > 0 ? `${referenced} 个节点的模板引用已解析` : "没有节点引用模板"
-    });
-  }
-  return diagnostics;
-}
-
-/**
- * A `$nodes` name a draft can resolve statically, and the JSON Pointer it sits
- * at, so the diagnostics row can offer 定位字段.
- */
-interface NodesReference {
-  name: string;
-  path: string;
-}
-
-/**
- * engine/graph/nodes_refs.go extracts the quoted literal form; the expression
- * evaluator also accepts the dot form (`$nodes.upstream.out`), so both are
- * read here. A computed subscript (`$nodes[$vars.which]`) is not guessed at.
- */
-const nodesRefQuotedPattern = /\$nodes\[['"]([^'"]+)['"]\]/g;
-const nodesRefDotPattern = /\$nodes\.([A-Za-z_][A-Za-z0-9_]*)/g;
-/** engine/graph/group_portability.go `nodesDynamicPattern`. */
-const nodesRefDynamicPattern = /\$nodes\s*\[\s*[^'"\s]/;
-
-/** JSON Pointer escaping (RFC 6901): `~` then `/`, in that order. */
-function escapeJsonPointer(key: string): string {
-  return key.replace(/~/g, "~0").replace(/\//g, "~1");
-}
-
-/** The value-shape criterion engine/graph's `declaresSubgraphBody` uses. */
-function declaresSubgraphBody(parameters: Record<string, unknown>): boolean {
-  const body = parameters.body;
-  return Boolean(
-    body
-    && typeof body === "object"
-    && !Array.isArray(body)
-    && (body as Record<string, unknown>).type === "xflow.subgraph"
-  );
-}
-
-/**
- * Collects static `$nodes` names below one value and reports whether a
- * computed subscript was seen. One row per (pointer, name) is enough: the same
- * reference twice in one string is one finding at that field.
- */
-function collectNodesReferences(
-  value: unknown,
-  path: string,
-  found: NodesReference[],
-  seen: Set<string>
-): boolean {
-  if (typeof value === "string") {
-    const add = (name: string): void => {
-      const key = `${path}\u0000${name}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      found.push({ name, path });
-    };
-    for (const match of value.matchAll(nodesRefQuotedPattern)) add(match[1]);
-    for (const match of value.matchAll(nodesRefDotPattern)) add(match[1]);
-    return nodesRefDynamicPattern.test(value);
-  }
-  let dynamic = false;
-  if (Array.isArray(value)) {
-    value.forEach((child, index) => {
-      dynamic = collectNodesReferences(child, `${path}/${index}`, found, seen) || dynamic;
-    });
-    return dynamic;
-  }
-  if (value && typeof value === "object") {
-    for (const [key, child] of Object.entries(value)) {
-      dynamic = collectNodesReferences(child, `${path}/${escapeJsonPointer(key)}`, found, seen) || dynamic;
-    }
-  }
-  return dynamic;
-}
-
-/**
- * WB-08: `$nodes` references, name existence only.
- *
- * The server's `engine/graph/nodes_refs.go` also rejects self and forward
- * references, warns about cross-branch ones, and resolves group/body scopes.
- * Those need the compiled topology, which the editor does not re-derive here;
- * this check answers the one question a draft can: does the referenced node
- * exist? A computed subscript stays a warning, as the server's own
- * compile-time diagnostic does, and the area gets no pass row then — an
- * unresolved expression is not reported as passed.
- *
- * A sub-graph body is skipped because its `$nodes` references resolve against
- * the inner graph, not this workflow's node list; checking them against the
- * outer names would reject every legitimate map body. Template parameters are
- * not merged in either: the server expands `node_templates` before running
- * nodes_refs, so a reference only a template carries is adjudicated there.
- */
-function validateVariableReferences(workflow: WorkflowDef): WorkflowDiagnostic[] {
-  const nodes = workflow.nodes ?? [];
-  const knownNames = new Set(nodes.map((node, index) => nodeName(node, index)));
-  const diagnostics: WorkflowDiagnostic[] = [];
-  let references = 0;
-  let sawDynamic = false;
-
-  nodes.forEach((node, index) => {
-    const parameters = node.parameters;
-    if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) return;
-    const name = nodeName(node, index);
-    const params = parameters as Record<string, unknown>;
-    const found: NodesReference[] = [];
-    const seen = new Set<string>();
-    let dynamic = false;
-    const bodyIsSubgraph = declaresSubgraphBody(params);
-    for (const [key, value] of Object.entries(params)) {
-      if (key === "body" && bodyIsSubgraph) continue;
-      dynamic = collectNodesReferences(value, `/parameters/${escapeJsonPointer(key)}`, found, seen) || dynamic;
-    }
-    references += found.length;
-    sawDynamic = sawDynamic || dynamic;
-    for (const reference of found) {
-      if (knownNames.has(reference.name)) continue;
-      diagnostics.push({
-        status: "error",
-        area: "variables",
-        message: `节点 ${name} 引用了不存在的节点 $nodes['${reference.name}']`,
-        nodeName: name,
-        path: reference.path
-      });
-    }
-    if (dynamic) {
-      diagnostics.push({
-        status: "warn",
-        area: "variables",
-        message: `节点 ${name} 的 $nodes 下标不是字面量，无法预检引用是否存在`,
-        nodeName: name,
-        path: "/parameters"
-      });
-    }
-  });
-
-  if (references > 0 && !sawDynamic && !diagnostics.some((row) => row.status === "error")) {
-    diagnostics.push({
-      status: "pass",
-      area: "variables",
-      message: `${references} 处 $nodes 引用均指向已存在的节点`
-    });
-  }
-  return diagnostics;
-}
-
-function removeNodeFromWorkflow(workflow: WorkflowDef, nodeToDelete: WorkflowNode): WorkflowDef {
-  const deleteName = nodeToDelete.name ?? nodeToDelete.id;
-  if (!deleteName) return workflow;
-
-  const nextConnections: Connections = {};
-  for (const [sourceName, ports] of Object.entries(workflow.connections ?? {})) {
-    if (sourceName === deleteName) continue;
-    nextConnections[sourceName] = {};
-    for (const [portName, portConnections] of Object.entries(ports)) {
-      nextConnections[sourceName][portName] = withTargets(
-        portConnections,
-        targetsFor(portConnections).filter((target) => target.node !== deleteName)
-      );
-    }
-  }
-
-  const nextPinData = workflow.pin_data
-    ? Object.fromEntries(Object.entries(workflow.pin_data).filter(([name]) => name !== deleteName))
-    : undefined;
-  const nextGroups = workflow.groups
-    ?.map((group) => ({
-      ...group,
-      ...(Array.isArray(group.members) ? { members: group.members.filter((member) => member !== deleteName) } : {})
-    }))
-    .filter((group) => !Array.isArray(group.members) || group.members.length > 0);
-  const nextDependencyEdges = workflow.dependency_edges?.filter(
-    (edge) => edge.node !== deleteName && edge.supply !== deleteName
-  );
-
-  return {
-    ...workflow,
-    nodes: (workflow.nodes ?? []).filter((node) => (node.name ?? node.id) !== deleteName),
-    connections: nextConnections,
-    ...(workflow.pin_data ? { pin_data: nextPinData } : {}),
-    ...(workflow.groups ? { groups: nextGroups } : {}),
-    ...(workflow.dependency_edges ? { dependency_edges: nextDependencyEdges } : {})
-  };
-}
-
-function descriptorBaseName(descriptor: NodeDescriptor): string {
-  return descriptor.type.replace(/^xflow\./, "").replace(/[^a-z0-9]+/gi, "_").toLowerCase();
-}
-
-function uniqueNodeName(workflow: WorkflowDef, descriptor: NodeDescriptor): string {
-  const baseName = descriptorBaseName(descriptor);
-  const usedNames = new Set((workflow.nodes ?? []).map((node, index) => nodeName(node, index)));
-  let index = 1;
-  while (usedNames.has(`${baseName}_${index}`)) {
-    index += 1;
-  }
-  return `${baseName}_${index}`;
-}
-
-function kindForDescriptor(descriptor: NodeDescriptor): WorkflowNode["kind"] {
-  return descriptor.kind ?? (descriptor.group === "触发器" ? "trigger" : "action");
-}
-
-/**
- * Clones a node under the first free `<base>_<n>` name derived from its own
- * name, so a duplicate of `http_2` becomes `http_3` rather than `http_1`. The
- * `id` is dropped because the name is the key connections and selection use; a
- * carried-over id would give two nodes the same identity.
- *
- * The clone is deliberately left unconnected: wiring it into the original's slot
- * would silently re-route the graph, which is not what "duplicate" promises.
- */
-function duplicateNodeInWorkflow(workflow: WorkflowDef, source: WorkflowNode, sourceIndex: number): { workflow: WorkflowDef; node: WorkflowNode } {
-  const sourceName = nodeName(source, sourceIndex);
-  const baseName = sourceName.replace(/_\d+$/, "") || sourceName;
-  const usedNames = new Set((workflow.nodes ?? []).map((node, index) => nodeName(node, index)));
-  let suffix = 1;
-  while (usedNames.has(`${baseName}_${suffix}`)) {
-    suffix += 1;
-  }
-
-  const offset = 36;
-  const position = source.position
-    ? { x: (source.position.x ?? 0) + offset, y: (source.position.y ?? 0) + offset }
-    : undefined;
-  const { id: _droppedId, ...rest } = source;
-  const node: WorkflowNode = {
-    ...rest,
-    name: `${baseName}_${suffix}`,
-    ...(position ? { position } : {})
-  };
-
-  return {
-    node,
-    workflow: { ...workflow, nodes: [...(workflow.nodes ?? []), node] }
-  };
-}
-
-/**
- * Clones every named node under the next free `<base>_<n>` name (the same
- * naming and id rule `duplicateNodeInWorkflow` uses) and copies only the edges
- * whose two ends are both inside the copied set. The clones keep the source's
- * relative layout, offset once so a paste never hides exactly behind it.
- *
- * Every clone is returned in its own insertion order; the caller commits the
- * whole batch once, so a copy is one undo entry.
- */
-function duplicateNodesInWorkflow(
-  workflow: WorkflowDef,
-  sourceKeys: readonly string[]
-): { workflow: WorkflowDef; keys: string[]; cloneByKey: Map<string, string> } {
-  const wanted = new Set(sourceKeys);
-  const sources = (workflow.nodes ?? [])
-    .map((node, index) => ({ node, index, key: nodeKey(node, index) }))
-    .filter((entry) => wanted.has(entry.key));
-  if (sources.length === 0) return { workflow, keys: [], cloneByKey: new Map() };
-
-  const offset = 36;
-  const usedNames = new Set((workflow.nodes ?? []).map((node, index) => nodeName(node, index)));
-  /** Source name → clone name; also the membership test for copied edges. */
-  const cloneNames = new Map<string, string>();
-  const cloneByKey = new Map<string, string>();
-  const clones: WorkflowNode[] = [];
-  for (const { node, index, key } of sources) {
-    const sourceName = nodeName(node, index);
-    const baseName = sourceName.replace(/_\d+$/, "") || sourceName;
-    let suffix = 1;
-    while (usedNames.has(`${baseName}_${suffix}`)) suffix += 1;
-    const name = `${baseName}_${suffix}`;
-    usedNames.add(name);
-    const { id: _droppedId, ...rest } = node;
-    const position = node.position
-      ? { x: (node.position.x ?? 0) + offset, y: (node.position.y ?? 0) + offset }
-      : undefined;
-    clones.push({ ...rest, name, ...(position ? { position } : {}) });
-    cloneNames.set(sourceName, name);
-    cloneByKey.set(key, name);
-  }
-
-  // Only edges with both ends in the copied set travel with it; an edge to a
-  // node left behind would be a dangling reference to the original graph.
-  const connections: Connections | undefined = workflow.connections ? { ...workflow.connections } : undefined;
-  for (const { node, index } of sources) {
-    const sourceName = nodeName(node, index);
-    const sourceConnections = workflow.connections?.[sourceName];
-    if (!sourceConnections || !connections) continue;
-    const copiedPorts: Record<string, ConnectionTargets> = {};
-    let copied = false;
-    for (const [port, portConnections] of Object.entries(sourceConnections)) {
-      const targets = targetsFor(portConnections)
-        .filter((target) => target.node !== undefined && cloneNames.has(target.node))
-        .map((target) => ({ ...target, node: cloneNames.get(target.node as string) }));
-      if (targets.length === 0) continue;
-      copiedPorts[port] = withTargets(portConnections, targets);
-      copied = true;
-    }
-    if (copied) connections[cloneNames.get(sourceName) as string] = copiedPorts;
-  }
-
-  return {
-    workflow: {
-      ...workflow,
-      nodes: [...(workflow.nodes ?? []), ...clones],
-      ...(connections ? { connections } : {})
-    },
-    keys: clones.map((node) => node.name as string),
-    cloneByKey
-  };
-}
-
-/**
- * A new node carries identity and placement only: name, type, kind, position
- * and the tile label. It deliberately has no `parameters` (not even `{}`) and
- * no `version`: Doc C §5.2 keeps schema defaults as display hints, never
- * written values, so an untouched node is exactly what the handler's own
- * fallbacks run against, required parameters without a default stay absent
- * (the form reports them), and an omitted version resolves to the latest.
- */
-function createNodeFromDescriptor(
-  workflow: WorkflowDef,
-  descriptor: NodeDescriptor,
-  position?: { x: number; y: number }
-): WorkflowNode {
-  const nextIndex = (workflow.nodes ?? []).length + 1;
-  return {
-    name: uniqueNodeName(workflow, descriptor),
-    type: descriptor.type,
-    kind: kindForDescriptor(descriptor),
-    position: position ?? { x: nextIndex * 155, y: 220 },
-    ui: { label: descriptor.label }
-  };
-}
-
-/** The rendered size of one node's card, or undefined while it has not been laid out. */
-function measuredNodeSize(node: WorkflowNode, index: number): { width: number; height: number } | undefined {
-  const key = nodeKey(node, index).replace(/["\\]/g, "\\$&");
-  const element = document.querySelector<HTMLElement>(`.xflow-editor .react-flow__node[data-id="${key}"]`);
-  const width = element?.offsetWidth ?? 0;
-  const height = element?.offsetHeight ?? 0;
-  return width > 0 && height > 0 ? { width, height } : undefined;
-}
-
-/** The canvas box of one node: its draft position plus the rendered card's own size. */
-function measuredNodeBox(node: WorkflowNode, index: number): PlacementRect {
-  return {
-    x: node.position?.x ?? 0,
-    y: node.position?.y ?? 0,
-    ...(measuredNodeSize(node, index) ?? defaultNodeBox)
-  };
-}
-
-function createDraftWorkflow(): WorkflowDef {
-  return {
-    name: "未命名工作流",
-    spec: "1.0",
-    nodes: [],
-    connections: {}
-  };
-}
-
-function connectSelectedNode(
-  workflow: WorkflowDef,
-  selectedNode: WorkflowNode | undefined,
-  nextNode: WorkflowNode
-): WorkflowDef {
-  const nextName = nextNode.name ?? nextNode.id;
-  return nextName ? addConnection(workflow, selectedNode, nextName) : workflow;
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error ? error.message : fallback;
-}
-
-
-/**
- * §6.2 empty canvas: shown only while the workflow has no nodes, centred on the
- * canvas (the preview places it and keeps the pane a drop target around it).
- * EL-14: besides the trigger pick, three starter templates insert a small
- * definition through the ordinary draft commit (one undo entry), plus the
- * keyboard path and the (unwired) DSL import.
- */
-function EmptyCanvasCard({ editable, onPickTemplate, onPickTrigger }: {
-  editable: boolean;
-  onPickTemplate: (template: StarterTemplate) => void;
-  onPickTrigger: () => void;
-}): React.ReactElement {
-  return (
-    <div className="xflow-editor-empty-canvas">
-      <span className="xflow-editor-empty-canvas__icon" data-cat="trigger"><LinkIcon /></span>
-      <h2 className="xflow-editor-empty-canvas__title">添加触发器开始</h2>
-      <p className="xflow-editor-empty-canvas__text">从 Webhook、Cron、Kafka 等入口开始，或导入已有 DSL。</p>
-      {editable ? (
-        <>
-          <div className="xflow-editor-empty-canvas__actions">
-            <Button size="small" type="primary" onClick={onPickTrigger}>选择触发器</Button>
-            <Tooltip classNames={editorTooltipClassNames} title="未接入">
-              <span className="xflow-editor-disabled-control">
-                <Button disabled size="small">导入 DSL</Button>
-              </span>
-            </Tooltip>
-          </div>
-          <div aria-label="起步模板" className="xflow-editor-empty-canvas__templates">
-            {STARTER_TEMPLATES.map((template) => (
-              <button
-                className="xflow-editor-empty-canvas__template"
-                key={template.id}
-                type="button"
-                onClick={() => onPickTemplate(template)}
-              >
-                <span className="xflow-editor-empty-canvas__template-head">
-                  <NodeCategoryIcon size="sm" type={template.nodes[0]?.type} />
-                  <span className="xflow-editor-empty-canvas__template-title">{template.title}</span>
-                </span>
-                <span className="xflow-editor-empty-canvas__template-text">{template.description}</span>
-              </button>
-            ))}
-          </div>
-          <p className="xflow-editor-empty-canvas__hint">从左侧节点库拖入，或按 A 添加节点 · ⌘K 搜索</p>
-        </>
-      ) : null}
-    </div>
-  );
-}
-
-/**
- * The panel's tab cycle ends on this sentinel. AntD 6's dialog trap
- * (`@rc-component/util`'s `useLockFocus`) only recovers on `focusin`, and a Tab
- * past the last stop of a dialog rendered at the end of the document moves
- * focus to the browser chrome, which fires none — `document.activeElement`
- * became `<body>`, where Delete reached the canvas behind the open panel. The
- * sentinel is focusable but invisible: reaching it wraps to the first stop.
- */
-const SHORTCUTS_STOP_SELECTOR =
-  'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-function wrapShortcutsFocus(event: React.FocusEvent<HTMLDivElement>): void {
-  const dialog = event.currentTarget.closest<HTMLElement>(".xflow-editor-shortcuts-modal");
-  const stops = dialog?.querySelectorAll<HTMLElement>(SHORTCUTS_STOP_SELECTOR);
-  const first = stops
-    ? [...stops].find((stop) => !stop.hasAttribute("data-xflow-shortcuts-sentinel"))
-    : undefined;
-  first?.focus({ preventScroll: true });
-}
-
-/**
- * Renders the same `editorShortcuts` list the window handler dispatches from,
- * so this reference cannot advertise a key the editor does not honor.
- */
-function ShortcutsHelp({ open, onClose }: { open: boolean; onClose: () => void }): React.ReactElement {
-  const groups: { title: string; scope: ShortcutScope }[] = [
-    { title: "画布", scope: "canvas" },
-    { title: "全局", scope: "global" }
-  ];
-
-  return (
-    <Modal
-      className="xflow-editor-shortcuts-modal"
-      classNames={{
-        body: "xflow-editor-shortcuts",
-        container: "xflow-editor-shortcuts__content",
-        header: "xflow-editor-shortcuts__header"
-      }}
-      footer={null}
-      getContainer={false}
-      open={open}
-      title="快捷键"
-      onCancel={onClose}
-      // The sentinel sits after the panel, so the browser's own Tab order ends
-      // on it before it can leave the document; rc's focus ring needs it last.
-      modalRender={(node) => (
-        <>
-          {node}
-          <div
-            className="xflow-editor-sr-only"
-            data-xflow-shortcuts-sentinel=""
-            tabIndex={0}
-            onFocus={wrapShortcutsFocus}
-          />
-        </>
-      )}
-    >
-      {groups.map((group) => (
-        <section className="xflow-editor-shortcuts__group" key={group.scope} aria-label={group.title}>
-          <h3 className="xflow-editor-shortcuts__group-title">{group.title}</h3>
-          <dl className="xflow-editor-shortcuts__list">
-            {editorShortcuts.filter((shortcut) => shortcut.scope === group.scope).map((shortcut) => (
-              <div className="xflow-editor-shortcuts__row" key={shortcut.id}>
-                <dt className="xflow-editor-shortcuts__label">{shortcut.label}</dt>
-                <dd className="xflow-editor-shortcuts__keys"><kbd>{shortcut.keys}</kbd></dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-      ))}
-      <p className="xflow-editor-shortcuts__note">
-        删除与退格键删除当前选中项：选中连线时删除连线，否则删除选中节点。
-      </p>
-    </Modal>
-  );
 }
 
 export function XFlowEditor({
@@ -2625,10 +1001,6 @@ export function XFlowEditor({
   // Render state lags a same-tick second trigger (button + shortcut); the ref
   // is the in-flight guard, `saving` only drives the button's loading state.
   const savingRef = React.useRef(false);
-  const [running, setRunning] = React.useState(false);
-  // Set synchronously: `running` lags a render, and a whole-workflow run and a
-  // node run share it, so the ref is what keeps a second run out.
-  const runningRef = React.useRef(false);
   // The run-parameters dialog: set while it is open. A workflow that declares
   // `params` cannot start without them (the server answers 400), so Run opens
   // this instead of calling `onRun` at once.
@@ -3208,6 +1580,87 @@ export function XFlowEditor({
     }
     return false;
   }, [flushParameterDrafts, formHost, settleAllPristine]);
+  const [running, setRunning] = React.useState(false);
+  // Set synchronously: `running` lags a render, and a whole-workflow run and a
+  // node run share it, so the ref is what keeps a second run out.
+  const runningRef = React.useRef(false);
+
+  /**
+   * Starts a run of the current draft and reports whether `onRun` resolved with
+   * a snapshot. A failure always lands in the dock; a dialog-initiated run also
+   * gets the message back through `reportError`. A call made while another run
+   * is in flight is a no-op that returns false without reporting an error: it
+   * started nothing, and the run already in flight owns the status.
+   */
+  const startRun = React.useCallback(async (
+    options: XFlowRunOptions | undefined,
+    reportError?: (message: string) => void
+  ): Promise<boolean> => {
+    if (!onRun || runningRef.current) return false;
+    const valueEpochAtRun = valueEpochRef.current;
+    runningRef.current = true;
+    setRunning(true);
+    setOperationError(undefined);
+    try {
+      // A one-click run keeps the original single-argument call, so a host
+      // written before run parameters existed sees nothing new.
+      const nextRuntime = options
+        ? await onRun(latestDraftRef.current, options)
+        : await onRun(latestDraftRef.current);
+      if (!nextRuntime) throw new Error("运行处理器未返回运行状态快照");
+      // A result for a definition the host has since replaced says nothing
+      // about the workflow now on screen.
+      if (valueEpochRef.current !== valueEpochAtRun) return false;
+      setLocalRuntime(nextRuntime);
+      setOperationStatus(operationStatusFromRuntime(nextRuntime));
+      revealDock();
+      return true;
+    } catch (error) {
+      if (valueEpochRef.current !== valueEpochAtRun) return false;
+      const message = errorMessage(error, "运行失败");
+      setOperationError(message);
+      setOperationStatus("运行失败");
+      revealDock();
+      reportError?.(message);
+      // The host application owns error presentation.
+      return false;
+    } finally {
+      runningRef.current = false;
+      setRunning(false);
+    }
+  }, [onRun]);
+
+  /** The partial-run items share runWorkflow's gate; without a host handler they are disabled. */
+  const runNode = React.useCallback(async (key: string, mode: "from" | "to") => {
+    if (!onRunNode) return;
+    const nodesNow = latestDraftRef.current.nodes ?? [];
+    const index = nodesNow.findIndex((node, nodeIndex) => nodeKey(node, nodeIndex) === key);
+    const name = index >= 0 ? nodeName(nodesNow[index], index) : undefined;
+    if (!name) return;
+    if (runningRef.current) return;
+    if (blockedByParameterDraft("运行")) return;
+    const valueEpochAtRun = valueEpochRef.current;
+    runningRef.current = true;
+    setRunning(true);
+    setOperationError(undefined);
+    try {
+      const nextRuntime = await onRunNode(latestDraftRef.current, { node: name, mode });
+      if (!nextRuntime) throw new Error("运行处理器未返回运行状态快照");
+      if (valueEpochRef.current !== valueEpochAtRun) return;
+      setLocalRuntime(nextRuntime);
+      setOperationStatus(operationStatusFromRuntime(nextRuntime));
+      revealDock();
+    } catch (error) {
+      if (valueEpochRef.current !== valueEpochAtRun) return;
+      setOperationError(errorMessage(error, "运行失败"));
+      setOperationStatus("运行失败");
+      revealDock();
+      // The host application owns error presentation.
+    } finally {
+      runningRef.current = false;
+      setRunning(false);
+    }
+  }, [blockedByParameterDraft, onRunNode]);
   const restoreHistory = React.useCallback((nextWorkflow: WorkflowDef, nextHistory: WorkflowHistory) => {
     historyRef.current = nextHistory;
     setHistory(nextHistory);
@@ -3961,51 +2414,6 @@ export function XFlowEditor({
     onViewVersion?.(version);
   }, [onViewVersion]);
 
-  /**
-   * Starts a run of the current draft and reports whether `onRun` resolved with
-   * a snapshot. A failure always lands in the dock; a dialog-initiated run also
-   * gets the message back through `reportError`. A call made while another run
-   * is in flight is a no-op that returns false without reporting an error: it
-   * started nothing, and the run already in flight owns the status.
-   */
-  const startRun = React.useCallback(async (
-    options: XFlowRunOptions | undefined,
-    reportError?: (message: string) => void
-  ): Promise<boolean> => {
-    if (!onRun || runningRef.current) return false;
-    const valueEpochAtRun = valueEpochRef.current;
-    runningRef.current = true;
-    setRunning(true);
-    setOperationError(undefined);
-    try {
-      // A one-click run keeps the original single-argument call, so a host
-      // written before run parameters existed sees nothing new.
-      const nextRuntime = options
-        ? await onRun(latestDraftRef.current, options)
-        : await onRun(latestDraftRef.current);
-      if (!nextRuntime) throw new Error("运行处理器未返回运行状态快照");
-      // A result for a definition the host has since replaced says nothing
-      // about the workflow now on screen.
-      if (valueEpochRef.current !== valueEpochAtRun) return false;
-      setLocalRuntime(nextRuntime);
-      setOperationStatus(operationStatusFromRuntime(nextRuntime));
-      revealDock();
-      return true;
-    } catch (error) {
-      if (valueEpochRef.current !== valueEpochAtRun) return false;
-      const message = errorMessage(error, "运行失败");
-      setOperationError(message);
-      setOperationStatus("运行失败");
-      revealDock();
-      reportError?.(message);
-      // The host application owns error presentation.
-      return false;
-    } finally {
-      runningRef.current = false;
-      setRunning(false);
-    }
-  }, [onRun]);
-
   const runWorkflow = React.useCallback(async () => {
     if (readOnly) return;
     if (!onRun) {
@@ -4681,38 +3089,6 @@ export function XFlowEditor({
     }));
     fitWhenNodesMoved(positions);
   }, [commitWorkflowWith, fitWhenNodesMoved, nodeBox]);
-
-  /** The partial-run items share runWorkflow's gate; without a host handler they are disabled. */
-  const runNode = React.useCallback(async (key: string, mode: "from" | "to") => {
-    if (!onRunNode) return;
-    const nodesNow = latestDraftRef.current.nodes ?? [];
-    const index = nodesNow.findIndex((node, nodeIndex) => nodeKey(node, nodeIndex) === key);
-    const name = index >= 0 ? nodeName(nodesNow[index], index) : undefined;
-    if (!name) return;
-    if (runningRef.current) return;
-    if (blockedByParameterDraft("运行")) return;
-    const valueEpochAtRun = valueEpochRef.current;
-    runningRef.current = true;
-    setRunning(true);
-    setOperationError(undefined);
-    try {
-      const nextRuntime = await onRunNode(latestDraftRef.current, { node: name, mode });
-      if (!nextRuntime) throw new Error("运行处理器未返回运行状态快照");
-      if (valueEpochRef.current !== valueEpochAtRun) return;
-      setLocalRuntime(nextRuntime);
-      setOperationStatus(operationStatusFromRuntime(nextRuntime));
-      revealDock();
-    } catch (error) {
-      if (valueEpochRef.current !== valueEpochAtRun) return;
-      setOperationError(errorMessage(error, "运行失败"));
-      setOperationStatus("运行失败");
-      revealDock();
-      // The host application owns error presentation.
-    } finally {
-      runningRef.current = false;
-      setRunning(false);
-    }
-  }, [blockedByParameterDraft, onRunNode]);
 
   const contextMenuNode = React.useMemo(() => {
     const nodeId = contextMenu?.kind === "node" ? contextMenu.nodeId : undefined;

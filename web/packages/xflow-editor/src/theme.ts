@@ -2,6 +2,7 @@ import {
   buildAntdTheme,
   foundationTokens,
   paletteTokens,
+  resolveAppearance,
   type AntdThemeOptions,
   type Appearance
 } from "@xflow/core";
@@ -118,4 +119,37 @@ export function createEditorThemeConfig(
       }
     }
   };
+}
+
+function systemAppearance(): ResolvedXFlowEditorAppearance {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return "dark";
+  }
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+export function useResolvedAppearance(
+  appearance: XFlowEditorAppearance
+): ResolvedXFlowEditorAppearance {
+  const [systemMode, setSystemMode] = useState<ResolvedXFlowEditorAppearance>(systemAppearance);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return undefined;
+    }
+
+    const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => setSystemMode(mediaQuery.matches ? "dark" : "light");
+    sync();
+
+    if (typeof mediaQuery.addEventListener === "function") {
+      mediaQuery.addEventListener("change", sync);
+      return () => mediaQuery.removeEventListener("change", sync);
+    }
+
+    mediaQuery.addListener?.(sync);
+    return () => mediaQuery.removeListener?.(sync);
+  }, []);
+
+  return resolveAppearance(appearance, systemMode === "dark");
 }
