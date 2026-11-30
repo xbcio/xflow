@@ -83,6 +83,13 @@ type workflowControlModule struct {
 	// nodeDescriptors feeds GET /v1/node-types; nil means
 	// registry.Descriptors (see module_node_types.go).
 	nodeDescriptors nodeDescriptorSource
+	// declaredNodes are descriptors of node types this server knows and
+	// validates but does not host a handler for (Config.NodeDescriptors): they
+	// appear in GET /v1/node-types and back ParamSpec validation.
+	declaredNodes []types.Descriptor
+	// artifacts resolves a native node's binary architecture at admission
+	// (Config.Artifacts); nil when the server has no artifact store.
+	artifacts *store.ArtifactStore
 	// runnerNodeTypes feeds the runner-reported part of a namespace-scoped
 	// GET /v1/node-types; nil means runners contribute nothing.
 	// newWorkflowControlModule sets it to the control plane's live runner
@@ -1090,6 +1097,7 @@ func (m *workflowControlModule) handleExecuteWorkflow(w http.ResponseWriter, r *
 	// pins its reference against the same registry the register path uses.
 	g, err := graph.CompileWithResolverOptions(r.Context(), req.Workflow, m.subWorkflowResolver(r.Context(), namespace.FromContext(r.Context())), graph.CompileOptions{
 		DescriptorOutputSchema: m.descriptorOutputSchemas(),
+		NodeFeatures:           m.nodeFeatures(r.Context(), namespace.FromContext(r.Context())),
 	})
 	if err != nil {
 		writeFail(w, r, http.StatusBadRequest, "workflow_compile_failed", err.Error())
@@ -1452,6 +1460,7 @@ func (m *workflowControlModule) buildWorkflowRecord(ctx context.Context, ns name
 	}
 	g, err := graph.CompileWithResolverOptions(ctx, def, m.subWorkflowResolver(ctx, ns), graph.CompileOptions{
 		DescriptorOutputSchema: m.descriptorOutputSchemas(),
+		NodeFeatures:           m.nodeFeatures(ctx, ns),
 	})
 	if err != nil {
 		return backend.WorkflowRecord{}, registrationDiagnostics{}, &WorkflowCompileError{err: err}
@@ -4667,6 +4676,7 @@ func (m *workflowControlModule) rerunTargetGraph(ctx context.Context, id types.E
 	def.Namespace = string(ns)
 	target, err := graph.CompileWithResolverOptions(ctx, &def, m.subWorkflowResolver(ctx, ns), graph.CompileOptions{
 		DescriptorOutputSchema: m.descriptorOutputSchemas(),
+		NodeFeatures:           m.nodeFeatures(ctx, ns),
 	})
 	if err != nil {
 		return nil, "", "", &WorkflowCompileError{err: err}

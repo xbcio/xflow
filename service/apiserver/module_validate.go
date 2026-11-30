@@ -13,6 +13,7 @@ import (
 
 	"github.com/xbcio/xflow/engine/graph"
 	"github.com/xbcio/xflow/execution"
+	"github.com/xbcio/xflow/internal/nativeroute"
 	"github.com/xbcio/xflow/namespace"
 	"github.com/xbcio/xflow/types"
 )
@@ -219,6 +220,7 @@ func (m *workflowControlModule) validateWorkflow(ctx context.Context, def *types
 
 	g, compileErr := graph.CompileWithResolverOptions(ctx, def, m.subWorkflowResolver(ctx, ns), graph.CompileOptions{
 		DescriptorOutputSchema: descriptorOutputSchemas,
+		NodeFeatures:           m.nodeFeatures(ctx, ns),
 	})
 	if compileErr != nil {
 		resp.CompileErrors = append(resp.CompileErrors, validateDiagnostic{Code: "workflow_compile_failed", Message: compileErr.Error()})
@@ -290,6 +292,14 @@ func (m *workflowControlModule) descriptorOutputSchemas() func(nodeType string, 
 		lookup = execution.RegistryDescriptorLookup
 	}
 	return descriptorOutputSchemaLookup(lookup)
+}
+
+// nodeFeatures is the compiler's NodeFeatures hook: the runner features a node
+// needs, resolved against the artifacts of ns. Only xflow.native has any.
+func (m *workflowControlModule) nodeFeatures(ctx context.Context, ns namespace.Namespace) func(types.NodeDef) ([]string, error) {
+	return func(nd types.NodeDef) ([]string, error) {
+		return nativeroute.Features(ctx, m.artifacts, string(ns), nd)
+	}
 }
 
 func summarizeValidatedDefinition(def *types.WorkflowDef) validateWorkflowSummary {

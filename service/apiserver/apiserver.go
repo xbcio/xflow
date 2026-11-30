@@ -75,7 +75,13 @@ type Config struct {
 	// with no entry accepts any bytes, except native, which is refused (501)
 	// until a validator is set.
 	ArtifactValidators map[string]ArtifactValidator
-	Concurrency        int
+	// NodeDescriptors declares node types this server knows without hosting
+	// their handlers: they are listed by GET /v1/node-types and their params
+	// are validated at registration, but nothing is registered in the node
+	// registry and no sandbox or runtime is needed. cmd/server uses it for
+	// xflow.native, whose handler only runs on runners.
+	NodeDescriptors []types.Descriptor
+	Concurrency     int
 	// OutboxDiscoveryPage sizes the durable outbox dispatcher's per-drain
 	// discovery page (keyspace keys examined per tick). Zero leaves
 	// engine.DefaultOutboxDiscoveryPage in place. It is a deployment property:
@@ -482,7 +488,9 @@ func New(cfg Config, opts ...Option) (*APIServer, error) {
 	ctrlModule.registrationMetrics = metrics.NewWorkflowRegistrationMetrics(cfg.Metrics)
 	ctrlModule.paramValidation = cfg.ParamValidation.OrDefault()
 	ctrlModule.paramValidationMetrics = metrics.NewParamValidationMetrics(cfg.Metrics)
-	ctrlModule.descriptorLookup = execution.RegistryDescriptorLookup
+	ctrlModule.declaredNodes = cloneDescriptors(cfg.NodeDescriptors)
+	ctrlModule.artifacts = cfg.Artifacts
+	ctrlModule.descriptorLookup = declaredDescriptorLookup(execution.RegistryDescriptorLookup, ctrlModule.declaredNodes)
 	ctrlModule.resumeCallbackKey = append([]byte(nil), cfg.ResumeCallbackKey...)
 	ctrlModule.publicBaseURL = cfg.PublicBaseURL
 	admission, err := apiAdmissionFor(cfg, s.cp)

@@ -42,6 +42,7 @@ func (m *workflowControlModule) nodeTypeDescriptors() []registry.RegisteredDescr
 	} else {
 		out = append(out, registry.Descriptors()...)
 	}
+	out = withDeclaredNodes(out, m.declaredNodes)
 	// Supply declarations have no registered handler, so registry.Descriptors
 	// does not carry them. They are still node types an author writes, so the
 	// catalog describes them too. Version 1 is the declaration's only version.
