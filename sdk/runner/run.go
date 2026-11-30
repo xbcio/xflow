@@ -89,6 +89,9 @@ type runnerConfig struct {
 	browserCDPMaxContexts    int
 	browserCDPQueueTimeout   string
 	browserCDPConnectTimeout string
+	// native configures xflow.native (YAML-only, section native:). It is already
+	// in its final form: the section is parsed and normalized at load time.
+	native xflowsdk.NativeConfig
 	// httpHostPolicy* configures the process-wide destination policy shared by
 	// xflow.http and Browser CDP navigation. nil means unspecified; a non-nil
 	// empty slice is an explicit empty list from YAML, env, or CLI.
@@ -619,6 +622,7 @@ func toSDKRunnerConfig(cfg runnerConfig) (xflowsdk.RunnerConfig, error) {
 			QueueTimeout:   browserCDPQueueTimeout,
 			ConnectTimeout: browserCDPConnectTimeout,
 		},
+		Native:                cfg.native,
 		Credentials:           cfg.credentials,
 		ResourcePoolConfig:    cfg.resourcePoolConfig,
 		ArtifactCacheDir:      os.Getenv("XFLOW_ARTIFACT_CACHE_DIR"),

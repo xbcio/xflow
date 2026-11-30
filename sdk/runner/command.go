@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/xbcio/xflow/ext/native/sandbox"
 )
 
 type commandOptions struct {
@@ -29,7 +31,14 @@ var legacyRunnerLongFlags = map[string]struct{}{
 // NewCommand creates a standalone runner command using profile. It exposes the
 // same YAML, environment, and CLI surface as xflow-runner; a profile can add
 // non-overridable deployment policy without introducing a second parser.
+//
+// When native is enabled the sandbox re-executes the host binary as its
+// bootstrap child, so a host with its own main should call
+// sandbox.Init() (github.com/xbcio/xflow/ext/native/sandbox) as the first
+// statement of main. NewCommand calls it too as a safety net; it is a no-op in
+// a normal process.
 func NewCommand(profile Profile) (*cobra.Command, error) {
+	sandbox.Init()
 	return newRootCommandForProfile(commandOptions{}, profile)
 }
 

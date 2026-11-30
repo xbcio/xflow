@@ -13,6 +13,7 @@ import (
 
 	"github.com/xbcio/xflow/namespace"
 	xnode "github.com/xbcio/xflow/node"
+	xflowsdk "github.com/xbcio/xflow/sdk/xflow"
 	"github.com/xbcio/xflow/types"
 	"gopkg.in/yaml.v3"
 )
@@ -80,6 +81,9 @@ type runnerConfigFile struct {
 		QueueTimeout   *string   `yaml:"queue_timeout"`
 		ConnectTimeout *string   `yaml:"connect_timeout"`
 	} `yaml:"browser_cdp"`
+	// Native is decoded strictly (unknown keys rejected) by parseNativeSection:
+	// a typo in a sandbox setting must not silently fall back to a default.
+	Native         yaml.Node `yaml:"native"`
 	HTTPHostPolicy struct {
 		Allow *[]string `yaml:"allow"`
 		Deny  *[]string `yaml:"deny"`
@@ -143,6 +147,7 @@ func defaultRunnerConfig() runnerConfig {
 		reportMetricsInterval:    "15s",
 		identityStoreKind:        identityStoreEphemeral,
 		autoLabels:               true,
+		native:                   defaultNativeConfig(),
 	}
 }
 
@@ -268,6 +273,13 @@ func loadRunnerConfigFromBytesForProfile(data []byte, profile Profile) (runnerCo
 	}
 	if file.BrowserCDP.ConnectTimeout != nil {
 		cfg.browserCDPConnectTimeout = *file.BrowserCDP.ConnectTimeout
+	}
+	if file.Native.Kind != 0 {
+		nc, err := parseNativeSection(&file.Native, cfg.native)
+		if err != nil {
+			return runnerConfig{}, err
+		}
+		cfg.native = nc
 	}
 	if file.HTTPHostPolicy.Allow != nil {
 		cfg.httpHostPolicyAllow = copyStringsPreservingEmpty(*file.HTTPHostPolicy.Allow)
@@ -657,9 +669,17 @@ func validateRunnerConfig(cfg runnerConfig) error {
 		return err
 	}
 
+	if err := xflowsdk.ValidateNativeConfig(cfg.native); err != nil {
+		return err
+	}
+
 	cfg.capabilities = parseCapabilities(cfg.capRaw)
 	if len(cfg.capabilities) == 0 {
 		return errors.New("capabilities must contain at least one node type")
+	}
+	if runnerConfigHasCapability(cfg, "xflow.native") {
+		return errors.New(`"xflow.native" must not be listed in capabilities: set native.enabled instead; ` +
+			"the runner advertises it, with its sandbox and arch features, only after the sandbox self-check passes")
 	}
 	cfg.namespaces = parseNamespaces(cfg.namespaceRaw)
 	for _, t := range cfg.namespaces {
@@ -1208,6 +1228,28 @@ browser_cdp:
   max_contexts: 1
   queue_timeout: "5s"
   connect_timeout: "5s"
+
+# xflow.native runs user-uploaded Linux ELF binaries in a namespace + seccomp +
+# cgroup sandbox. Off by default. The runner advertises xflow.native only when
+# enabled AND the startup self-check passes; a failed check is logged and the
+# runner keeps running without it. Do not list xflow.native under capabilities.
+# Host needs: Linux >= 5.14, a delegated writable cgroup v2 directory, an
+# unmasked /proc, and unprivileged user namespaces. Run these runners on
+# dedicated hosts, apart from the control plane and the database.
+# native:
+#   enabled: true
+#   sandbox: ns                                  # only "ns" in P1
+#   cgroup_root: /sys/fs/cgroup/xflow-native
+#   cache_dir: /var/lib/xflow/native             # binaries land in <cache_dir>/native/
+#   cache_max_bytes: 4Gi                         # LRU-evicted, in-use binaries are kept
+#   rootfs:
+#     mode: host-libs                            # host-libs | dir | none
+#     path: ""                                   # required for mode dir
+#   ceilings:                                    # upper bounds a node may request
+#     cpu: 4
+#     memory: 4Gi
+#     pids: 512
+#     timeout: 10m
 
 # registration_token: "REPLACE-ME" # enroll only when no identity is stored
 
