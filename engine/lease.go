@@ -467,11 +467,28 @@ func nodeTaskRouting(meta graph.NodeMeta) TaskRouting {
 		NodeType:       meta.Type,
 		NodeVersion:    meta.Version,
 		RunnerSelector: cloneRunnerSelector(meta.RunnerSelector),
-		Requirements: NormalizeRequirements([]CapabilityRequirement{{
-			NodeType:    meta.Type,
-			NodeVersion: meta.Version,
-		}}),
+		Requirements:   NormalizeRequirements(nodeRequirements(meta)),
 	}
+}
+
+// nodeRequirements is the node type requirement plus one requirement per
+// compile-resolved feature (NodeMeta.Features). MatchCapabilities checks each
+// independently against the runner's capability for the node type, so every
+// feature must be advertised.
+func nodeRequirements(meta graph.NodeMeta) []CapabilityRequirement {
+	reqs := make([]CapabilityRequirement, 0, 1+len(meta.Features))
+	reqs = append(reqs, CapabilityRequirement{NodeType: meta.Type, NodeVersion: meta.Version})
+	for _, f := range meta.Features {
+		reqs = append(reqs, CapabilityRequirement{NodeType: meta.Type, NodeVersion: meta.Version, Feature: f})
+	}
+	// A node that declares a body (xflow.map) runs the body's members inside
+	// its own task and batch tasks, which route on this node. So the runner
+	// must also advertise every feature a body member needs, on that member's
+	// node type.
+	for _, r := range graph.BodyFeatureRequirements(meta.Body) {
+		reqs = append(reqs, CapabilityRequirement{NodeType: r.NodeType, NodeVersion: r.NodeVersion, Feature: r.Feature})
+	}
+	return reqs
 }
 
 func cloneRunnerSelector(selector *types.RunnerSelector) *types.RunnerSelector {

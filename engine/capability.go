@@ -149,6 +149,7 @@ func RequirementsFromGraphPackage(graphReqs []graph.Requirement) []CapabilityReq
 			Runtime:     gr.Runtime,
 			Resource:    gr.Resource,
 			Credentials: gr.Credentials,
+			Feature:     gr.Feature,
 		})
 	}
 	reqs = append(reqs, CapabilityRequirement{
