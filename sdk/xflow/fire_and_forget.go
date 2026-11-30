@@ -186,6 +186,9 @@ func (e *Engine) FireAndForget(ctx context.Context, workflowID types.WorkflowID,
 	if resolver := artifactCodeResolverFor(e.artifactStore); resolver != nil {
 		runnerOpts = append(runnerOpts, execution.WithArtifactCodeResolver(resolver))
 	}
+	if resolver := artifactStreamResolverFor(e.artifactStore); resolver != nil {
+		runnerOpts = append(runnerOpts, execution.WithArtifactStreamResolver(resolver))
+	}
 	// FAF constructs its own Runner rather than going through the backend's
 	// dispatcher, so it needs the tracer explicitly to open xflow.local.task for
 	// the action it runs (WithTracer, see engineConfig.tracer).

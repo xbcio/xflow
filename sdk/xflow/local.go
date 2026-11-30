@@ -58,6 +58,9 @@ func NewLocal(opts ...Option) (*Engine, error) {
 	if fn := artifactCodeResolverFor(cfg.artifactStore); fn != nil {
 		memOpts = append(memOpts, backendlocal.WithArtifactCodeResolver(fn))
 	}
+	if fn := artifactStreamResolverFor(cfg.artifactStore); fn != nil {
+		memOpts = append(memOpts, backendlocal.WithArtifactStreamResolver(fn))
+	}
 	if cfg.metadataStore != nil {
 		memOpts = append(memOpts, backendlocal.WithStore(cfg.metadataStore))
 		if cfg.logger != nil {

@@ -33,6 +33,43 @@ func artifactCodeResolverFor(as *store.ArtifactStore) func(ctx context.Context, 
 	}
 }
 
+// artifactStreamResolverFor adapts an ArtifactStore to the streaming resolver
+// (types.Input.ArtifactStream) built on ArtifactStore.Fetch: the bytes go
+// straight into w, hashed on the way, and the digest is checked at the end. It
+// is installed on every path that gets artifactCodeResolverFor, so a native node
+// finds the same store through either door. Returns nil for a nil store.
+func artifactStreamResolverFor(as *store.ArtifactStore) func(ctx context.Context, digest string, w io.Writer) error {
+	if as == nil {
+		return nil
+	}
+	return func(ctx context.Context, digest string, w io.Writer) error {
+		_, err := as.Fetch(ctx, digest, w)
+		return err
+	}
+}
+
+// streamFromCodeResolver adapts a bytes resolver (a host-supplied override such
+// as WithRunnerArtifactResolver) to the streaming signature, so a custom
+// resolver does not leave native nodes without one. It holds the whole artifact
+// in memory, so it only serves what the bytes resolver itself can: up to
+// store.MaxArtifactBytes.
+func streamFromCodeResolver(fn func(ctx context.Context, digest string) ([]byte, error)) func(ctx context.Context, digest string, w io.Writer) error {
+	if fn == nil {
+		return nil
+	}
+	return func(ctx context.Context, digest string, w io.Writer) error {
+		b, err := fn(ctx, digest)
+		if err != nil {
+			return err
+		}
+		if b == nil {
+			return types.ErrArtifactStreamUnavailable
+		}
+		_, err = w.Write(b)
+		return err
+	}
+}
+
 // resolveArtifacts scans the workflow definition for script nodes that carry a
 // file-path marker (__artifact_file_path) set by ScriptFile, reads the file,
 // stores it in the ArtifactStore, and rewrites the node's parameters to use

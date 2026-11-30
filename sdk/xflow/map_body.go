@@ -2,6 +2,7 @@ package xflow
 
 import (
 	"context"
+	"io"
 	"time"
 
 	backendlocal "github.com/xbcio/xflow/backend/providers/local"
@@ -43,7 +44,7 @@ const bodyPackageCacheEntries = 64
 // them. It must be a receiver distinct from the outer one — a map over N items
 // runs N inner executions — which is why it arrives as its own parameter rather
 // than being read off the same config field.
-func newBatchBodyExecutor(reg engine.HandlerRegistry, suspendDisabled bool, artifactCode func(ctx context.Context, digest string) ([]byte, error), hooks engine.Hooks) engine.BatchBodyExecutor {
+func newBatchBodyExecutor(reg engine.HandlerRegistry, suspendDisabled bool, artifactCode func(ctx context.Context, digest string) ([]byte, error), artifactStream func(ctx context.Context, digest string, w io.Writer) error, hooks engine.Hooks) engine.BatchBodyExecutor {
 	concrete, ok := reg.(*execution.Registry)
 	if !ok {
 		// A body package is validated against the registry's handler inventory
@@ -61,6 +62,9 @@ func newBatchBodyExecutor(reg engine.HandlerRegistry, suspendDisabled bool, arti
 		opts := []backendlocal.Option{backendlocal.WithRegistry(concrete), backendlocal.WithConcurrency(1)}
 		if artifactCode != nil {
 			opts = append(opts, backendlocal.WithArtifactCodeResolver(artifactCode))
+		}
+		if artifactStream != nil {
+			opts = append(opts, backendlocal.WithArtifactStreamResolver(artifactStream))
 		}
 		return backendlocal.New(opts...)
 	}, execOpts...)
