@@ -105,6 +105,17 @@ type RunnerConfig struct {
 	// acquire this process-global lease.
 	BrowserCDP xnode.BrowserCDPConfig
 
+	// Native enables xflow.native: user-uploaded ELF binaries run in a
+	// namespace/seccomp/cgroup sandbox on this runner. Disabled by default.
+	// When enabled the sandbox self-check runs during construction and the
+	// capability is advertised only if it passes; a failure is logged and the
+	// runner starts without it. The host binary must call sandbox.Init() first
+	// thing in main. The handler is registered in the runner's own registry
+	// (WithRunnerNodeRegistry, else a private one), never process-globally.
+	// A hand-declared xflow.native entry in Capabilities is replaced by the
+	// advertised one.
+	Native NativeConfig
+
 	// MapBatchConcurrency caps the number of map batches actively executing in
 	// this runner. It is separate from Kafka's emit/reorder window: queued emits
 	// may remain ordered without letting every batch retain partially-computed
@@ -449,6 +460,12 @@ func NewRunner(cfg RunnerConfig, opts ...RunnerOption) (*Runner, error) {
 	// configuration error it is.
 	if err := runnersvc.ValidateSupplyPullAllowedHosts(cfg.SupplyPullAllowedHosts); err != nil {
 		return nil, fmt.Errorf("xflow: RunnerConfig.SupplyPullAllowedHosts: %w", err)
+	}
+	// A native runner registers its handler in a runner-scoped registry. Settle
+	// on that registry here so buildRunnerServiceConfig, the group and subgraph
+	// runtimes and the runner service all resolve handlers from the same one.
+	if cfg.Native.Enabled && runnerOptionsFrom(opts).nodeRegistry == nil {
+		opts = append(opts[:len(opts):len(opts)], WithRunnerNodeRegistry(execution.NewRegistry()))
 	}
 	o := runnerOptionsFrom(opts)
 
@@ -831,9 +848,10 @@ func buildRunnerServiceConfig(cfg RunnerConfig, opts ...RunnerOption) (runnersvc
 	}
 
 	artifactCode := o.artifactResolver
+	artifactStream := streamFromCodeResolver(artifactCode)
 	if artifactCode == nil {
 		var err error
-		artifactCode, err = newRunnerArtifactResolver(cfg, o.credReloader)
+		artifactCode, artifactStream, err = newRunnerArtifactResolvers(cfg, o.credReloader)
 		if err != nil {
 			return runnersvc.Config{}, err
 		}
@@ -842,6 +860,13 @@ func buildRunnerServiceConfig(cfg RunnerConfig, opts ...RunnerOption) (runnersvc
 	reg := o.nodeRegistry
 	if reg == nil {
 		reg = execution.NewRegistry()
+	}
+	nativeRT, err := setupNative(context.Background(), cfg.Native, o.metrics, o.logger)
+	if err != nil {
+		return runnersvc.Config{}, err
+	}
+	if nativeRT != nil {
+		nativeRT.register(reg.RegisterGlobal)
 	}
 	mapBatchConcurrency := cfg.MapBatchConcurrency
 	if mapBatchConcurrency == 0 {
@@ -893,22 +918,24 @@ func buildRunnerServiceConfig(cfg RunnerConfig, opts ...RunnerOption) (runnersvc
 			runnersvc.WithSuspendDisabled(),
 			runnersvc.WithGroupMapConcurrencyLimiter(mapConcurrencyLimiter),
 			runnersvc.WithGroupArtifactCodeResolver(artifactCode),
+			runnersvc.WithGroupArtifactStreamResolver(artifactStream),
 			// o.logger is non-nil by this point (defaulted to slog.Default()
 			// above), so every runner gets these dispatch failures on the
 			// record rather than only the ones that opted in.
 			runnersvc.WithGroupQueueLogger(newSlogLogger(o.logger)),
 		}, groupHookOpts...)...)
 
+	descDeclared, descRegistered := descriptorsWithNative(cfg.Capabilities, registeredNodeDescriptors(), nativeRT)
 	svcCfg := runnersvc.Config{
 		RunnerID:     cfg.RunnerID,
 		InstanceUID:  runnerInstanceUIDOrDefault(cfg.InstanceUID),
 		Concurrency:  cfg.Concurrency,
 		Labels:       runnerRegistrationLabels(cfg.Labels, protocol.LinkedXflowVersion()),
-		Capabilities: runnerCapabilities(cfg.Capabilities),
+		Capabilities: capabilitiesWithNative(cfg.Capabilities, nativeRT),
 		// Read once: the global registry is populated by init-time
 		// registration, and a changed set is reported by re-registering,
 		// which is what a restart already does.
-		DescriptorsJSON: runnerDescriptorsJSON(cfg.Capabilities, registeredNodeDescriptors(), o.logger),
+		DescriptorsJSON: runnerDescriptorsJSON(descDeclared, descRegistered, o.logger),
 		PollWait:        cfg.PollWait,
 		// Passed through verbatim, zero included: the service resolves unset to
 		// its own default, so the default lives in one place rather than being
@@ -927,15 +954,23 @@ func buildRunnerServiceConfig(cfg RunnerConfig, opts ...RunnerOption) (runnersvc
 			append([]runnersvc.SubgraphRuntimeOption{
 				runnersvc.WithSubgraphMapConcurrencyLimiter(mapConcurrencyLimiter),
 				runnersvc.WithSubgraphArtifactCodeResolver(artifactCode),
+				runnersvc.WithSubgraphArtifactStreamResolver(artifactStream),
 				runnersvc.WithSubgraphQueueLogger(newSlogLogger(o.logger)),
 			}, subgraphHookOpts...)...),
-		ArtifactCodeResolver: artifactCode,
-		SupportsEncryption:   true,
-		LifecycleObserver:    o.lifecycleObserver,
+		ArtifactCodeResolver:   artifactCode,
+		ArtifactStreamResolver: artifactStream,
+		SupportsEncryption:     true,
+		LifecycleObserver:      o.lifecycleObserver,
 		// Passed through verbatim, zero included: the service resolves unset to
 		// its own default, so the default lives in one place rather than being
 		// frozen into every caller's config.
 		SupplyPollInterval: cfg.SupplyPollInterval,
+	}
+	if nativeRT != nil {
+		// Log what is actually advertised, read back from the final capability
+		// list, so an operator can confirm routing without querying the server.
+		c, _ := nativeCapability(svcCfg.Capabilities)
+		o.logger.Info("xflow.native advertised", "node_type", c.NodeType, "features", c.Features)
 	}
 	if cfg.HeartbeatInterval > 0 {
 		svcCfg.HeartbeatInterval = cfg.HeartbeatInterval
@@ -1651,9 +1686,23 @@ func NewRunnerHTTPClient(cfg RunnerConfig, timeout time.Duration) (*http.Client,
 // then follows Reload for its token and TLS material. Nil builds a static
 // client from cfg (see newRunnerOriginHTTPClient).
 func newRunnerArtifactResolver(cfg RunnerConfig, reloader *CredentialReloader) (func(ctx context.Context, digest string) ([]byte, error), error) {
-	artifactClient, artifactToken, err := newRunnerOriginHTTPClient(cfg, reloader, 60*time.Second)
+	code, _, err := newRunnerArtifactResolvers(cfg, reloader)
+	return code, err
+}
+
+// newRunnerArtifactResolvers is newRunnerArtifactResolver plus the streaming
+// resolver (types.Input.ArtifactStream) over the SAME store, so both read
+// through one on-disk cache. The stream resolver fetches via
+// ArtifactStore.Fetch: origin -> cache file with the sha256 verified before the
+// cache commits it, never an in-memory copy of the whole artifact.
+func newRunnerArtifactResolvers(cfg RunnerConfig, reloader *CredentialReloader) (func(ctx context.Context, digest string) ([]byte, error), func(ctx context.Context, digest string, w io.Writer) error, error) {
+	// No Client.Timeout: it spans the body read, so a fixed value cuts off a
+	// large (up to 512 MiB) transfer however well it is progressing.
+	// HTTPStore bounds the legacy path at 60 s total itself and the streaming
+	// path by idle/total timeouts (see objectstore.DefaultStreamIdleTimeout).
+	artifactClient, artifactToken, err := newRunnerOriginHTTPClient(cfg, reloader, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	origin := &objectstore.HTTPStore{
 		BaseURL: runnerSeedBaseURL(cfg),
@@ -1678,16 +1727,22 @@ func newRunnerArtifactResolver(cfg RunnerConfig, reloader *CredentialReloader) (
 	// wasm compilation cache's 20 GB history. See FSStore.MaxBytes and
 	// RunnerConfig.ArtifactCacheMaxBytes.
 	cache.MaxBytes = artifactCacheMaxBytes(cfg)
-	readThrough := objectstore.NewReadThrough(cache, origin)
+	// WithDigestVerification: everything in this cache is content-addressed, so
+	// a body that does not hash to its key is discarded before the cache commits
+	// it instead of persisting as a corrupt file every later hit would serve.
+	readThrough := objectstore.NewReadThrough(cache, origin, objectstore.WithDigestVerification())
 	artifactStore := store.NewArtifactStore(readThrough, nil)
 	return func(ctx context.Context, digest string) ([]byte, error) {
-		rc, _, err := artifactStore.Open(ctx, digest)
-		if err != nil {
-			return nil, err
-		}
-		defer rc.Close()
-		return io.ReadAll(rc)
-	}, nil
+			rc, _, err := artifactStore.Open(ctx, digest)
+			if err != nil {
+				return nil, err
+			}
+			defer rc.Close()
+			return io.ReadAll(rc)
+		}, func(ctx context.Context, digest string, w io.Writer) error {
+			_, err := artifactStore.Fetch(ctx, digest, w)
+			return err
+		}, nil
 }
 
 func runnerArtifactCacheDir(cfg RunnerConfig) string {
