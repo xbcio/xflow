@@ -4688,6 +4688,135 @@ paths:
         default:
           $ref: "#/components/responses/DefaultError"
 
+  /v1/artifacts:
+    post:
+      operationId: uploadArtifact
+      summary: Upload an artifact
+      description: |
+        Stores the request body as a content-addressed artifact and binds it to
+        `(namespace, filename, version)`. The body is the raw bytes
+        (`application/octet-stream`); there is no multipart framing.
+
+        The namespace is always the authenticated principal's. There is no
+        namespace parameter, and the `X-Xflow-Namespace` runner declaration that
+        narrows a read is not consulted here.
+
+        `kind=script` (the default) requires the `artifact.write` scope and is
+        limited to 16 MiB. `kind=native` requires the separate
+        `artifact.native.write` scope (holding `artifact.write` does not help)
+        and is limited to 512 MiB. The `artifact.read` and `runner.resource`
+        scopes grant neither. A native upload is checked before it is stored:
+        the first 64 KiB must be a little-endian 64-bit Linux ELF executable for
+        x86-64 or AArch64, otherwise the request is refused with 422
+        `artifact_invalid`. A server with no native validator configured refuses
+        native uploads with 501 `artifact_kind_unavailable`.
+
+        A declared `Content-Length` over the limit is refused with 413 before the
+        body is read; a chunked or understated body is cut off at the limit with
+        the same 413. At most four native uploads run at once per server; the
+        rest get a retryable 503 `server_overloaded`.
+
+        Re-uploading identical bytes under the same name and version is a
+        success. A version already bound to different content answers 409
+        `version_conflict`. Reading the artifact back is `GET
+        /v1/artifacts/{digest}`, which serves native binaries above 16 MiB as a
+        stream.
+      tags: [Artifacts]
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - name: filename
+          in: query
+          required: true
+          description: Bare file name (no path separators). Descriptive only.
+          schema:
+            type: string
+        - name: version
+          in: query
+          required: false
+          description: |
+            Version label, unique per `(namespace, filename)`. Defaults to a
+            value derived from the digest. The `sha256-` prefix is reserved.
+          schema:
+            type: string
+            maxLength: 64
+        - name: kind
+          in: query
+          required: false
+          description: Artifact kind. Defaults to `script`.
+          schema:
+            type: string
+            enum: [script, native]
+            default: script
+      requestBody:
+        required: true
+        description: The artifact bytes.
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "201":
+          description: Stored and bound.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ArtifactUploadResponse"
+        "400":
+          description: |
+            `invalid_artifact_kind`, `invalid_filename`, `invalid_version`,
+            `empty_artifact`, `size_mismatch` or `upload_failed`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "`version_conflict`: the version is bound to different content."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "413":
+          description: "`artifact_too_large`: over 16 MiB (script) or 512 MiB (native)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "415":
+          description: "`unsupported_media_type`: Content-Type is not application/octet-stream."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "`artifact_invalid`: the upload failed the kind's validator (for native, the ELF check)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "501":
+          description: "`artifact_kind_unavailable`: native artifacts are not enabled on this server."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: "`server_overloaded`: too many uploads in progress; retry."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        default:
+          $ref: "#/components/responses/DefaultError"
+
   /v1/artifacts/{digest}:
     get:
       operationId: getArtifact
@@ -6562,6 +6691,33 @@ components:
           type: string
         node:
           type: string
+
+    ArtifactUploadResponse:
+      type: object
+      required: [digest, size, filename, version, kind]
+      properties:
+        digest:
+          type: string
+          description: Content digest, `sha256:<hex>`.
+        size:
+          type: integer
+          format: int64
+          description: Stored size in bytes.
+        filename:
+          type: string
+        version:
+          type: string
+          description: The supplied version, or the digest-derived default.
+        kind:
+          type: string
+          enum: [script, native]
+        arch:
+          type: string
+          enum: [amd64, arm64]
+          description: |
+            The binary's architecture, read from its ELF header. Present only
+            for `kind=native`. Workflows that run the artifact in an
+            `xflow.native` node are routed to runners advertising `arch.<arch>`.
 
     ResumeCallbackDeliveryResponse:
       type: object
