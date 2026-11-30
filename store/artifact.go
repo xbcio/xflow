@@ -3,10 +3,13 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -19,6 +22,16 @@ import (
 // encodes to 22,369,624 bytes. Deployments must set max_allowed_packet to at
 // least 32 MiB to accommodate the encoded value and protocol overhead.
 const MaxArtifactBytes = 16 << 20
+
+// MaxLargeArtifactBytes caps an artifact written through PutStream. Only the
+// streaming path (chunked storage) may exceed MaxArtifactBytes; Put and Open
+// keep the 16 MiB ceiling.
+const MaxLargeArtifactBytes = 512 << 20
+
+// ArtifactChunkBytes is the raw size of one stored chunk of a large artifact.
+// Base64-encoded it is about 5.6 MiB, comfortably inside a 32 MiB
+// max_allowed_packet.
+const ArtifactChunkBytes = 4 << 20
 
 // MaxVersionBytes caps a version at the width of the version column
 // (db/xflow_schema.sql:99, VARCHAR(64)). Enforcing it here rather than letting
@@ -58,6 +71,10 @@ var (
 	// retrying the same digest against the same backend can only produce the
 	// same wrong bytes.
 	ErrDigestMismatch = errors.New("store: artifact content does not match its digest")
+
+	// ErrArtifactSizeMismatch is returned by PutStream when the declared size
+	// differs from the number of bytes the reader produced.
+	ErrArtifactSizeMismatch = errors.New("store: artifact size does not match the declared size")
 )
 
 // ArtifactRef is the small descriptor that travels through node parameters,
@@ -84,6 +101,13 @@ type ArtifactMeta struct {
 	// ContentType is advisory. Empty means "infer from the Filename suffix",
 	// falling back to application/octet-stream.
 	ContentType string
+	// Kind and Arch describe what the bytes are, recorded on the identity row.
+	// Kind is "native" for an uploaded ELF binary and empty otherwise; Arch is
+	// its GOARCH-style architecture ("amd64" or "arm64") and is set only with
+	// Kind native. The server derives both from the validated upload, so a
+	// client cannot assert them.
+	Kind string
+	Arch string
 }
 
 // ArtifactIdentity is one (namespace, filename, version) -> digest binding.
@@ -93,6 +117,28 @@ type ArtifactIdentity struct {
 	Version     string
 	Digest      string
 	ContentType string
+	// Kind and Arch mirror ArtifactMeta. Re-binding an existing triple to the
+	// same digest is a no-op, so the attributes of the first binding stand.
+	Kind string
+	Arch string
+}
+
+// ArtifactAttrs is what an index records about the bytes behind a digest.
+type ArtifactAttrs struct {
+	Kind string
+	Arch string
+}
+
+// ArtifactAttrIndex is the optional capability of an ArtifactIndex that can
+// answer what a digest is within a namespace. The server uses it at workflow
+// admission to resolve an xflow.native node's binary architecture without
+// reading the binary.
+type ArtifactAttrIndex interface {
+	// LookupAttrs reports the attributes recorded for digest among the
+	// identity rows of namespace. found is false when namespace has no row for
+	// digest. When rows disagree (the same bytes bound once as a script and once
+	// as native), the native row wins.
+	LookupAttrs(ctx context.Context, namespace, digest string) (attrs ArtifactAttrs, found bool, err error)
 }
 
 // ArtifactVersion is one identity row as read back: the binding plus when it
@@ -213,29 +259,176 @@ func (s *ArtifactStore) Put(ctx context.Context, content []byte, meta ArtifactMe
 	if err != nil && !errors.Is(err, objectstore.ErrPreconditionFailed) {
 		return ArtifactRef{}, err
 	}
+	return s.bindIdentity(ctx, ref, meta, name, contentType)
+}
 
+// bindIdentity records (namespace, filename, version) -> ref.Digest when an
+// index is present. Shared by Put and PutStream so both bind identically.
+func (s *ArtifactStore) bindIdentity(ctx context.Context, ref ArtifactRef, meta ArtifactMeta, name, contentType string) (ArtifactRef, error) {
 	if s.index == nil {
 		return ref, nil
 	}
 	version := meta.Version
 	if version == "" {
-		// Validated at the top of Put when non-empty. This branch must NOT
+		// Validated by the caller when non-empty. This branch must NOT
 		// validate its own output: DefaultVersion emits "sha256-<hex[:12]>",
 		// exactly the prefix ValidateVersion reserves, so a validation here
 		// would reject every Put that omits a version — which today is every
 		// non-test caller (sdk/xflow/artifact_resolve.go:117-120).
-		version = DefaultVersion(digest)
+		version = DefaultVersion(ref.Digest)
 	}
 	if err := s.index.Bind(ctx, ArtifactIdentity{
 		Namespace:   meta.Namespace,
 		Filename:    name,
 		Version:     version,
-		Digest:      digest,
+		Digest:      ref.Digest,
 		ContentType: contentType,
+		Kind:        meta.Kind,
+		Arch:        meta.Arch,
 	}); err != nil {
 		return ArtifactRef{}, err
 	}
 	return ref, nil
+}
+
+// PutStream stores up to MaxLargeArtifactBytes read from r. size is the
+// declared byte count, or -1 when unknown. Validation, deduplication and
+// identity binding are those of Put; in particular the digest is computed here
+// from the bytes actually read, so a caller still cannot name a digest.
+//
+// Staging approach. The object key is derived from the digest, which is only
+// known after the last byte. So r is first spooled to a temporary file while
+// being hashed (memory stays at one copy buffer), and only then written to the
+// backend under its final, digest-derived key by re-reading the file. Compared
+// with staging chunks in the backend under an upload id, this keeps every
+// backend-side write idempotent and content-addressed: no upload-id table, no
+// rename or garbage collection of staged rows, and a retry of the same content
+// simply rewrites the same keys. The price is local disk of up to
+// MaxLargeArtifactBytes in os.TempDir() (set TMPDIR to relocate it) and one
+// extra sequential read of the file.
+//
+// Failure model. Nothing is visible until the backend's commit step (for
+// ChunkedPutter backends, the final blob row). If r fails, ctx is cancelled, or
+// the backend errors, no artifact becomes fetchable and no identity is bound.
+// Chunks a failed attempt already wrote are invisible orphans keyed by the
+// final digest; a retry of the same content overwrites them chunk by chunk, and
+// they are not otherwise collected (there is no GC in this store by design).
+func (s *ArtifactStore) PutStream(ctx context.Context, r io.Reader, size int64, meta ArtifactMeta) (ArtifactRef, error) {
+	name, err := ValidateFilename(meta.Filename)
+	if err != nil {
+		return ArtifactRef{}, err
+	}
+	if meta.Version != "" {
+		if _, err := ValidateVersion(meta.Version); err != nil {
+			return ArtifactRef{}, err
+		}
+	}
+	if size > MaxLargeArtifactBytes {
+		return ArtifactRef{}, fmt.Errorf("%w: declared %d > %d", ErrArtifactTooLarge, size, int64(MaxLargeArtifactBytes))
+	}
+
+	tmp, err := os.CreateTemp("", "xflow-artifact-*")
+	if err != nil {
+		return ArtifactRef{}, fmt.Errorf("store: create spool file: %w", err)
+	}
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+	}()
+
+	h := sha256.New()
+	// One byte past the ceiling, so a body of exactly the maximum passes and
+	// only a larger one is rejected, whatever size the caller declared.
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(&ctxReader{ctx: ctx, r: r}, MaxLargeArtifactBytes+1))
+	if err != nil {
+		return ArtifactRef{}, fmt.Errorf("store: spool artifact: %w", err)
+	}
+	if n > MaxLargeArtifactBytes {
+		return ArtifactRef{}, fmt.Errorf("%w: body is larger than %d", ErrArtifactTooLarge, int64(MaxLargeArtifactBytes))
+	}
+	if size >= 0 && n != size {
+		return ArtifactRef{}, fmt.Errorf("%w: declared %d, read %d", ErrArtifactSizeMismatch, size, n)
+	}
+	digest := "sha256:" + hex.EncodeToString(h.Sum(nil))
+	ref := ArtifactRef{Digest: digest, Size: n, Filename: name}
+
+	contentType := meta.ContentType
+	if contentType == "" {
+		contentType = inferContentType(name)
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return ArtifactRef{}, fmt.Errorf("store: rewind spool file: %w", err)
+	}
+
+	opts := objectstore.PutOptions{
+		ContentType: contentType,
+		Metadata:    map[string]string{"filename": name},
+		IfNoneMatch: true,
+	}
+	key := ObjectKeyForDigest(digest)
+	if cp, ok := s.objects.(objectstore.ChunkedPutter); ok {
+		_, err = cp.PutObjectChunked(ctx, key, tmp, n, ArtifactChunkBytes, opts)
+	} else {
+		_, err = s.objects.PutObject(ctx, key, tmp, n, opts)
+	}
+	if err != nil && !errors.Is(err, objectstore.ErrPreconditionFailed) {
+		return ArtifactRef{}, err
+	}
+	return s.bindIdentity(ctx, ref, meta, name, contentType)
+}
+
+// Fetch streams the artifact for digest into w and verifies the digest once the
+// last byte has been written. It never holds the whole object in memory, and
+// works for both inline (<= MaxArtifactBytes) and chunked artifacts.
+//
+// Bytes reach w before they can be verified: when Fetch returns any error,
+// including ErrDigestMismatch, the caller must discard what it already wrote
+// (delete the temp file, abort the response). This is the streaming counterpart
+// of Open's buffer-then-verify, with the same guarantee that a successful return
+// means the bytes hash to digest.
+func (s *ArtifactStore) Fetch(ctx context.Context, digest string, w io.Writer) (ArtifactRef, error) {
+	if err := ValidateDigest(digest); err != nil {
+		return ArtifactRef{}, err
+	}
+	// Raise the backend read ceiling to the large-artifact limit for this call
+	// only: Open keeps the 16 MiB default, so wasm/script artifacts do not.
+	body, obj, err := s.objects.GetObject(objectstore.WithMaxObjectBytes(ctx, MaxLargeArtifactBytes), ObjectKeyForDigest(digest))
+	if err != nil {
+		if errors.Is(err, objectstore.ErrDigestMismatch) {
+			return ArtifactRef{}, fmt.Errorf("%w: %v", ErrDigestMismatch, err)
+		}
+		return ArtifactRef{}, err
+	}
+	defer func() { _ = body.Close() }()
+
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(&ctxReader{ctx: ctx, r: body}, MaxLargeArtifactBytes+1))
+	if err != nil {
+		return ArtifactRef{}, fmt.Errorf("store: read artifact %s: %w", digest, err)
+	}
+	if n > MaxLargeArtifactBytes {
+		return ArtifactRef{}, fmt.Errorf("%w: %s is larger than %d", ErrArtifactTooLarge, digest, int64(MaxLargeArtifactBytes))
+	}
+	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got != digest {
+		return ArtifactRef{}, fmt.Errorf("%w: %s resolved to content hashing %s", ErrDigestMismatch, digest, got)
+	}
+	ref := refFromObject(digest, obj)
+	ref.Size = n
+	return ref, nil
+}
+
+// ctxReader fails reads once ctx is done, so a stalled or abandoned upload or
+// download stops at the next Read instead of running to completion.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c *ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // Open returns the content for digest. The caller closes the reader.
@@ -303,6 +496,22 @@ func (s *ArtifactStore) Stat(ctx context.Context, digest string) (ArtifactRef, e
 		return ArtifactRef{}, err
 	}
 	return refFromObject(digest, obj), nil
+}
+
+// LookupAttrs reports the kind and architecture recorded for digest in
+// namespace. supported is false when the store's index cannot answer (no index,
+// or one without ArtifactAttrIndex), which a caller must treat as "unknown",
+// never as "not native".
+func (s *ArtifactStore) LookupAttrs(ctx context.Context, namespace, digest string) (attrs ArtifactAttrs, found, supported bool, err error) {
+	ai, ok := s.index.(ArtifactAttrIndex)
+	if !ok {
+		return ArtifactAttrs{}, false, false, nil
+	}
+	if err := ValidateDigest(digest); err != nil {
+		return ArtifactAttrs{}, false, true, err
+	}
+	attrs, found, err = ai.LookupAttrs(ctx, namespace, digest)
+	return attrs, found, true, err
 }
 
 // HasReference reports whether namespace may read digest. A store with no index

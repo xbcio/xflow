@@ -418,13 +418,29 @@ func fromDBSignals(ds []*dbSignal) []*store.SignalRecord {
 // table — the global content-addressed byte store. Primary key is the digest
 // string, not an auto-increment id, because addressing is by content hash.
 type dbArtifactBlob struct {
-	ContentHash string    `gorm:"column:content_hash;type:varchar(80);primaryKey"`
-	Content     b64Bytes  `gorm:"column:content;type:LONGTEXT COLLATE utf8mb4_bin;not null"`
-	SizeBytes   uint64    `gorm:"column:size_bytes"`
-	CreatedAt   time.Time `gorm:"column:created_at;autoCreateTime:milli"`
+	ContentHash string   `gorm:"column:content_hash;type:varchar(80);primaryKey"`
+	Content     b64Bytes `gorm:"column:content;type:LONGTEXT COLLATE utf8mb4_bin;not null"`
+	SizeBytes   uint64   `gorm:"column:size_bytes"`
+	// ChunkCount is 0 for an inline row (bytes in Content, the only shape
+	// before chunking existed) and N>0 for a chunked row whose bytes live in
+	// xflow_artifact_chunks seq 0..N-1 with Content empty. The row itself is the
+	// commit point of a chunked write.
+	ChunkCount int       `gorm:"column:chunk_count;not null;default:0"`
+	CreatedAt  time.Time `gorm:"column:created_at;autoCreateTime:milli"`
 }
 
 func (dbArtifactBlob) TableName() string { return "xflow_artifact_blobs" }
+
+// dbArtifactChunk is the GORM persistence type for xflow_artifact_chunks: one
+// base64 slice of a large artifact, keyed by (content_hash, seq).
+type dbArtifactChunk struct {
+	ContentHash string   `gorm:"column:content_hash;type:varchar(80);primaryKey"`
+	Seq         int      `gorm:"column:seq;primaryKey;autoIncrement:false"`
+	Content     b64Bytes `gorm:"column:content;type:LONGTEXT COLLATE utf8mb4_bin;not null"`
+	SizeBytes   uint64   `gorm:"column:size_bytes"`
+}
+
+func (dbArtifactChunk) TableName() string { return "xflow_artifact_chunks" }
 
 // dbArtifact is the GORM persistence type for the xflow_artifacts table — the
 // namespace-scoped identity layer that binds (namespace, filename, version) to a
@@ -436,6 +452,8 @@ type dbArtifact struct {
 	Version     string    `gorm:"column:version;type:varchar(64);uniqueIndex:uk_identity"`
 	ContentHash string    `gorm:"column:content_hash;type:varchar(80);index:idx_content_hash"`
 	ContentType string    `gorm:"column:content_type;type:varchar(128)"`
+	Kind        string    `gorm:"column:kind;type:varchar(16);not null;default:''"`
+	Arch        string    `gorm:"column:arch;type:varchar(16);not null;default:''"`
 	CreatedAt   time.Time `gorm:"column:created_at;autoCreateTime:milli"`
 }
 

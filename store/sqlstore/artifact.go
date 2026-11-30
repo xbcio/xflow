@@ -3,6 +3,8 @@ package sqlstore
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -18,8 +20,10 @@ import (
 
 // compile-time interface assertions
 var (
-	_ objectstore.Store   = (*artifactBlobRepo)(nil)
-	_ store.ArtifactIndex = (*artifactIndexRepo)(nil)
+	_ objectstore.Store         = (*artifactBlobRepo)(nil)
+	_ objectstore.ChunkedPutter = (*artifactBlobRepo)(nil)
+	_ store.ArtifactIndex       = (*artifactIndexRepo)(nil)
+	_ store.ArtifactAttrIndex   = (*artifactIndexRepo)(nil)
 )
 
 // ---------------------------------------------------------------------------
@@ -118,7 +122,202 @@ func (r *artifactBlobRepo) GetObject(ctx context.Context, key string) (io.ReadCl
 		ETag:         row.ContentHash,
 		LastModified: row.CreatedAt,
 	}
+	if row.ChunkCount > 0 {
+		return &chunkReader{ctx: ctx, db: r.db, digest: digest, count: row.ChunkCount}, obj, nil
+	}
 	return io.NopCloser(bytes.NewReader([]byte(row.Content))), obj, nil
+}
+
+// dbArtifactChunkWrite is the write-side shape of xflow_artifact_chunks: the
+// same table as dbArtifactChunk but with Content as an already-encoded string
+// and no b64Bytes encoding step (PutObjectChunked encodes into a reused buffer
+// and passes one owned string). It must be a typed model, not a map: GORM cannot
+// parse a map and formats it into an error message, which copies the whole
+// chunk value twice per insert.
+type dbArtifactChunkWrite struct {
+	ContentHash string `gorm:"column:content_hash;primaryKey"`
+	Seq         int    `gorm:"column:seq;primaryKey;autoIncrement:false"`
+	Content     string `gorm:"column:content"`
+	SizeBytes   uint64 `gorm:"column:size_bytes"`
+}
+
+func (dbArtifactChunkWrite) TableName() string { return "xflow_artifact_chunks" }
+
+// chunkReader streams a chunked artifact, loading exactly one chunk at a time
+// (never a SELECT over all chunks), so memory is bounded by one chunk whatever
+// the object size. A missing or wrong-sized chunk is an error rather than a
+// short read: the blob row promised chunk_count chunks.
+type chunkReader struct {
+	ctx    context.Context
+	db     *gorm.DB
+	digest string
+	count  int
+	next   int
+	// buf is the decode target, allocated once and reused for every chunk;
+	// cur is the not yet consumed tail of the chunk last decoded into it.
+	buf []byte
+	cur []byte
+}
+
+func (c *chunkReader) Read(p []byte) (int, error) {
+	for len(c.cur) == 0 {
+		if c.next >= c.count {
+			return 0, io.EOF
+		}
+		if err := c.loadChunk(); err != nil {
+			return 0, err
+		}
+	}
+	n := copy(p, c.cur)
+	c.cur = c.cur[n:]
+	return n, nil
+}
+
+// loadChunk reads chunk c.next and decodes it straight into c.buf. The base64
+// text is scanned as sql.RawBytes, which borrows the driver's row buffer and is
+// valid only until the next rows.Next or rows.Close. It is fully consumed by the
+// Decode below, before either runs (Close is deferred to function exit), so
+// nothing retains it. So there is no string or []byte copy of the ~5.6 MiB
+// encoded value and no fresh decode buffer per chunk: the only per-chunk
+// allocation on the read side is the driver's own packet buffer.
+func (c *chunkReader) loadChunk() error {
+	rows, err := c.db.WithContext(c.ctx).
+		Raw("SELECT content, size_bytes FROM xflow_artifact_chunks WHERE content_hash = ? AND seq = ?", c.digest, c.next).
+		Rows()
+	if err != nil {
+		return fmt.Errorf("artifact %s: read chunk %d: %w", c.digest, c.next, err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("artifact %s: read chunk %d: %w", c.digest, c.next, err)
+		}
+		return fmt.Errorf("artifact %s: chunk %d of %d is missing", c.digest, c.next, c.count)
+	}
+	var enc sql.RawBytes
+	var recorded uint64
+	if err := rows.Scan(&enc, &recorded); err != nil {
+		return fmt.Errorf("artifact %s: read chunk %d: %w", c.digest, c.next, err)
+	}
+	if need := base64.StdEncoding.DecodedLen(len(enc)); cap(c.buf) < need {
+		c.buf = make([]byte, need)
+	}
+	n, err := base64.StdEncoding.Decode(c.buf[:cap(c.buf)], enc)
+	if err != nil {
+		// Never echo the value: it is artifact content.
+		return fmt.Errorf("artifact %s: chunk %d is not valid base64: %w", c.digest, c.next, err)
+	}
+	if uint64(n) != recorded {
+		return fmt.Errorf("artifact %s: chunk %d holds %d bytes, recorded %d", c.digest, c.next, n, recorded)
+	}
+	c.cur = c.buf[:n]
+	c.next++
+	return nil
+}
+
+func (c *chunkReader) Close() error { return nil }
+
+// PutObjectChunked stores body as rows of xflow_artifact_chunks and then, last,
+// the xflow_artifact_blobs row with chunk_count = N. That blob row is the commit
+// point: GetObject/HeadObject find nothing before it exists.
+//
+// Chunks are upserted, so a retry after a failed or cancelled attempt overwrites
+// whatever orphan chunks the earlier attempt left for the same digest. Orphans
+// are never deleted on failure: a concurrent upload of the same digest may be
+// using the same rows, and a delete here could pull chunks out from under a row
+// that is about to commit. Before committing, the stored chunk count and total
+// bytes are checked against what this call wrote.
+func (r *artifactBlobRepo) PutObjectChunked(ctx context.Context, key string, body io.Reader, size int64, chunkSize int, opts objectstore.PutOptions) (*objectstore.Object, error) {
+	digest := digestFromKey(key)
+	if chunkSize <= 0 {
+		return nil, fmt.Errorf("put artifact blob %q: chunk size must be positive", digest)
+	}
+	if size < 0 || size > store.MaxLargeArtifactBytes {
+		return nil, fmt.Errorf("put artifact blob %q: size %d outside 0..%d", digest, size, int64(store.MaxLargeArtifactBytes))
+	}
+	if opts.IfNoneMatch {
+		if _, err := r.HeadObject(ctx, key); err == nil {
+			return &objectstore.Object{Key: key, Size: size, ETag: digest}, objectstore.ErrPreconditionFailed
+		} else if !errors.Is(err, objectstore.ErrNotFound) {
+			return nil, err
+		}
+	}
+
+	// buf and enc are allocated once and reused for every chunk. Content gets an
+	// owned string copy of the encoded bytes (string(enc[:m])): GORM and the
+	// driver document no guarantee about how long they keep an argument, so a
+	// string aliasing enc could be read after the next chunk overwrote it and
+	// silently store the wrong bytes.
+	buf := make([]byte, chunkSize)
+	enc := make([]byte, base64.StdEncoding.EncodedLen(chunkSize))
+	var total int64
+	seq := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		n, err := io.ReadFull(body, buf)
+		if n > 0 {
+			m := base64.StdEncoding.EncodedLen(n)
+			base64.StdEncoding.Encode(enc[:m], buf[:n])
+			werr := r.db.WithContext(ctx).Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "content_hash"}, {Name: "seq"}},
+				DoUpdates: clause.AssignmentColumns([]string{"content", "size_bytes"}),
+			}).Create(&dbArtifactChunkWrite{
+				ContentHash: digest,
+				Seq:         seq,
+				Content:     string(enc[:m]),
+				SizeBytes:   uint64(n),
+			}).Error
+			if werr != nil {
+				return nil, fmt.Errorf("put artifact chunk %q#%d: %w", digest, seq, werr)
+			}
+			total += int64(n)
+			seq++
+		}
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("put artifact blob %q: read body: %w", digest, err)
+		}
+	}
+	if total != size {
+		return nil, fmt.Errorf("put artifact blob %q: body is %d bytes, caller declared %d", digest, total, size)
+	}
+
+	// An empty object has no chunks and is committed as an inline row.
+	row := dbArtifactBlob{ContentHash: digest, SizeBytes: uint64(size), ChunkCount: seq}
+	var existed bool
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var stored struct {
+			N int64
+			S int64
+		}
+		if err := tx.Model(&dbArtifactChunk{}).
+			Select("COUNT(*) AS n, COALESCE(SUM(size_bytes), 0) AS s").
+			Where("content_hash = ? AND seq < ?", digest, seq).
+			Scan(&stored).Error; err != nil {
+			return err
+		}
+		if stored.N != int64(seq) || stored.S != size {
+			return fmt.Errorf("stored chunks (%d, %d bytes) do not match written (%d, %d bytes)", stored.N, stored.S, seq, size)
+		}
+		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+		if res.Error != nil {
+			return res.Error
+		}
+		existed = res.RowsAffected == 0
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("commit artifact blob %q: %w", digest, err)
+	}
+	obj := &objectstore.Object{Key: key, Size: size, ETag: digest, LastModified: time.Now()}
+	if existed && opts.IfNoneMatch {
+		return obj, objectstore.ErrPreconditionFailed
+	}
+	return obj, nil
 }
 
 func (r *artifactBlobRepo) HeadObject(ctx context.Context, key string) (*objectstore.Object, error) {
@@ -186,6 +385,8 @@ func (r *artifactIndexRepo) Bind(ctx context.Context, id store.ArtifactIdentity)
 				Version:     id.Version,
 				ContentHash: id.Digest,
 				ContentType: id.ContentType,
+				Kind:        id.Kind,
+				Arch:        id.Arch,
 			}
 			return tx.Create(&row).Error
 		}
@@ -209,6 +410,26 @@ func (r *artifactIndexRepo) Bind(ctx context.Context, id store.ArtifactIdentity)
 		return err
 	}
 	return wrapDBErr("bind artifact identity", err)
+}
+
+// LookupAttrs implements store.ArtifactAttrIndex: the kind and arch recorded
+// for digest among namespace's identity rows, preferring a native row.
+func (r *artifactIndexRepo) LookupAttrs(ctx context.Context, namespace, digest string) (store.ArtifactAttrs, bool, error) {
+	var rows []dbArtifact
+	err := r.db.WithContext(ctx).
+		Model(&dbArtifact{}).
+		Select("kind", "arch").
+		Where("namespace = ? AND content_hash = ?", namespace, digest).
+		Order("(kind = 'native') DESC, id ASC").
+		Limit(1).
+		Find(&rows).Error
+	if err != nil {
+		return store.ArtifactAttrs{}, false, wrapDBErr("lookup artifact attrs", err)
+	}
+	if len(rows) == 0 {
+		return store.ArtifactAttrs{}, false, nil
+	}
+	return store.ArtifactAttrs{Kind: rows[0].Kind, Arch: rows[0].Arch}, true, nil
 }
 
 // HasReference reports whether digest is referenced by any identity row in
@@ -313,6 +534,8 @@ func fromDBArtifacts(ds []*dbArtifact) []*store.ArtifactVersion {
 				Version:     d.Version,
 				Digest:      d.ContentHash,
 				ContentType: d.ContentType,
+				Kind:        d.Kind,
+				Arch:        d.Arch,
 			},
 			CreatedAt: d.CreatedAt,
 		})

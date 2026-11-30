@@ -206,6 +206,7 @@ var autoMigrateModels = []any{
 	&dbScheduleOverride{},
 	&dbWorkflowDraft{},
 	&dbArtifactBlob{},
+	&dbArtifactChunk{},
 	&dbArtifact{},
 	&dbBlobObject{},
 	&dbBlobLink{},

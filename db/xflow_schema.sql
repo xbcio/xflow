@@ -186,9 +186,44 @@ CREATE TABLE IF NOT EXISTS xflow_artifact_blobs (
     content_hash VARCHAR(80)     NOT NULL              COMMENT 'sha256:<hex>，全局去重键',
     content      LONGTEXT        COLLATE utf8mb4_bin NOT NULL COMMENT '资源原始字节的 base64 编码；平台不解释',
     size_bytes   BIGINT UNSIGNED NOT NULL              COMMENT '字节数，取回后校验完整性',
+    chunk_count  INT             NOT NULL DEFAULT 0    COMMENT '0 = 内联行（字节在 content）；N>0 = 分块行（字节在 xflow_artifact_chunks 的 seq 0..N-1，content 为空）；分块写入时本行最后插入，是提交点',
     created_at   DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '首次上传时间',
     PRIMARY KEY (content_hash)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 大产物分块（native 产物，最大 512 MiB，每块原始 4 MiB）。
+-- 与 blobs 一样用 LONGTEXT + utf8mb4_bin 存 base64。每块 base64 后约 5.6 MiB，
+-- max_allowed_packet 需不小于 32 MiB。读取时逐块 SELECT，不一次取全部分块。
+-- 没有外键：分块先于 blobs 行写入，失败的上传会留下无 blobs 行的孤儿分块，
+-- 它们不可见，同 digest 重试时被幂等覆盖；本库没有自动回收。
+CREATE TABLE IF NOT EXISTS xflow_artifact_chunks (
+    content_hash VARCHAR(80)     NOT NULL              COMMENT '所属 blob 的 sha256:<hex>',
+    seq          INT             NOT NULL              COMMENT '分块序号，从 0 起连续',
+    content      LONGTEXT        COLLATE utf8mb4_bin NOT NULL COMMENT '本块原始字节的 base64 编码',
+    size_bytes   BIGINT UNSIGNED NOT NULL              COMMENT '本块原始字节数，取回后校验',
+    PRIMARY KEY (content_hash, seq)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 迁移：xflow_artifact_blobs.chunk_count 对已存在的旧表补列。CREATE TABLE IF NOT
+-- EXISTS 对已存在的表是空操作，MySQL 又没有 ADD COLUMN IF NOT EXISTS，所以用
+-- INFORMATION_SCHEMA 守卫，重复执行安全。旧行读回为 0（内联行），行为不变。
+DROP PROCEDURE IF EXISTS xflow_add_artifact_chunk_count;
+DELIMITER $$
+CREATE PROCEDURE xflow_add_artifact_chunk_count()
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'xflow_artifact_blobs'
+          AND COLUMN_NAME = 'chunk_count'
+    ) THEN
+        ALTER TABLE xflow_artifact_blobs
+            ADD COLUMN chunk_count INT NOT NULL DEFAULT 0 COMMENT '0 = 内联行（字节在 content）；N>0 = 分块行（字节在 xflow_artifact_chunks 的 seq 0..N-1，content 为空）；分块写入时本行最后插入，是提交点' AFTER size_bytes;
+    END IF;
+END$$
+DELIMITER ;
+CALL xflow_add_artifact_chunk_count();
+DROP PROCEDURE IF EXISTS xflow_add_artifact_chunk_count;
 
 -- 身份层：租户内具名版本 → 字节的引用。本表同时即引用索引。
 CREATE TABLE IF NOT EXISTS xflow_artifacts (
@@ -198,10 +233,33 @@ CREATE TABLE IF NOT EXISTS xflow_artifacts (
     version      VARCHAR(64)     NOT NULL              COMMENT '版本号；缺省 sha256-<前12位>',
     content_hash VARCHAR(80)     NOT NULL              COMMENT '指向 blobs；绑定一经建立不可变',
     content_type VARCHAR(128)    NOT NULL DEFAULT ''   COMMENT '建议性 MIME；空则由 filename 后缀推断',
+    kind         VARCHAR(16)     NOT NULL DEFAULT ''   COMMENT '产物种类：native 表示已校验的 ELF 二进制，空为普通产物；由服务端上传校验写入',
+    arch         VARCHAR(16)     NOT NULL DEFAULT ''   COMMENT 'kind=native 时的 GOARCH 风格架构（amd64 / arm64），工作流准入时据此生成 arch.<GOARCH> 路由要求',
     created_at   DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     UNIQUE INDEX uk_identity (namespace, filename, version),
     INDEX idx_content_hash (content_hash)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 迁移：xflow_artifacts.kind / arch 对已存在的旧表补列（做法同 chunk_count）。
+-- 旧行读回为空串，即「非 native」，行为不变。
+DROP PROCEDURE IF EXISTS xflow_add_artifact_kind_arch;
+DELIMITER $$
+CREATE PROCEDURE xflow_add_artifact_kind_arch()
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'xflow_artifacts'
+          AND COLUMN_NAME = 'kind'
+    ) THEN
+        ALTER TABLE xflow_artifacts
+            ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT '' COMMENT '产物种类：native 表示已校验的 ELF 二进制，空为普通产物；由服务端上传校验写入' AFTER content_type,
+            ADD COLUMN arch VARCHAR(16) NOT NULL DEFAULT '' COMMENT 'kind=native 时的 GOARCH 风格架构（amd64 / arm64），工作流准入时据此生成 arch.<GOARCH> 路由要求' AFTER kind;
+    END IF;
+END$$
+DELIMITER ;
+CALL xflow_add_artifact_kind_arch();
+DROP PROCEDURE IF EXISTS xflow_add_artifact_kind_arch;
 
 -- Blob 生命周期元数据（不参与调度，只被 GC 与写者读写）。
 -- namespace 与 digest 必须逐字节比较：表的默认排序是大小写不敏感的，会把
