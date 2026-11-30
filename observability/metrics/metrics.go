@@ -42,6 +42,7 @@ type Metrics struct {
 	counters        map[metricVecKey]*prometheus.CounterVec
 	histograms      map[metricVecKey]*prometheus.HistogramVec
 	bytesHistograms map[metricVecKey]*prometheus.HistogramVec
+	memHistograms   map[metricVecKey]*prometheus.HistogramVec
 	countHistograms map[metricVecKey]*prometheus.HistogramVec
 	lagHistograms   map[metricVecKey]*prometheus.HistogramVec
 	gauges          map[metricVecKey]*prometheus.GaugeVec
@@ -98,6 +99,7 @@ func newMetrics(registerer prometheus.Registerer, gatherer prometheus.Gatherer, 
 		counters:        make(map[metricVecKey]*prometheus.CounterVec),
 		histograms:      make(map[metricVecKey]*prometheus.HistogramVec),
 		bytesHistograms: make(map[metricVecKey]*prometheus.HistogramVec),
+		memHistograms:   make(map[metricVecKey]*prometheus.HistogramVec),
 		countHistograms: make(map[metricVecKey]*prometheus.HistogramVec),
 		lagHistograms:   make(map[metricVecKey]*prometheus.HistogramVec),
 		gauges:          make(map[metricVecKey]*prometheus.GaugeVec),
@@ -218,6 +220,24 @@ func (m *Metrics) ObserveBytes(name string, labels map[string]string, size int) 
 	metric.Observe(float64(size))
 }
 
+// ObserveMemoryBytes records a process memory size (peak RSS-like values) in a
+// histogram whose buckets run from 1 MiB to 64 GiB. ObserveBytes stops at 2 MiB,
+// which would put every sandboxed process in +Inf.
+func (m *Metrics) ObserveMemoryBytes(name string, labels map[string]string, size int64) {
+	if m == nil || name == "" || size < 0 {
+		return
+	}
+	histogram := m.memoryHistogram(name, labelNames(labels))
+	if histogram == nil {
+		return
+	}
+	metric, err := histogram.GetMetricWith(prometheus.Labels(labels))
+	if err != nil {
+		return
+	}
+	metric.Observe(float64(size))
+}
+
 // ObserveCount records an item-count observation (records per batch, entries per
 // page — anything counted in small integers rather than bytes or seconds).
 //
@@ -327,6 +347,34 @@ func (m *Metrics) bytesHistogram(name string, labels []string) *prometheus.Histo
 		return nil
 	}
 	m.bytesHistograms[key] = histogram
+	m.mu.Unlock()
+	return histogram
+}
+
+// memoryBuckets spans 1 MiB to 64 GiB in powers of two-ish steps.
+var memoryBuckets = []float64{
+	1 << 20, 4 << 20, 16 << 20, 64 << 20, 128 << 20, 256 << 20, 512 << 20,
+	1 << 30, 2 << 30, 4 << 30, 8 << 30, 16 << 30, 32 << 30, 64 << 30,
+}
+
+func (m *Metrics) memoryHistogram(name string, labels []string) *prometheus.HistogramVec {
+	key := newMetricVecKey(name, labels)
+	m.mu.Lock()
+	if histogram := m.memHistograms[key]; histogram != nil {
+		m.mu.Unlock()
+		return histogram
+	}
+	histogram := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    name,
+		Help:    helpText(name),
+		Buckets: memoryBuckets,
+	}, labels)
+	if err := m.registerer.Register(histogram); err != nil {
+		m.mu.Unlock()
+		log.Printf("xflow metrics: register memory histogram %q failed: %v", name, err)
+		return nil
+	}
+	m.memHistograms[key] = histogram
 	m.mu.Unlock()
 	return histogram
 }
@@ -582,6 +630,11 @@ var metricHelp = map[string]string{
 	"xflow_runner_metrics_gather_errors_total":       "Errors swallowed while gathering proxied runner metrics, partitioned by reason. Non-zero means some runner series are missing from /metrics.",
 	"xflow_runner_metrics_reports_total":             "Metrics reports this runner attempted to ship to the server, partitioned by result.",
 	"xflow_runner_metrics_report_bytes":              "Size of the gzip-compressed metrics payloads this runner shipped.",
+	"xflow_native_invocations_total":                 "xflow.native invocations, partitioned by mode and outcome (ok, guest_error, timeout, oom, canceled, limit_exceeded, exec_failed, protocol, invalid, artifact, sandbox, error).",
+	"xflow_native_duration_seconds":                  "Wall-clock duration of one xflow.native invocation, including artifact install and sandbox start, by mode and outcome.",
+	"xflow_native_cpu_seconds":                       "CPU time used by the sandboxed process tree of one xflow.native invocation (cgroup cpu.stat usage_usec), by mode.",
+	"xflow_native_memory_peak_bytes":                 "Peak memory of the sandboxed process tree of one xflow.native invocation (cgroup memory.peak), by mode. Compare with the node's resources.memory to size limits.",
+	"xflow_native_oom_kills_total":                   "xflow.native invocations whose sandboxed process was killed by the memory cgroup, by mode.",
 	"xflow_script_execute_total":                     "Script execution attempts, partitioned by result.",
 	"xflow_script_execute_duration_seconds":          "Wall-clock duration of script execution.",
 	"xflow_script_output_bytes":                      "Size of script stdout output in bytes.",
