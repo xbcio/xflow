@@ -189,6 +189,7 @@ var guardSamples = []guardSample{
 	// sample is shaped for the stricter behavioral half. The hex is the sha256
 	// of the empty string — a real, well-formed digest that no tenant references.
 	{"PathArtifactByDigest", PathArtifactByDigest, http.MethodGet, "/v1/artifacts/sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+	{"PathArtifacts", PathArtifacts, http.MethodPost, "/v1/artifacts"},
 
 	{"PathManagementLeader", PathManagementLeader, http.MethodGet, "/v1/management/leader"},
 	{"PathManagementRunners", PathManagementRunners, http.MethodGet, "/v1/management/runners"},

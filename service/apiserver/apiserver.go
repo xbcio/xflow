@@ -67,8 +67,15 @@ type Config struct {
 	// store.NewArtifactStore(provider.ArtifactObjects(), provider.ArtifactIndex())
 	// — the index is required here, since a nil index makes HasReference answer
 	// false for everything and the route would 404 unconditionally.
-	Artifacts   *store.ArtifactStore
-	Concurrency int
+	Artifacts *store.ArtifactStore
+	// ArtifactValidators maps an upload kind (ArtifactKindScript,
+	// ArtifactKindNative) to the check POST /v1/artifacts runs on the first
+	// 64 KiB of the body before storing it. apiserver cannot import the packages
+	// that know what a native binary is, so the host injects the check. A kind
+	// with no entry accepts any bytes, except native, which is refused (501)
+	// until a validator is set.
+	ArtifactValidators map[string]ArtifactValidator
+	Concurrency        int
 	// OutboxDiscoveryPage sizes the durable outbox dispatcher's per-drain
 	// discovery page (keyspace keys examined per tick). Zero leaves
 	// engine.DefaultOutboxDiscoveryPage in place. It is a deployment property:
@@ -543,6 +550,7 @@ func New(cfg Config, opts ...Option) (*APIServer, error) {
 	// entire authorization cannot run. See module_artifact.go.
 	if cfg.PrincipalAuth != nil && cfg.Artifacts != nil {
 		art := newArtifactModule(cfg.Artifacts)
+		art.validators = cfg.ArtifactValidators
 		art.principalAuth = cfg.PrincipalAuth
 		art.authorizer = cfg.Authorizer
 		art.audit = cfg.AuditSink

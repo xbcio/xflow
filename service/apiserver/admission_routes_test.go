@@ -227,6 +227,10 @@ var admissionRoutes = append([]admissionRouteRow{
 		reason: "artifact blob write: a content store, not the control plane",
 	},
 	{
+		name: "artifact-publish", method: "", pattern: "/v1/artifacts",
+		reason: "artifact upload (POST /v1/artifacts): a content store write bounded by its own per-kind size caps and upload slots, creating no work",
+	},
+	{
 		name: "supply-write", method: "", pattern: "/v1/supplies/",
 		reason: "supply content write: a content store, not the control plane",
 	},

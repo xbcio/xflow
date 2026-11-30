@@ -150,6 +150,9 @@ const (
 
 	PathSupplyByName     = "/v1/supplies/{name}"
 	PathArtifactByDigest = "/v1/artifacts/{digest}"
+	// PathArtifacts is the upload route (POST). Registered under the same
+	// conditions as PathArtifactByDigest.
+	PathArtifacts = "/v1/artifacts"
 
 	// PathWebhookEntry is the server-hosted webhook entry route. The workflow
 	// id and entry unit are in the PATH rather than in a header or a query so
@@ -260,6 +263,7 @@ var UserFacingPaths = []string{
 
 	PathSupplyByName,
 	PathArtifactByDigest,
+	PathArtifacts,
 
 	PathWebhookEntry,
 

@@ -263,12 +263,26 @@ const (
 	// OpArtifactRead gates GET/HEAD /v1/artifacts/{digest}. It gets its own
 	// scope rather than riding on supply.read because the two are granted to
 	// different populations: every runner needs artifact read to fetch script
-	// bytes, while supply read reaches tenant cleansing rules. There is no
-	// artifact.write counterpart — uploads happen at publish time through the
-	// store, never over HTTP (design §6.3). Like the supply operations, this
-	// MUST also appear in scopeForOperation or the route is silently
-	// unreachable.
+	// bytes, while supply read reaches tenant cleansing rules. Uploads over
+	// HTTP are the separate OpArtifactWrite / OpArtifactNativeWrite below. Like
+	// the supply operations, this MUST also appear in scopeForOperation or the
+	// route is silently unreachable.
 	OpArtifactRead = "artifact.read"
+	// OpArtifactWrite gates POST /v1/artifacts for kind=script. It is a
+	// separate scope from artifact.read on purpose: ScopeRunnerResource grants
+	// read to every enrolled runner and must never grow a way to introduce
+	// bytes (a compromised runner token cannot publish). It is deliberately NOT
+	// part of runner.resource.
+	OpArtifactWrite = "artifact.write"
+	// OpArtifactNativeWrite gates POST /v1/artifacts for kind=native. It is not
+	// implied by artifact.write: a wasm module runs inside a wazero sandbox
+	// whose escape surface is a Go library, while a native binary runs directly
+	// on the runner's kernel, so the two are granted to different populations.
+	// The route resolves to exactly one of the two operations from the kind
+	// query parameter; a native upload needs artifact.native.write alone, and
+	// holding artifact.write does not help it. Like every operation, it MUST
+	// also appear in scopeForOperation or the route is silently unreachable.
+	OpArtifactNativeWrite = "artifact.native.write"
 	// ScopeRunnerResource is granted to enrollment-issued runners for the small
 	// HTTP resource surface they need: supply fetch, artifact fetch, and entry
 	// seed admission. It intentionally does not grant the broader execution
@@ -484,6 +498,10 @@ func scopeForOperation(op string) string {
 		return "supply.read"
 	case OpArtifactRead:
 		return "artifact.read"
+	case OpArtifactWrite:
+		return "artifact.write"
+	case OpArtifactNativeWrite:
+		return "artifact.native.write"
 	case OpManagementRunnerPoolRead:
 		return "management.runner_pool.read"
 	case OpManagementRunnerPoolWrite:

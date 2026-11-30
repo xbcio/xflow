@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/xbcio/xflow/namespace"
 	"github.com/xbcio/xflow/service/control"
@@ -43,9 +44,10 @@ import (
 // handler performs is what actually stands between tenant A and tenant B's
 // artifact regardless of which namespace was selected above.
 //
-// The endpoint is strictly read-only. Uploads happen at publish time through
-// store.ArtifactStore directly (design §6.1, §6.3); there is deliberately no
-// write verb here, so a compromised runner token cannot introduce bytes.
+// GET/HEAD are read-only. The one write verb is POST /v1/artifacts
+// (module_artifact_upload.go), gated by its own operations, artifact.write and
+// artifact.native.write, neither of which is part of the runner.resource grant:
+// a compromised runner token can read artifacts but cannot introduce bytes.
 type artifactModule struct {
 	authzHolder
 	artifacts *store.ArtifactStore
@@ -54,6 +56,9 @@ type artifactModule struct {
 	// identically to control.DisabledAuthenticator: the declaration is never
 	// trusted (see control.IsConfigured).
 	runnerAuth control.Authenticator
+	// validators maps an upload kind to the check run on the first bytes of the
+	// body before anything is stored. See ArtifactValidator.
+	validators map[string]ArtifactValidator
 }
 
 func newArtifactModule(a *store.ArtifactStore) *artifactModule {
@@ -71,6 +76,20 @@ func (m *artifactModule) RegisterHTTP(mux *http.ServeMux) {
 	if m.principalAuth == nil || m.artifacts == nil {
 		return
 	}
+	// POST /v1/artifacts: the exact path, so it does not collide with the
+	// {digest} subtree below. The operation is decided by the kind parameter:
+	// native needs artifact.native.write, anything else artifact.write (an
+	// unknown kind is then refused by the handler with 400, after authz).
+	mux.HandleFunc("/v1/artifacts", m.authzWrapResolved(m.handleArtifactUpload, func(r *http.Request) (resolvedRoute, bool) {
+		if r.Method != http.MethodPost {
+			return resolvedRoute{}, false
+		}
+		op := OpArtifactWrite
+		if artifactUploadKind(r) == ArtifactKindNative {
+			op = OpArtifactNativeWrite
+		}
+		return resolvedRoute{operation: op, resource: "artifact", isMutation: true}, true
+	}))
 	mux.HandleFunc("/v1/artifacts/", m.authzWrapResolved(m.handleArtifact, func(r *http.Request) (resolvedRoute, bool) {
 		digest := artifactDigestFromPath(r.URL.Path)
 		if digest == "" {
@@ -272,6 +291,11 @@ func (m *artifactModule) handleArtifact(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if ref.Size > store.MaxArtifactBytes {
+		m.streamLargeArtifact(w, r, digest)
+		return
+	}
+
 	body, _, err := m.artifacts.Open(r.Context(), digest)
 	if err != nil {
 		if errors.Is(err, objectstore.ErrNotFound) {
@@ -288,4 +312,43 @@ func (m *artifactModule) handleArtifact(w http.ResponseWriter, r *http.Request) 
 	// on the wire. The client detects the truncation from the Content-Length
 	// mismatch, which is the other reason that header is set explicitly.
 	_, _ = io.Copy(w, body)
+}
+
+// streamLargeArtifact serves an artifact above MaxArtifactBytes (a native
+// binary, up to MaxLargeArtifactBytes). Open buffers and refuses these, so it
+// goes through ArtifactStore.Fetch, which streams from the store into the
+// response.
+//
+// The headers (and Content-Length) are already on the wire when Fetch verifies
+// the digest at the end, so a failure part way cannot become an error status.
+// It aborts the response instead: panic(http.ErrAbortHandler) makes net/http
+// close the connection without a clean end, the client sees a truncated body
+// against the declared Content-Length, and the runner's own digest check would
+// reject the bytes in any case.
+//
+// The server's WriteTimeout would cut a slow reader off mid-body, so the write
+// deadline is pushed out on every write instead, with the same idle bound as an
+// upload.
+func (m *artifactModule) streamLargeArtifact(w http.ResponseWriter, r *http.Request, digest string) {
+	w.WriteHeader(http.StatusOK)
+	dw := &artifactDeadlineWriter{w: w, rc: http.NewResponseController(w), hard: time.Now().Add(artifactUploadMaxDuration)}
+	if _, err := m.artifacts.Fetch(r.Context(), digest, dw); err != nil {
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// artifactDeadlineWriter refreshes the connection's write deadline before every write.
+type artifactDeadlineWriter struct {
+	w    io.Writer
+	rc   *http.ResponseController
+	hard time.Time
+}
+
+func (d *artifactDeadlineWriter) Write(p []byte) (int, error) {
+	deadline := time.Now().Add(artifactUploadIdleTimeout)
+	if deadline.After(d.hard) {
+		deadline = d.hard
+	}
+	_ = d.rc.SetWriteDeadline(deadline)
+	return d.w.Write(p)
 }
