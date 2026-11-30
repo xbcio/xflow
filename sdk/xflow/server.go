@@ -148,6 +148,10 @@ type serverConfig struct {
 	diagnosticSnapshots bool
 	resumeCallbackKey   []byte
 	publicBaseURL       string
+	// artifactValidators is WithServerArtifactValidator's per-kind upload check.
+	artifactValidators map[string]apiserver.ArtifactValidator
+	// nodeDescriptors is WithServerNodeDescriptors' declared-only node types.
+	nodeDescriptors []types.Descriptor
 }
 
 // ServerOption configures a Server.
@@ -742,6 +746,33 @@ func WithServerPublicBaseURL(base string) ServerOption {
 	return func(c *serverConfig) { c.publicBaseURL = base }
 }
 
+// WithServerArtifactValidator registers the check POST /v1/artifacts runs on the
+// first 64 KiB of an upload of the given kind ("script" or "native") before it
+// is stored; a non-nil error rejects the upload with 422 and its message. The
+// server cannot know what a native binary is, so the host supplies the check:
+// cmd/server passes ext/native's ELF header validation. A native upload is
+// refused (501) while no validator is registered for it, so native artifacts
+// are never accepted unchecked. Later calls for the same kind replace earlier
+// ones.
+func WithServerArtifactValidator(kind string, validate func(head []byte) error) ServerOption {
+	return func(c *serverConfig) {
+		if c.artifactValidators == nil {
+			c.artifactValidators = map[string]apiserver.ArtifactValidator{}
+		}
+		c.artifactValidators[kind] = validate
+	}
+}
+
+// WithServerNodeDescriptors declares node types the server knows and validates
+// without hosting their handlers. They appear in GET /v1/node-types and their
+// params are checked when a workflow is registered or validated, but nothing is
+// added to the node registry and the server needs none of the runtime the node
+// runs on. cmd/server declares native.Descriptors() this way: xflow.native only
+// executes on runners that advertise it.
+func WithServerNodeDescriptors(descriptors ...types.Descriptor) ServerOption {
+	return func(c *serverConfig) { c.nodeDescriptors = append(c.nodeDescriptors, descriptors...) }
+}
+
 // WithServerHTTPMiddleware wraps the server's HTTP handler, outermost first.
 //
 // The management API is the case that needs it: /v1/management/* is registered
@@ -1077,6 +1108,8 @@ func buildServerAPIConfig(cfg ServerConfig, sc *serverConfig) apiserver.Config {
 		DiagnosticSnapshots:     sc.diagnosticSnapshots,
 		ResumeCallbackKey:       append([]byte(nil), sc.resumeCallbackKey...),
 		PublicBaseURL:           sc.publicBaseURL,
+		ArtifactValidators:      sc.artifactValidators,
+		NodeDescriptors:         sc.nodeDescriptors,
 	}
 }
 
