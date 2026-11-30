@@ -2,6 +2,7 @@ package objectstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,15 +12,43 @@ import (
 	"github.com/xbcio/xflow/namespace"
 )
 
-// maxArtifactResponseBytes caps what HTTPStore will read from a single response.
-// It must be kept in sync with store.MaxArtifactBytes (16 MiB). Defined here
-// rather than imported to avoid the store->objectstore import cycle.
-const maxArtifactResponseBytes = 16 << 20
+// maxArtifactResponseBytes is the default response cap (16 MiB, equal to
+// store.MaxArtifactBytes). A caller on the streaming path raises it per call
+// with WithMaxObjectBytes; the legacy whole-buffer path never does.
+const maxArtifactResponseBytes = DefaultMaxObjectBytes
 
-// artifactFetchTimeout bounds a single artifact fetch. Generous because a full
-// 16 MiB body may traverse a cross-cloud link, but bounded so a stalled server
-// cannot block a runner indefinitely.
+// artifactFetchTimeout bounds a legacy-path fetch (<= 16 MiB) end to end:
+// generous for a cross-cloud link, bounded so a stalled server cannot block a
+// runner indefinitely. This is unchanged from before large artifacts existed.
 const artifactFetchTimeout = 60 * time.Second
+
+// Timeouts for the streaming path (ceiling above 16 MiB, up to 512 MiB).
+//
+// One fixed total cannot fit both a fast LAN pull of 512 MiB (seconds) and a
+// slow cross-cloud one (minutes), and any fixed value either kills slow healthy
+// transfers or lets a stalled one hold a runner slot. So the streaming path is
+// bounded by progress instead:
+//
+//   - DefaultStreamIdleTimeout: the transfer is cancelled when no response
+//     header or body byte arrives for this long. The watchdog is re-armed on
+//     every read that delivers bytes, so a healthy transfer of any size never
+//     trips it, while a stalled connection is cut after one minute, the same
+//     patience the legacy path gives a whole 16 MiB body.
+//   - DefaultStreamMaxDuration: a hard ceiling on the whole transfer, so a
+//     server that trickles one byte just under the idle limit cannot hold the
+//     runner forever. 30 minutes still admits 512 MiB at about 0.3 MB/s.
+//
+// Both are overridable per HTTPStore (IdleTimeout, MaxStreamDuration). The
+// http.Client the store uses must NOT carry its own Client.Timeout for this
+// path: that timeout covers reading the body and would cut a large transfer
+// regardless of progress.
+const (
+	DefaultStreamIdleTimeout = 60 * time.Second
+	DefaultStreamMaxDuration = 30 * time.Minute
+)
+
+// errStreamIdle is the cancellation cause when the idle watchdog fires.
+var errStreamIdle = errors.New("objectstore/http: no data received before the idle timeout")
 
 // runnerIDHeaderName carries the runner's self-declared ID on every artifact
 // fetch. Its value MUST equal service/protocol.RunnerIDHeader (pinned by a
@@ -57,6 +86,13 @@ type HTTPStore struct {
 	// one" contract) — the server-side check degrades to "no runner ID
 	// declared", not a fetch failure.
 	RunnerID string
+
+	// IdleTimeout and MaxStreamDuration bound a streaming-path fetch (one whose
+	// context carries a WithMaxObjectBytes ceiling above the 16 MiB default).
+	// Zero uses DefaultStreamIdleTimeout / DefaultStreamMaxDuration. The legacy
+	// path ignores both and keeps its fixed 60 s total.
+	IdleTimeout       time.Duration
+	MaxStreamDuration time.Duration
 }
 
 // declareNamespace sets X-Xflow-Runner-Id and X-Xflow-Namespace on req from
@@ -86,10 +122,38 @@ func (h *HTTPStore) GetObject(ctx context.Context, key string) (io.ReadCloser, *
 		return nil, nil, fmt.Errorf("objectstore/http: cannot derive digest from key %q", key)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, artifactFetchTimeout)
-	// cancel is deferred only on error paths; on success the caller owns the
-	// body and cancel is attached to limitedBody below.
-	_ = cancel
+	limit := maxObjectBytes(ctx)
+	stream := limit > maxArtifactResponseBytes
+	var (
+		cancel context.CancelFunc
+		idle   *time.Timer
+		window time.Duration
+	)
+	if stream {
+		window = h.IdleTimeout
+		if window <= 0 {
+			window = DefaultStreamIdleTimeout
+		}
+		total := h.MaxStreamDuration
+		if total <= 0 {
+			total = DefaultStreamMaxDuration
+		}
+		var cancelCause context.CancelCauseFunc
+		ctx, cancelCause = context.WithCancelCause(ctx)
+		timer := time.AfterFunc(total, func() {
+			cancelCause(fmt.Errorf("objectstore/http: transfer exceeded %s", total))
+		})
+		idle = time.AfterFunc(window, func() { cancelCause(errStreamIdle) })
+		cancel = func() {
+			timer.Stop()
+			idle.Stop()
+			cancelCause(context.Canceled)
+		}
+	} else {
+		ctx, cancel = context.WithTimeout(ctx, artifactFetchTimeout)
+	}
+	// On success the caller owns the body and cancel is attached to
+	// limitedReadCloser below; every error path calls it explicitly.
 
 	endpoint := h.BaseURL + "/v1/artifacts/" + url.PathEscape(digest)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -108,7 +172,11 @@ func (h *HTTPStore) GetObject(ctx context.Context, key string) (io.ReadCloser, *
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		cause := context.Cause(ctx)
 		cancel()
+		if cause != nil && !errors.Is(cause, context.Canceled) {
+			return nil, nil, fmt.Errorf("objectstore/http: %w", cause)
+		}
 		return nil, nil, fmt.Errorf("objectstore/http: %w", err)
 	}
 
@@ -136,10 +204,17 @@ func (h *HTTPStore) GetObject(ctx context.Context, key string) (io.ReadCloser, *
 	// Wrap body with a limit to defend against a misbehaving server. The seed
 	// carries one byte past the cap so that a body of exactly the cap reads
 	// through cleanly; see limitedReadCloser.
+	if idle != nil {
+		idle.Reset(window)
+	}
 	limited := &limitedReadCloser{
 		rc:     resp.Body,
-		remain: maxArtifactResponseBytes + 1,
+		remain: limit + 1,
+		limit:  limit,
 		cancel: cancel,
+		ctx:    ctx,
+		idle:   idle,
+		window: window,
 	}
 	return limited, obj, nil
 }
@@ -203,17 +278,28 @@ func (h *HTTPStore) HeadObject(ctx context.Context, key string) (*Object, error)
 type limitedReadCloser struct {
 	rc     io.ReadCloser
 	remain int64
+	limit  int64
 	cancel context.CancelFunc
+
+	// Streaming path only: ctx carries the cancellation cause so an idle or
+	// overall timeout surfaces as itself rather than "context canceled", and
+	// idle is re-armed whenever bytes arrive.
+	ctx    context.Context
+	idle   *time.Timer
+	window time.Duration
 }
 
 func (l *limitedReadCloser) Read(p []byte) (int, error) {
 	if l.remain <= 0 {
-		return 0, errArtifactResponseTooLarge()
+		return 0, l.tooLarge()
 	}
 	if int64(len(p)) > l.remain {
 		p = p[:l.remain]
 	}
 	n, err := l.rc.Read(p)
+	if n > 0 && l.idle != nil {
+		l.idle.Reset(l.window)
+	}
 	l.remain -= int64(n)
 	if l.remain <= 0 {
 		// The detector byte was delivered, so the body is strictly larger than
@@ -221,13 +307,18 @@ func (l *limitedReadCloser) Read(p []byte) (int, error) {
 		// whether a reader issues another Read depends on when the transport
 		// happens to report EOF, and the over-cap bytes are dropped rather than
 		// handed to a caller that is about to see an error anyway.
-		return 0, errArtifactResponseTooLarge()
+		return 0, l.tooLarge()
+	}
+	if err != nil && err != io.EOF && l.ctx != nil {
+		if cause := context.Cause(l.ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+			return n, fmt.Errorf("objectstore/http: %w", cause)
+		}
 	}
 	return n, err
 }
 
-func errArtifactResponseTooLarge() error {
-	return fmt.Errorf("objectstore/http: response exceeds %d bytes", maxArtifactResponseBytes)
+func (l *limitedReadCloser) tooLarge() error {
+	return fmt.Errorf("objectstore/http: response exceeds %d bytes", l.limit)
 }
 
 func (l *limitedReadCloser) Close() error {
