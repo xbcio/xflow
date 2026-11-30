@@ -67,6 +67,10 @@ type wireNodeMeta struct {
 	// would have to resolve the child at dispatch — the exact drift the pin
 	// exists to prevent.
 	SubWorkflow *SubWorkflowBinding `json:"sub_workflow,omitempty"`
+	// Features carries NodeMeta.Features. Without it a snapshot-loaded graph
+	// (every cluster dispatch after a cache miss) would route the task without
+	// its feature requirements, e.g. lease an amd64 binary to an arm64 runner.
+	Features []string `json:"features,omitempty"`
 }
 
 func toWireNodeMeta(n NodeMeta) wireNodeMeta {
@@ -90,6 +94,7 @@ func toWireNodeMeta(n NodeMeta) wireNodeMeta {
 		PinOutput:          n.PinOutput,
 		Disabled:           n.Disabled,
 		SubWorkflow:        n.SubWorkflow,
+		Features:           append([]string(nil), n.Features...),
 	}
 }
 
@@ -156,6 +161,7 @@ func decodeWireNodes(raw []wireNodeMeta) ([]NodeMeta, bool, error) {
 			PinOutput:          w.PinOutput,
 			Disabled:           w.Disabled,
 			SubWorkflow:        cloneSubWorkflowBinding(w.SubWorkflow),
+			Features:           append([]string(nil), w.Features...),
 		}
 		if !p.present {
 			nodes[i].GroupIdx = -1

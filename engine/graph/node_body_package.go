@@ -94,6 +94,16 @@ const bodyExitPort = "main"
 // see empty $vars and $config, which is what this function used to do
 // unconditionally.
 func ProjectNodeBodyPackage(mapNodeName string, params map[string]any, visibleSupplies []string, wfCtx *types.WorkflowContext) (*NodeBodyPackage, error) {
+	return projectNodeBodyPackage(mapNodeName, params, visibleSupplies, wfCtx, nil)
+}
+
+// projectNodeBodyPackage is ProjectNodeBodyPackage plus the compile-time
+// NodeFeatures hook. Every body member is asked the same question a top-level
+// node is, and the answers become feature Requirements on the package, so the
+// package's requirements are the union of its members'. A hook error rejects
+// the body (and with it the compile). A nil hook, or a hook that reports
+// nothing, yields exactly the package ProjectNodeBodyPackage always built.
+func projectNodeBodyPackage(mapNodeName string, params map[string]any, visibleSupplies []string, wfCtx *types.WorkflowContext, features NodeFeaturesFunc) (*NodeBodyPackage, error) {
 	bodyRaw, ok := params["body"]
 	if !ok {
 		return nil, fmt.Errorf("node %q has no body to project", mapNodeName)
@@ -111,6 +121,10 @@ func ProjectNodeBodyPackage(mapNodeName string, params map[string]any, visibleSu
 	}
 
 	bg, entryIdx, outerRefs, err := compileBodyMembers(mapNodeName, nodes, conns)
+	if err != nil {
+		return nil, err
+	}
+	memberFeatures, err := bodyMemberFeatures(mapNodeName, nodes, features)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +172,7 @@ func ProjectNodeBodyPackage(mapNodeName string, params map[string]any, visibleSu
 		EntryNode:       nodes[entryIdx].Name,
 		Def:             &types.WorkflowDef{Name: mapNodeName, Context: wfCtx, Nodes: defNodes, Connections: bodyConnections(conns, exits)},
 		Exits:           exits,
-		Requirements:    buildBodyRequirements(defNodes),
+		Requirements:    buildBodyRequirements(defNodes, memberFeatures),
 		VisibleSupplies: visibleSupplies,
 		// The same names as OuterNodeRefs, flattened and deduplicated: that field
 		// records who referenced what (needed for diagnostics), this one records
@@ -331,7 +345,11 @@ func bodyConnections(conns types.Connections, exits []SubgraphPackageExit) types
 // satisfy to run this body, deduplicated and sorted so the hash is stable.
 // Collector nodes are excluded: they are the framework's own, present in every
 // package, and a runner does not need to advertise them.
-func buildBodyRequirements(nodes []types.NodeDef) []Requirement {
+//
+// memberFeatures (member name -> normalized features, nil when none) adds one
+// Feature requirement per feature on the member's node type, exactly as
+// buildPackageRequirements does for a group member.
+func buildBodyRequirements(nodes []types.NodeDef, memberFeatures map[string][]string) []Requirement {
 	type reqKey struct {
 		nodeType    string
 		nodeVersion int
@@ -349,11 +367,32 @@ func buildBodyRequirements(nodes []types.NodeDef) []Requirement {
 		seen[k] = true
 		reqs = append(reqs, Requirement{NodeType: nd.Type, NodeVersion: nd.Version})
 	}
+	// Feature requirements are deduplicated on their own key: two members of
+	// one type with different features (amd64 and arm64 binaries) both stay.
+	type featKey struct {
+		nodeType    string
+		nodeVersion int
+		feature     string
+	}
+	seenFeat := map[featKey]bool{}
+	for _, nd := range nodes {
+		for _, f := range memberFeatures[nd.Name] {
+			k := featKey{nd.Type, nd.Version, f}
+			if seenFeat[k] {
+				continue
+			}
+			seenFeat[k] = true
+			reqs = append(reqs, Requirement{NodeType: nd.Type, NodeVersion: nd.Version, Feature: f})
+		}
+	}
 	sort.Slice(reqs, func(i, j int) bool {
 		if reqs[i].NodeType != reqs[j].NodeType {
 			return reqs[i].NodeType < reqs[j].NodeType
 		}
-		return reqs[i].NodeVersion < reqs[j].NodeVersion
+		if reqs[i].NodeVersion != reqs[j].NodeVersion {
+			return reqs[i].NodeVersion < reqs[j].NodeVersion
+		}
+		return reqs[i].Feature < reqs[j].Feature
 	})
 	return reqs
 }

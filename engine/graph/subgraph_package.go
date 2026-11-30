@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/xbcio/xflow/types"
 )
@@ -26,6 +27,7 @@ type Requirement struct {
 	Runtime     string   `json:"runtime,omitempty"`
 	Resource    string   `json:"resource,omitempty"`
 	Credentials []string `json:"credentials,omitempty"`
+	Feature     string   `json:"feature,omitempty"`
 }
 
 // GroupArtifact describes a build artifact associated with a group member.
@@ -481,13 +483,14 @@ func buildPackageRequirements(g *Graph, memberSet map[int]bool) []Requirement {
 		nodeType    string
 		nodeVersion int
 		runtime     string
+		features    string
 	}
 	seen := map[reqKey]bool{}
 	var reqs []Requirement
 
 	for idx := range memberSet {
 		n := g.nodes[idx]
-		k := reqKey{nodeType: n.Type, nodeVersion: n.Version}
+		k := reqKey{nodeType: n.Type, nodeVersion: n.Version, features: strings.Join(n.Features, ",")}
 		if seen[k] {
 			continue
 		}
@@ -496,8 +499,20 @@ func buildPackageRequirements(g *Graph, memberSet map[int]bool) []Requirement {
 			NodeType:    n.Type,
 			NodeVersion: n.Version,
 		})
+		for _, f := range n.Features {
+			reqs = append(reqs, Requirement{NodeType: n.Type, NodeVersion: n.Version, Feature: f})
+		}
+	}
+	// A member that declares a body (a map) runs that body inside the group's
+	// task, on the group's runner, so the group needs everything the body needs.
+	// Only Feature requirements are lifted: the body's plain type requirements
+	// were never part of a group's placement and adding them would move every
+	// existing group package's hash.
+	for idx := range memberSet {
+		reqs = appendBodyFeatureRequirements(reqs, g.nodes[idx].Body)
 	}
 
+	reqs = dedupeFeatureRequirements(reqs)
 	sort.Slice(reqs, func(i, j int) bool {
 		if reqs[i].NodeType != reqs[j].NodeType {
 			return reqs[i].NodeType < reqs[j].NodeType
@@ -505,7 +520,10 @@ func buildPackageRequirements(g *Graph, memberSet map[int]bool) []Requirement {
 		if reqs[i].NodeVersion != reqs[j].NodeVersion {
 			return reqs[i].NodeVersion < reqs[j].NodeVersion
 		}
-		return reqs[i].Runtime < reqs[j].Runtime
+		if reqs[i].Runtime != reqs[j].Runtime {
+			return reqs[i].Runtime < reqs[j].Runtime
+		}
+		return reqs[i].Feature < reqs[j].Feature
 	})
 	return reqs
 }
@@ -673,7 +691,7 @@ func compileTrusted(def *types.WorkflowDef, visibleSupplies, visibleOuterNodes [
 	// buildDependencyEdges above: the map node whose body is being projected
 	// here is itself one of the members, and its OWN visible set (not the flat
 	// union) is what a sibling-owned supply must not leak into.
-	if err := projectNodeBodies(def, g, visibleSupplies, nodeSupplyRefs); err != nil {
+	if err := projectNodeBodies(def, g, visibleSupplies, nodeSupplyRefs, nil); err != nil {
 		return nil, err
 	}
 	// buildNodesRefs with skipCrossBranchWarning=true: projected packages are
@@ -711,4 +729,46 @@ func assignPackageHashes(g *Graph) error {
 		gm.PackageHash = hash
 	}
 	return nil
+}
+
+// BodyFeatureRequirements returns the Feature requirements of a node's
+// projected body package: what a runner must advertise to run any member of the
+// body. Nil for a node with no body or a body whose members need no feature.
+func BodyFeatureRequirements(body *NodeBodyPackage) []Requirement {
+	return appendBodyFeatureRequirements(nil, body)
+}
+
+func appendBodyFeatureRequirements(reqs []Requirement, body *NodeBodyPackage) []Requirement {
+	if body == nil || body.Package == nil {
+		return reqs
+	}
+	for _, r := range body.Package.Requirements {
+		if r.Feature != "" {
+			reqs = append(reqs, r)
+		}
+	}
+	return reqs
+}
+
+// dedupeFeatureRequirements drops repeated Feature requirements (two group
+// members can lift the same body feature); other requirements are untouched.
+func dedupeFeatureRequirements(reqs []Requirement) []Requirement {
+	type key struct {
+		nodeType    string
+		nodeVersion int
+		feature     string
+	}
+	seen := map[key]bool{}
+	out := reqs[:0:0]
+	for _, r := range reqs {
+		if r.Feature != "" {
+			k := key{r.NodeType, r.NodeVersion, r.Feature}
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+		}
+		out = append(out, r)
+	}
+	return out
 }

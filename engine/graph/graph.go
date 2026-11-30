@@ -443,6 +443,12 @@ type NodeMeta struct {
 	// already-persisted graph's hash would move — even for workflows with no
 	// body anywhere. Same reason graphHashPayload.SupplyRefs carries one.
 	Body *NodeBodyPackage `json:",omitempty"`
+	// Features are extra runner features the node's task requires, resolved at
+	// compile time by CompileOptions.NodeFeatures (xflow.native: its binary's
+	// arch.<GOARCH>). Sorted and deduplicated. omitempty is load-bearing for
+	// the same reason Body's is: NodeMeta is hashed directly, so a node with no
+	// features must not change any existing graph hash.
+	Features []string `json:",omitempty"`
 	// ActivationReplicas is appended and omitted at zero so existing graph hashes
 	// and snapshots remain byte-identical. Zero and one both mean one hosted
 	// activation; the raw value is retained to preserve definition intent.

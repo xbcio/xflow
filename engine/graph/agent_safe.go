@@ -52,6 +52,16 @@ type CompileOptions struct {
 	// (or a test) keeps the pre-existing behavior. engine/graph cannot import
 	// node/, so the caller supplies the lookup.
 	DescriptorOutputSchema func(nodeType string, version int) map[string]any
+
+	// NodeFeatures reports the extra runner features a node needs
+	// (a top-level node, or a member of an xflow.map body) beyond its node type (for example the CPU architecture of the binary an
+	// xflow.native node runs). Each returned feature is carried on the compiled
+	// node (NodeMeta.Features) and becomes a capability requirement of the
+	// node's task, so the control plane only leases it to a runner advertising
+	// that feature for the node type. An error rejects the compile. Nil means no
+	// node needs one. engine/graph cannot know what a feature means or where it
+	// comes from (it must not import ext/ or store/), so the caller supplies it.
+	NodeFeatures NodeFeaturesFunc
 }
 
 // CompileWithOptions compiles with explicit non-DSL options.

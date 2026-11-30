@@ -355,6 +355,9 @@ func compile(ctx context.Context, def *types.WorkflowDef, resolver SubWorkflowRe
 	if err != nil {
 		return nil, err
 	}
+	if err := assignNodeFeatures(def, g, options.NodeFeatures); err != nil {
+		return nil, err
+	}
 	if err := validateGraphValueDomain(g); err != nil {
 		return nil, err
 	}
@@ -371,7 +374,7 @@ func compile(ctx context.Context, def *types.WorkflowDef, resolver SubWorkflowRe
 	if err := buildDependencyEdges(def, depPorts, g, nil, nil); err != nil {
 		return nil, err
 	}
-	if err := projectNodeBodies(def, g, nil, nil); err != nil {
+	if err := projectNodeBodies(def, g, nil, nil, options.NodeFeatures); err != nil {
 		return nil, err
 	}
 	if err := compileGroups(g, def); err != nil {
@@ -690,14 +693,14 @@ func registerNodes(def *types.WorkflowDef, g *Graph) (int, error) {
 // project a body that reads a sibling-declared supply, because
 // unionSupplyNames would be fed the flat list instead of that member's
 // (possibly empty) own entry.
-func projectNodeBodies(def *types.WorkflowDef, g *Graph, extraVisibleSupplies []string, nodeSupplyRefs map[string][]string) error {
+func projectNodeBodies(def *types.WorkflowDef, g *Graph, extraVisibleSupplies []string, nodeSupplyRefs map[string][]string, features NodeFeaturesFunc) error {
 	for i, nd := range def.Nodes {
 		if !declaresSubgraphBody(nd.Parameters) {
 			continue
 		}
 		ownExtra := visibleSuppliesForNode(nd.Name, nodeSupplyRefs, extraVisibleSupplies)
 		visible := unionSupplyNames(g.SupplyRefsFor(i), ownExtra)
-		body, err := ProjectNodeBodyPackage(nd.Name, nd.Parameters, visible, projectedWorkflowContext(g))
+		body, err := projectNodeBodyPackage(nd.Name, nd.Parameters, visible, projectedWorkflowContext(g), features)
 		if err != nil {
 			return err
 		}
