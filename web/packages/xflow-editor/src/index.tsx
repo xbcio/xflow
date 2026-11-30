@@ -167,6 +167,7 @@ import {
   type WorkflowUpdater
 } from "./panels/shared";
 import { errorMessage } from "./errorMessage";
+import { useLeaveGuard } from "./useLeaveGuard";
 import { useRunControl } from "./useRunControl";
 import { draftChipContent, versionChipContent, versionChipState } from "./unsavedChanges";
 import { workflowChanges } from "./workflowChanges";
@@ -375,6 +376,10 @@ export interface XFlowEditorProps {
    * render): the editor uses identity to tell an echo of the draft from a
    * definition the host persisted and swapped in, which decides whether the
    * dirty count resets.
+   *
+   * Unsaved edits: the editor itself guards browser unload (tab close, reload)
+   * with a `beforeunload` prompt while any exist. In-app route changes are the
+   * host's to guard, because the editor does not own routing.
    */
   value: WorkflowDef;
   /** Optional host layout class; useful when the workbench lives below an app header. */
@@ -1667,6 +1672,16 @@ export function XFlowEditor({
   const saveClean = versionChip.tone === "success"
     && Object.keys(parameterDrafts).length === 0
     && invalidWorkflowJsonFields.length === 0;
+  // Browser unload guard. Driven by the data, not the mode: a read-only or
+  // historical view has no edits against its baseline, while the runs view and
+  // an in-flight save keep the draft alive and unsaved. Parameter drafts
+  // (pending or unparseable) and unparseable workflow-level JSON are edits the
+  // change count has not seen.
+  useLeaveGuard(
+    unsavedChanges > 0
+      || Object.keys(parameterDrafts).length > 0
+      || invalidWorkflowJsonFields.length > 0
+  );
   const saveBlocked = invalidDraftCount > 0 || invalidWorkflowJsonFields.length > 0
     || (validationMode === "enforce" && formIssueSummary.errors > 0);
   const saveTooltip = saveClean
