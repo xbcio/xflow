@@ -86,18 +86,23 @@ import (
 //
 // A registration is lost when the process dies between the write and the ZADD,
 // when the ZADD fails, and for every lease written before this index existed.
-// walkLeaseExpiryKeys recovers those with redisx.ScanPage over the old pattern,
-// on a persistent per-namespace cursor, registering each found execution at its
-// exact minimum (via the same re-arm).
+// walkLeaseExpiryKeys recovers those with redisx.ScanRoundPage over the old
+// pattern, on a persistent per-namespace cursor, registering each found
+// execution at its exact minimum (via the same re-arm). A round ends when every
+// master has finished its own cursor sequence, so uneven key counts cannot push
+// its completion out to the masters' least common multiple.
 //
 //   - Only one Store per namespace walks at a time (the redisx walk-lock for
 //     kind "leases"); every other call issues no SCAN and no DBSIZE.
-//   - A holder that finds no recent round-done marker runs a whole round inside
-//     the call (backfill). That is one old-style pass, once per cluster. With a
-//     marker (handover between replicas) it goes straight to paced steps.
+//   - A holder that finds no recent round-done marker backfills: one budgeted
+//     pass per call (leaseWalkBackfillBudget), once per cluster, resuming from
+//     its saved cursors on the next call. With a marker (handover between
+//     replicas) it goes straight to paced steps.
 //   - Paced, it takes one step every leaseWalkStepInterval, sized from DBSIZE
 //     so that a full round spans about leaseWalkRound. Calls between steps
 //     issue no SCAN at all.
+//   - A completed round emits one Info line with its call count and elapsed
+//     time.
 //
 // staleness bound for a lost registration ≈ leaseWalkRound + leaseWalkStepInterval
 //
@@ -168,6 +173,12 @@ const (
 	leaseIndexPruneBudget = 15 * time.Second
 )
 
+// leaseWalkBackfillBudget caps one first-round (backfill) walk call: a call
+// stops after the page in progress once it has spent this long, leaving its
+// cursors in leaseWalkState for the next call. It is a var so tests can shorten
+// it; the production value is two seconds.
+var leaseWalkBackfillBudget = 2 * time.Second
+
 // leaseExpiryExecIndexKey returns the lease-expiry index for one namespace.
 func leaseExpiryExecIndexKey(t namespace.Namespace) string {
 	return fmt.Sprintf("xflow:ns:%s:%s", t, leaseExpiryExecIndexSuffix)
@@ -179,6 +190,12 @@ type leaseWalkState struct {
 	backfilled bool
 	lastStep   time.Time
 	holding    bool
+	// roundStart and roundCalls describe the round in progress: the instant its
+	// first page was scanned and the calls that contributed pages to it. They
+	// reset when a round completes (or the walk is handed over), and are only
+	// used for the one completion log line.
+	roundStart time.Time
+	roundCalls int
 }
 
 // markLeaseExpiryIndex registers an execution after a transition that added a
@@ -275,9 +292,12 @@ func (s *Store) dueLeaseExecutions(ctx context.Context, t namespace.Namespace, m
 // call is capped by leaseIndexPruneBudget so the sweeper is never held past it.
 // The chunk this Store uses adapts: a round that fails on a deadline halves it
 // for the next sweep, and a completed round doubles it back up to
-// leaseIndexPruneChunkMax. Every call that removed members or failed emits one
-// structured line; noteLeaseIndexFailure's rate limit stays on the other index
-// operations and never hides a prune failure.
+// Node-local SCAN per master would use the last common multiple of their page
+// counts as the round length; ScanRoundPage instead retires each master as soon
+// as its own cursor returns zero, so a round takes max(pages) steps. Every call
+// that removed members or failed emits one structured line; noteLeaseIndexFailure's
+// rate limit stays on the other index operations and never hides a prune failure.
+// A separate Info heartbeat, at most once a minute, reports a quiet prune.
 func (s *Store) pruneOrphanLeaseIndex(ctx context.Context, t namespace.Namespace, maxMs string) {
 	started := time.Now()
 	base, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaseIndexPruneBudget)
@@ -389,6 +409,7 @@ func (s *Store) pruneOrphanLeaseIndex(ctx context.Context, t namespace.Namespace
 	if failedErr != nil && errors.Is(failedErr, context.DeadlineExceeded) {
 		chunk = s.shrinkLeasePruneChunk(chunk)
 	}
+	s.noteLeasePruneHeartbeat(ctx, t, indexKey, checked, orphans, removed)
 	if (failedErr != nil || removed > 0) && s.logger != nil {
 		fields := []any{
 			"namespace", string(t),
@@ -407,6 +428,36 @@ func (s *Store) pruneOrphanLeaseIndex(ctx context.Context, t namespace.Namespace
 		}
 		s.logger.Info("lease index prune removed orphan members", fields...)
 	}
+}
+
+// noteLeasePruneHeartbeat emits at most one Info line a minute about the prune,
+// whether or not it removed anything: it is the "still running" signal for a
+// quiet sweep. The zcard field is omitted when the read fails. The atomic CAS
+// keeps two overlapping prunes from doubling the line.
+func (s *Store) noteLeasePruneHeartbeat(ctx context.Context, t namespace.Namespace, indexKey string, checked, orphans, removed int) {
+	if s.logger == nil {
+		return
+	}
+	now := time.Now().UnixNano()
+	last := s.leaseIndexPruneHeartbeat.Load()
+	if now-last < int64(time.Minute) {
+		return
+	}
+	if !s.leaseIndexPruneHeartbeat.CompareAndSwap(last, now) {
+		return
+	}
+	fields := []any{
+		"namespace", string(t),
+		"checked", checked,
+		"orphans", orphans,
+		"removed", removed,
+	}
+	hbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxIndexWriteTimeout)
+	defer cancel()
+	if zcard, err := s.rdb.ZCard(hbCtx, indexKey).Result(); err == nil {
+		fields = append(fields, "zcard", zcard)
+	}
+	s.logger.Info("lease index prune heartbeat", fields...)
 }
 
 // leasePruneChunk reports the current adaptive prune chunk, clamped to the
@@ -470,7 +521,11 @@ func (s *Store) walkLeaseExpiryKeys(ctx context.Context, t namespace.Namespace) 
 		}
 		pages = int(max(1, min(redisx.WalkPagesPerStep(size, leaseWalkPageCount, leaseWalkRound, leaseWalkStepInterval), leaseWalkMaxPagesPerStep)))
 	}
-	for done := 0; !st.backfilled || done < pages; done++ {
+	if st.roundStart.IsZero() {
+		st.roundStart = now
+	}
+	st.roundCalls++
+	for done := 0; ; done++ {
 		if done > 0 && done%redisx.WalkRenewEveryPages == 0 {
 			if ok, err := redisx.RenewWalkLock(ctx, s.rdb, redisx.WalkLockKey(string(t), leaseWalkKind), s.walkOwner, redisx.WalkLockTTL); err != nil {
 				return fmt.Errorf("renew lease walk lock: %w", err)
@@ -479,7 +534,7 @@ func (s *Store) walkLeaseExpiryKeys(ctx context.Context, t namespace.Namespace) 
 				return nil
 			}
 		}
-		keys, next, err := redisx.ScanPage(ctx, s.rdb, st.cursors, execScanPattern(t, "leases"), leaseWalkPageCount)
+		keys, next, roundDone, err := redisx.ScanRoundPage(ctx, s.rdb, st.cursors, execScanPattern(t, "leases"), leaseWalkPageCount)
 		if err != nil {
 			return fmt.Errorf("walk lease indexes: %w", err)
 		}
@@ -491,16 +546,48 @@ func (s *Store) walkLeaseExpiryKeys(ctx context.Context, t namespace.Namespace) 
 			}
 			s.rearmLeaseExpiryIndex(ctx, t, id)
 		}
-		if cursorsAtStart(next) {
+		if roundDone {
 			st.backfilled = true
 			if err := redisx.MarkWalkRoundDone(ctx, s.rdb, redisx.WalkDoneKey(string(t), leaseWalkKind), now, leaseWalkRound); err != nil {
 				s.noteLeaseIndexFailure("walk-done", err)
 			}
+			s.logLeaseWalkRoundDone(t, st)
+			break
+		}
+		if st.backfilled {
+			// Throttled walk: one step is a fixed page count.
+			if done+1 >= pages {
+				break
+			}
+			continue
+		}
+		// Backfill: cap the call by wall-clock instead of page count. The
+		// cursors, including the CursorDone marks of finished masters, stay in
+		// st for the next call.
+		if time.Since(now) >= leaseWalkBackfillBudget {
 			break
 		}
 	}
 	st.lastStep = now
 	return nil
+}
+
+// logLeaseWalkRoundDone emits one Info line when a walk round completes and
+// resets the round counters for the next round.
+func (s *Store) logLeaseWalkRoundDone(t namespace.Namespace, st *leaseWalkState) {
+	if s.logger != nil {
+		elapsed := time.Duration(0)
+		if !st.roundStart.IsZero() {
+			elapsed = time.Since(st.roundStart)
+		}
+		s.logger.Info("lease expiry walk completed a round",
+			"namespace", string(t),
+			"calls", st.roundCalls,
+			"elapsed", elapsed,
+		)
+	}
+	st.roundStart = time.Time{}
+	st.roundCalls = 0
 }
 
 // cursorsAtStart reports whether every master's cursor is back at zero, i.e. a

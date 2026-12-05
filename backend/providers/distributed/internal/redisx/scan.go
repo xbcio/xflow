@@ -95,6 +95,116 @@ func ScanPage(ctx context.Context, rdb redis.Cmdable, cursors Cursors, pattern s
 	)
 }
 
+// CursorDone in a Cursors map means that master has finished its current round;
+// a round scanner must skip it and send no further SCAN. It is only meaningful
+// to ScanRoundPage: ScanPage treats every value as an opaque cursor.
+const CursorDone = ^uint64(0)
+
+// ScanRoundPage advances at most one page per current Redis Cluster master and
+// ends the ROUND as soon as every master has finished, instead of waiting for
+// all cursors to be zero in the same page. A master whose SCAN returns cursor 0
+// is recorded as CursorDone and skipped for the rest of the round, so a cluster
+// with uneven key counts completes in max(pages) calls rather than in their
+// least common multiple. When every current master is done, roundDone is true
+// and next is nil, so the caller starts the next round at cursor zero.
+//
+// Topology changes drop cursors for departed masters (they cannot affect
+// roundDone) and start newly appearing masters at zero. Departed-node cursor
+// entries in the input are ignored. For a non-cluster client the ordinary
+// single-node cursor is used and a returned cursor of zero ends the round.
+//
+// Like ScanPage, an error from any master returns no keys and no cursor
+// progress.
+func ScanRoundPage(ctx context.Context, rdb redis.Cmdable, cursors Cursors, pattern string, count int64) ([]string, Cursors, bool, error) {
+	cluster, ok := rdb.(*redis.ClusterClient)
+	if !ok {
+		keys, next, err := scanPage(ctx, rdb, cursors[""], pattern, count)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if next == 0 {
+			return keys, nil, true, nil
+		}
+		return keys, Cursors{"": next}, false, nil
+	}
+
+	counts, err := clusterMasterCounts(ctx, cluster, count)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return scanMasterRoundPages(ctx, cursors, pattern, count, counts,
+		func(ctx context.Context, visit func(context.Context, string, scanner) error) error {
+			return cluster.ForEachMaster(ctx, func(ctx context.Context, master *redis.Client) error {
+				return visit(ctx, masterID(master), master)
+			})
+		},
+	)
+}
+
+// scanMasterRoundPages is scanMasterPages with per-master round completion. A
+// master already marked CursorDone is skipped without a SCAN; a master whose
+// page returns cursor 0 becomes CursorDone. roundDone is true only when every
+// current master is done, and then the returned cursors are nil.
+func scanMasterRoundPages(
+	ctx context.Context,
+	cursors Cursors,
+	pattern string,
+	count int64,
+	counts map[string]int64,
+	forEach forEachNamedMaster,
+) ([]string, Cursors, bool, error) {
+	seen := make(map[string]struct{})
+	nextCursors := make(Cursors, len(counts))
+	var mu sync.Mutex
+	err := forEach(ctx, func(ctx context.Context, id string, master scanner) error {
+		if cursors[id] == CursorDone {
+			mu.Lock()
+			nextCursors[id] = CursorDone
+			mu.Unlock()
+			return nil
+		}
+		masterCount, known := counts[id]
+		if !known {
+			// A master that appeared after the count-discovery pass starts at
+			// cursor zero with a valid positive fallback COUNT, exactly as
+			// scanMasterPages does.
+			masterCount = count
+			if masterCount > 0 {
+				masterCount = 1
+			}
+		}
+		keys, next, err := scanPage(ctx, master, cursors[id], pattern, masterCount)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		for _, key := range keys {
+			seen[key] = struct{}{}
+		}
+		if next == 0 {
+			nextCursors[id] = CursorDone
+		} else {
+			nextCursors[id] = next
+		}
+		mu.Unlock()
+		return nil
+	})
+	if err != nil {
+		return nil, nil, false, err
+	}
+	roundDone := true
+	for _, cursor := range nextCursors {
+		if cursor != CursorDone {
+			roundDone = false
+			break
+		}
+	}
+	if roundDone {
+		return sortedKeys(seen), nil, true, nil
+	}
+	return sortedKeys(seen), nextCursors, false, nil
+}
+
 type forEachNamedMaster func(context.Context, func(context.Context, string, scanner) error) error
 
 func scanMasterPages(

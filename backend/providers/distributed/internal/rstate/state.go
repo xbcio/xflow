@@ -124,6 +124,10 @@ type Store struct {
 	// [leaseIndexPruneChunkMin, leaseIndexPruneChunkMax]. Zero means the package
 	// default (the max). See state_lease_index.go.
 	leaseIndexPruneChunk atomic.Int64
+	// leaseIndexPruneHeartbeat is the unix-nano instant of the last idle prune
+	// heartbeat log, so a healthy but quiet prune still reports once a minute.
+	// It is separate from leaseIndexLastLog, which rate-limits failures.
+	leaseIndexPruneHeartbeat atomic.Int64
 	// leaseWalkMu guards leaseWalks, the per-namespace safety-net walk of the
 	// lease-expiry index. See state_lease_index.go.
 	leaseWalkMu sync.Mutex
@@ -248,6 +252,9 @@ func New(rdb redis.UniversalClient, db store.Store, execTTL time.Duration, opts 
 	// backlog, without it every discovery call sweeps the keyspace exactly as
 	// it did before. See state_outbox_index.go.
 	s.outboxIndexOn.Store(true)
+	// Start the prune heartbeat clock at construction: one Info line a minute
+	// is a liveness signal, and it must not duplicate the first real prune log.
+	s.leaseIndexPruneHeartbeat.Store(time.Now().UnixNano())
 	// The default namespace is registered lazily on the first durable execution
 	// create, and listNamespaces also defensively includes the default namespace, so
 	// single-namespace deployments work without any eager SADD. Transient
