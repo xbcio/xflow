@@ -24,6 +24,10 @@ type Defaults struct {
 	GRPCTarget   string
 	Capabilities []string
 	AutoLabels   bool
+	// ReportMetrics is the profile's default for shipping this runner's metrics
+	// to the server (metrics.enable / --report-metrics). A config file or flag
+	// still overrides it, so an operator can switch it off.
+	ReportMetrics bool
 }
 
 // Profile defines a reusable, non-business-specific standalone runner shape.
@@ -132,6 +136,7 @@ func defaultRunnerConfigForProfile(profile Profile) runnerConfig {
 			cfg.capabilities = parseCapabilities(cfg.capRaw)
 		}
 		cfg.autoLabels = profile.Defaults.AutoLabels
+		cfg.reportMetrics = profile.Defaults.ReportMetrics
 	}
 	if profile.FixedCapabilities != nil && (profile.Defaults == nil || profile.Defaults.Capabilities == nil) {
 		cfg.capRaw = strings.Join(profile.FixedCapabilities, ",")

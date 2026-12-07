@@ -18,7 +18,7 @@ import (
 func TestMetricsReportConfigPrecedence(t *testing.T) {
 	cfg, err := loadRunnerConfigFromBytes([]byte(`
 metrics:
-  report: true
+  enable: true
   report_interval: 60s
 `))
 	if err != nil {
@@ -114,5 +114,57 @@ func TestRunCommandRejectsABadReportInterval(t *testing.T) {
 	// rejection without a single test failing.
 	if !strings.Contains(err.Error(), "report metrics interval") {
 		t.Fatalf("error = %q, want it to name the report metrics interval as the cause", err)
+	}
+}
+
+// A profile can make reporting the default, and a config file can still turn it
+// off. The profile-less default stays off (TestReportMetricsDefaultsOff).
+func TestProfileReportMetricsDefault(t *testing.T) {
+	profile := Profile{
+		CommandName: "test-runner",
+		Defaults:    &Defaults{ReportMetrics: true},
+	}
+
+	t.Run("profile default applies without any config", func(t *testing.T) {
+		cfg, err := loadRunnerConfigFromBytesForProfile([]byte(""), profile)
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if !cfg.reportMetrics {
+			t.Fatal("reportMetrics = false; the profile default was lost")
+		}
+	})
+
+	t.Run("metrics.enable false overrides the profile default", func(t *testing.T) {
+		cfg, err := loadRunnerConfigFromBytesForProfile([]byte("metrics:\n  enable: false\n"), profile)
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if cfg.reportMetrics {
+			t.Fatal("reportMetrics = true; metrics.enable: false must switch the profile default off")
+		}
+	})
+
+	t.Run("profile without the default stays off", func(t *testing.T) {
+		cfg, err := loadRunnerConfigFromBytesForProfile([]byte(""), Profile{CommandName: "test-runner", Defaults: &Defaults{}})
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if cfg.reportMetrics {
+			t.Fatal("reportMetrics = true without the profile default")
+		}
+	})
+}
+
+// The yaml key is metrics.enable. The old metrics.report key was renamed
+// without an alias because no deployment used it, so it is no longer honoured:
+// it must not switch reporting on.
+func TestMetricsReportOldYamlKeyIgnored(t *testing.T) {
+	cfg, err := loadRunnerConfigFromBytes([]byte("metrics:\n  report: true\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.reportMetrics {
+		t.Fatal("the removed metrics.report key still enables reporting")
 	}
 }

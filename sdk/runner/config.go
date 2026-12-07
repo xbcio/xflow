@@ -64,7 +64,7 @@ type runnerConfigFile struct {
 	} `yaml:"supply"`
 	Metrics struct {
 		Addr           *string `yaml:"addr"`            // Prometheus scrape listen address
-		Report         *bool   `yaml:"report"`          // ship metrics to the server
+		Enable         *bool   `yaml:"enable"`          // ship metrics to the server
 		ReportInterval *string `yaml:"report_interval"` // local reporting cadence
 	} `yaml:"metrics"`
 	Identity struct {
@@ -244,8 +244,8 @@ func loadRunnerConfigFromBytesForProfile(data []byte, profile Profile) (runnerCo
 	if file.Metrics.Addr != nil {
 		cfg.metricsAddr = *file.Metrics.Addr
 	}
-	if file.Metrics.Report != nil {
-		cfg.reportMetrics = *file.Metrics.Report
+	if file.Metrics.Enable != nil {
+		cfg.reportMetrics = *file.Metrics.Enable
 	}
 	if file.Metrics.ReportInterval != nil {
 		cfg.reportMetricsInterval = *file.Metrics.ReportInterval
