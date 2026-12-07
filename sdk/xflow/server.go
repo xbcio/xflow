@@ -1137,6 +1137,23 @@ func (s *Server) Reconciler() *control.AuditReconcileWorker { return s.reconcile
 // (or never Start it) before driving a sweep yourself.
 func (s *Server) ExecutionDriftRepair() *control.ExecutionDriftWorker { return s.drift }
 
+// MetricsHandler returns the Prometheus exposition handler: this server's own
+// metrics merged with the snapshots runners have reported (see
+// WithServerRunnerMetricsProxy; without it only the server's own metrics are
+// served).
+//
+// Like net/http/pprof, it authenticates nothing. WithServerMetricsAddr serves
+// the same handler on a separate unauthenticated listener; a host that wants
+// the data behind its own access control mounts this on its own router
+// instead, and owns the path and the authorization decision.
+func (s *Server) MetricsHandler() http.Handler { return s.api.MetricsHandler() }
+
+// RunnerMetricsHandler serves only the snapshots runners have reported, each
+// series carrying the authenticated runner_id. It answers 503 unless
+// WithServerRunnerMetricsProxy is set. Same authorization contract as
+// MetricsHandler: none, the host decides.
+func (s *Server) RunnerMetricsHandler() http.Handler { return s.api.RunnerMetricsHandler() }
+
 // Handler returns the HTTP Runner Protocol + workflow submission/query API.
 func (s *Server) Handler() http.Handler { return s.api.Handler() }
 

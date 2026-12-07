@@ -279,14 +279,18 @@ func (s *APIServer) Run(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// serveMetrics starts an independent HTTP server that exposes the Prometheus
-// scrape endpoint. The returned func stops the server.
-func (s *APIServer) serveMetrics() (func(), error) {
-	path := s.cfg.MetricsPath
-	if path == "" {
-		path = "/metrics"
-	}
-	mux := http.NewServeMux()
+// MetricsHandler returns the Prometheus exposition handler for this server: its
+// own registry merged with every metrics snapshot runners have reported.
+//
+// It is the same handler the independent metrics listener (Config.MetricsAddr)
+// serves, exposed so a host that already owns an authenticated HTTP surface can
+// mount it behind its own access control instead of opening another port. It
+// does no authentication of its own, exactly like net/http/pprof's handlers:
+// the caller decides the path and who may read it.
+//
+// Runner snapshots appear only when Config.EnableRunnerMetricsProxy is set;
+// without it the handler serves the server's own metrics alone.
+func (s *APIServer) MetricsHandler() http.Handler {
 	// Merge the proxied runner metrics into this server's own scrape endpoint so
 	// Prometheus keeps scraping exactly one target with no configuration change.
 	// The inbox intercepts help/type conflicts itself; if it ever returned a
@@ -300,10 +304,34 @@ func (s *APIServer) serveMetrics() (func(), error) {
 		if self := s.cfg.Metrics.Gatherer(); self != nil {
 			gatherers = prometheus.Gatherers{self, inbox}
 		}
-		mux.Handle(path, promhttp.HandlerFor(gatherers, promhttp.HandlerOpts{}))
-	} else {
-		mux.Handle(path, s.cfg.Metrics.Handler())
+		return promhttp.HandlerFor(gatherers, promhttp.HandlerOpts{})
 	}
+	return s.cfg.Metrics.Handler()
+}
+
+// RunnerMetricsHandler returns the exposition handler for runner-reported
+// metrics only, without the server's own series. It answers 503 when the runner
+// proxy is not enabled (Config.EnableRunnerMetricsProxy), so a caller can tell
+// "nothing reported" from "reporting is switched off".
+func (s *APIServer) RunnerMetricsHandler() http.Handler {
+	inbox := metricsInboxFor(s.cp)
+	if inbox == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "runner metrics proxy is not enabled", http.StatusServiceUnavailable)
+		})
+	}
+	return promhttp.HandlerFor(inbox, promhttp.HandlerOpts{})
+}
+
+// serveMetrics starts an independent HTTP server that exposes the Prometheus
+// scrape endpoint. The returned func stops the server.
+func (s *APIServer) serveMetrics() (func(), error) {
+	path := s.cfg.MetricsPath
+	if path == "" {
+		path = "/metrics"
+	}
+	mux := http.NewServeMux()
+	mux.Handle(path, s.MetricsHandler())
 	srv := &http.Server{
 		Addr:              s.cfg.MetricsAddr,
 		Handler:           mux,
